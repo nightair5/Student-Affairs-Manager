@@ -1,5 +1,5 @@
 import type { DraftItem, ExtractionDraft } from '../types'
-import { tasksOf } from './reviewSelection'
+import { materialChoices, tasksOf } from './reviewFacts'
 import type { MaterialSuggestionV2 } from './types'
 
 // Match the same material IDs as the checklist. A title, date or array
@@ -20,13 +20,14 @@ export function reviewChannels(item: DraftItem, materials: MaterialSuggestionV2[
 
 function recordChoice(
   item: DraftItem, field: '任务选择' | '材料选择', tempId: string, name: string, selected: boolean, now: string,
+  actor: 'user' | 'system' = 'user',
 ): DraftItem {
   const history = item.history ?? []
   return {
     ...item, updatedAt: now,
     history: [...history, {
       id: item.id + '-choice-' + history.length, field, entityType: 'draft', entityId: item.id,
-      actor: 'user', action: selected ? 'selected' : 'deselected', changedAt: now,
+      actor, action: selected ? 'selected' : 'deselected', changedAt: now,
       before: JSON.stringify({ tempId, name, selected: !selected }), after: JSON.stringify({ tempId, name, selected }),
     }],
   }
@@ -34,6 +35,7 @@ function recordChoice(
 
 export function setReviewMaterial(
   draft: ExtractionDraft, tempId: string, selected: boolean, now = new Date().toISOString(),
+  actor: 'user' | 'system' = 'user',
 ): ExtractionDraft {
   const result = draft.recognitionResult
   if (!result || draft.workflowStatus === 'archived') return draft
@@ -55,11 +57,29 @@ export function setReviewMaterial(
       if (present) names.add(material.name)
       else names.delete(material.name)
       return {
-        ...recordChoice(item, '材料选择', tempId, material.name, selected, now),
+        ...recordChoice(item, '材料选择', tempId, material.name, selected, now, actor),
         suggestion: { ...item.suggestion, materials: [...names] },
       }
     }),
   }
+}
+
+// A voluntary action can have a voluntary object, e.g. “自愿上传授权书”.
+// Restore only that single direct object on the user's first opt-in.
+// Related enclosures, alternative sets and existing edits need their own choice.
+function directOptionalMaterial(draft: ExtractionDraft, item: DraftItem) {
+  const result = draft.recognitionResult
+  if (!result || item.suggestion.materials.length || item.history?.some(change =>
+    change.field === '识别建议' || change.field === '材料选择' || change.field === '任务选择')) return
+  const id = item.suggestion.id
+  const task = tasksOf(result).find(candidate => candidate.tempId === id)
+  if (!task || task.selected !== false || task.inferenceLevel !== 'optional_suggestion'
+    || task.title !== item.suggestion.title || task.materialTempIds.length !== 1) return
+  const files = result.materials.filter(m => m.relatedTaskTempIds.includes(id) || m.tempId === task.materialTempIds[0])
+  const [file] = files
+  if (files.length === 1 && file.tempId === task.materialTempIds[0] && file.relatedTaskTempIds.length === 1
+    && file.relatedTaskTempIds[0] === id && file.name === task.actionObject && !file.required && file.selected === false
+    && !materialChoices(draft, id).length) return file
 }
 
 export function setTaskSelection(
@@ -68,6 +88,7 @@ export function setTaskSelection(
   const item = draft.items.find(candidate => candidate.id === itemId)
   if (!item || item.status !== '待确认' || draft.workflowStatus === 'archived' || (item.selected !== false) === selected) return draft
   const result = draft.recognitionResult
+  const direct = selected && directOptionalMaterial(draft, item)
   // An initially inactive conditional task has inactive required materials.
   // Supply these defaults once. Disabling a task thereafter only hides its
   // current selection, so restoring it never resets a manual correction.
@@ -86,11 +107,12 @@ export function setTaskSelection(
     return { ...material, selected: true }
   }) : undefined
   const updated = recordChoice(item, '任务选择', item.suggestion.id, item.suggestion.title, selected, now)
-  return {
+  const next = {
     ...draft, updatedAt: now,
     items: draft.items.map(candidate => candidate !== item ? candidate : {
       ...updated, selected, suggestion: materials ? { ...item.suggestion, materials: [...names] } : item.suggestion,
     }),
     recognitionResult: result && materials ? { ...result, materials } : result,
   }
+  return direct ? setReviewMaterial(next, direct.tempId, true, now, 'system') : next
 }

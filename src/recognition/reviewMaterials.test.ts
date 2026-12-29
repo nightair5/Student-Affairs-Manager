@@ -169,6 +169,89 @@ describe('remembering explicit material selections in a review draft', () => {
   })
 })
 
+describe('自愿交件的唯一直接材料', () => {
+  const upload = '自愿上传授权书至教务系统。'
+  const first = '请于4月7日前填写报名表，4月12日10点前交到学院办公室。'
+  it.each([false, true])('首次主动选中时保留唯一对象和渠道，分批 %s', split => {
+    const { workspace, result } = prepare(first + upload)
+    const source = structuredClone(result)
+    const partial = split ? confirm(workspace) : workspace
+    expect(partial.tasks).toHaveLength(split ? 2 : 0)
+    expect(partial.materials).toHaveLength(split ? 2 : 0)
+    const draft = read(partial)
+    const item = draft.items[2]
+    expect(item.selected).toBe(false)
+    expect(item.suggestion.materials).toEqual([])
+    const active = setTaskSelection(draft, item.id, true, later)
+    expect(active.items[2].suggestion.materials).toEqual(['授权书'])
+    expect(active.items[2].history?.slice(-2)).toMatchObject([
+      { field: '任务选择', actor: 'user' }, { field: '材料选择', actor: 'system' },
+    ])
+    expect(active.recognitionResult?.materials[2]).toMatchObject({
+      selected: true, required: false, name: '授权书', submissionChannel: '教务系统',
+    })
+    expect(active.recognitionResult?.timePoints).toEqual(draft.recognitionResult?.timePoints)
+    expect(reviewPlanInput(active, [], item.id).selection?.materialTempIds).toEqual([result.materials[2].tempId])
+    const pending = save(partial, active)
+    expect(read(pending).items[2].suggestion.materials).toEqual(['授权书'])
+    const final = confirm(pending)
+    expect(final.tasks.map(t => t.title)).toEqual(['填写报名表', '交报名表', '上传授权书'])
+    expect(final.materials).toHaveLength(3)
+    expect(final.materials[2]).toMatchObject({
+      name: '授权书', required: false, submissionChannel: '教务系统', relatedTaskIds: [final.tasks[2].id],
+    })
+    expect(final.timePoints).toHaveLength(2)
+    expect(result).toEqual(source)
+  })
+  it('允许主动去掉授权书，刷新、关闭再重开任务也不会恢复', () => {
+    const { workspace, draft, result, itemId } = prepare(upload)
+    const active = setTaskSelection(draft, itemId, true, now)
+    const edited = setReviewMaterial(active, result.materials[0].tempId, false, later)
+    expect(edited.items[0].history?.at(-1)).toMatchObject({ field: '材料选择', actor: 'user' })
+    const off = setTaskSelection(read(save(workspace, edited)), itemId, false, later)
+    const on = setTaskSelection(read(save(workspace, off)), itemId, true, later)
+    expect(on.items[0].suggestion.materials).toEqual([])
+    expect(on.recognitionResult?.materials[0].selected).toBe(false)
+    const final = confirm(save(workspace, on))
+    expect(final.tasks).toHaveLength(1)
+    expect(final.materials).toEqual([])
+  })
+  it('采用交件动作后仍需另选截止时间', () => {
+    const { draft, result, itemId } = prepare('自愿于4月12日17点前上传授权书至教务系统。')
+    const active = setTaskSelection(draft, itemId, true, later)
+    expect(active.items[0].suggestion.materials).toEqual(['授权书'])
+    expect(active.recognitionResult?.timePoints[0].selected).toBe(false)
+    expect(reviewPlanInput(active, []).deadlineChoiceId).toBe(result.timePoints[0].tempId)
+  })
+  it.each(['shared', 'duplicate', 'two', 'renamed', 'missing', 'foreign', 'uncertain', 'optional attachment'])(
+    '非单一直接对象保持原选择 %s', kind => {
+      const { draft, itemId } = prepare(upload, r => {
+        const [task] = tasksOf(r)
+        const [file] = r.materials
+        if (kind === 'shared') file.relatedTaskTempIds.push('elsewhere')
+        if (kind === 'duplicate') r.materials.push({ ...file })
+        if (kind === 'renamed') task.actionObject = '成绩单'
+        if (kind === 'missing') task.materialTempIds = []
+        if (kind === 'foreign') task.materialTempIds = ['another-id']
+        if (kind === 'uncertain') task.inferenceLevel = 'strong_inference'
+        if (kind === 'two' || kind === 'optional attachment') {
+          r.materials.push({ ...file, tempId: 'other', name: kind === 'two' ? file.name : '成绩单' })
+          task.materialTempIds.push('other')
+        }
+      })
+      const active = setTaskSelection(draft, itemId, true, later)
+      expect(active.recognitionResult?.materials.every(m => !m.selected)).toBe(true)
+      expect(active.items[0].suggestion.materials).toEqual([])
+    })
+  it('已经改过材料时不替学生复原原始对象', () => {
+    const { draft, itemId } = prepare(upload)
+    const changed = updateReviewItem(draft, itemId, { materials: ['学生自己的清单'] })
+    const active = setTaskSelection(changed, itemId, true, later)
+    expect(active.items[0].suggestion.materials).toEqual(['学生自己的清单'])
+    expect(active.recognitionResult?.materials.find(m => m.name === '授权书')?.selected).not.toBe(true)
+  })
+})
+
 describe('分开确认选交任务、材料和时间', () => {
   it('首批只建必交项，主动采用选交材料和时限后才另行加入', () => {
     const { workspace, draft, result } = prepare('请于4月7日12点前提交申请书，选交成绩单截止4月20日17点。')
