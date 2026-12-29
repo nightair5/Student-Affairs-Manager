@@ -87,7 +87,8 @@ export function updateTaskWithHistory(
   for (const key of Object.keys(patch) as Array<keyof EditableTaskPatch>) {
     const before = task[key]
     const after = patch[key]
-    if (JSON.stringify(before) === JSON.stringify(after) || after === undefined) {
+    const clearingSchedule = key === 'pinnedUntil' || key === 'snoozedUntil'
+    if (JSON.stringify(before) === JSON.stringify(after) || (after === undefined && !clearingSchedule)) {
       continue
     }
 
@@ -136,5 +137,23 @@ export function updateTaskWithHistory(
     ...patch,
     updatedAt: changedAt,
     history: [...task.history, ...historyEntries],
+  }
+}
+
+export function snoozeUntilTomorrow(task: Task, now: Date) {
+  const nextMorning = new Date(now)
+  nextMorning.setDate(nextMorning.getDate() + 1)
+  nextMorning.setHours(9, 0, 0, 0)
+  const snoozedUntil = nextMorning.toISOString()
+  const unpin = !!task.pinnedUntil && Date.parse(task.pinnedUntil) > now.getTime()
+  return {
+    patch: { snoozedUntil, ...(unpin && { pinnedUntil: undefined }) },
+    undo(current: Task, changedAt: string) {
+      if (current.id !== task.id || current.snoozedUntil !== snoozedUntil) return current
+      return updateTaskWithHistory(current, {
+        snoozedUntil: task.snoozedUntil,
+        ...(unpin && !current.pinnedUntil && { pinnedUntil: task.pinnedUntil }),
+      }, changedAt)
+    },
   }
 }

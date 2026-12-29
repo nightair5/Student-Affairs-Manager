@@ -5,7 +5,7 @@ import { CanonicalWorkspaceRepository, MemoryWorkspaceRecordStore } from '../dom
 import type { WorkspaceData } from '../types'
 import { createReviewPersistence } from './reviewPersistence'
 import { withMaterialEdits } from './taskEditHistory'
-import { updateTaskWithHistory } from './taskUpdates'
+import { snoozeUntilTomorrow, updateTaskWithHistory } from './taskUpdates'
 import { createWorkspaceData } from './workspace'
 
 const editedAt = '2026-08-09T08:00:00.000Z'
@@ -181,4 +181,29 @@ describe('explicit changes after confirmation', () => {
     await writer.save(render(edited), edited)
     expect((await repository.load())!.historyRecords).toEqual(before.historyRecords)
   })
+})
+
+it('reads back an unpinned task and both sides of a snooze after reload', async () => {
+  const { rows, writer, repository } = await setup()
+  const original = rows.tasks[0]
+  async function save(task: typeof original) {
+    const current = { ...rows, tasks: [task, ...rows.tasks.slice(1)] }
+    await writer.save(render(current), current)
+    const restored = workspaceV8ToLegacyView((await repository.load())!)
+    writer.loaded(restored)
+    return restored.tasks[0]
+  }
+  const pin = '2027-01-10T00:00:00.000Z'
+  const pinned = await save(updateTaskWithHistory(original, { pinnedUntil: pin }))
+  expect(pinned.pinnedUntil).toBe(pin)
+  const plan = snoozeUntilTomorrow(pinned, new Date('2027-01-03T08:00:00'))
+  const later = await save(updateTaskWithHistory(pinned, plan.patch))
+  expect(later.pinnedUntil).toBeUndefined()
+  expect(later.snoozedUntil).toBe(plan.patch.snoozedUntil)
+  const undo = await save(plan.undo(later, '2027-01-03T09:00:00.000Z'))
+  expect(undo.snoozedUntil).toBe(pinned.snoozedUntil)
+  expect(undo.pinnedUntil).toBe(pin)
+  const cleared = await save(updateTaskWithHistory(undo, { pinnedUntil: undefined }))
+  expect(cleared.pinnedUntil).toBeUndefined()
+  expect(cleared.history.slice(original.history.length)).toHaveLength(6)
 })

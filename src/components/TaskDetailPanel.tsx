@@ -50,8 +50,13 @@ function HistoryChange({ entry }: { entry: Task['history'][number] }) {
     && entry.before === 'null' && entry.after === JSON.stringify({ id: entry.entityId })) {
     return <strong>创建任务</strong>
   }
-  const label = (value: string) => entry.action === 'material_status_changed'
-    ? materialStatusOptions.find(option => option.value === value)?.label ?? value : value
+  const label = (value: string) => {
+    if (entry.action === 'material_status_changed') return materialStatusOptions.find(option => option.value === value)?.label ?? value
+    if (['置顶至', '稍后处理至', '截止时间'].includes(entry.field) && /^\d{4}-\d{2}-\d{2}(?:T|$)/u.test(value) && Number.isFinite(Date.parse(value))) {
+      return formatDeadline(value)
+    }
+    return value
+  }
   const before = entry.before ? label(entry.before) + ' → ' : ''
   return <>
     <strong>{entry.field}</strong>

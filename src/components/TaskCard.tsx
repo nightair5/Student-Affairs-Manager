@@ -113,7 +113,7 @@ export function TaskCard({
         <div className="task-card-actions-primary">
           {(onStart || onSnooze || onTogglePin) && <div className="task-quick-actions" aria-label="快速操作">
             {task.status === '待开始' && onStart && <button type="button" aria-describedby={channelId} onClick={() => onStart(task.id)}><Play size={15} />开始</button>}
-            {onSnooze && <button type="button" aria-describedby={channelId} onClick={() => onSnooze(task.id)}><AlarmClock size={15} />稍后</button>}
+            {onSnooze && <button type="button" aria-describedby={channelId} onClick={() => onSnooze(task.id)}><AlarmClock size={15} />{priority.isPinned ? '取消置顶并稍后' : '稍后'}</button>}
             {onTogglePin && <button type="button" aria-pressed={priority.isPinned} aria-describedby={channelId} onClick={() => onTogglePin(task.id)}><Pin size={15} />{priority.isPinned ? '取消置顶' : '置顶'}</button>}
           </div>}
           {onComplete && (

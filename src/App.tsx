@@ -12,7 +12,7 @@ import {
 } from './lib/notifications'
 import { openWorkspace } from './lib/openWorkspace'
 import { withMaterialEdits } from './lib/taskEditHistory'
-import { updateTaskWithHistory } from './lib/taskUpdates'
+import { snoozeUntilTomorrow, updateTaskWithHistory } from './lib/taskUpdates'
 import { createIntakeResult, type IntakeInput } from './lib/intake'
 import { ProxyDeepSeekExtractionService } from './lib/deepseekExtraction'
 import { createReviewPersistence } from './lib/reviewPersistence'
@@ -278,13 +278,14 @@ function App() {
   const handleSnooze = (taskId: string) => {
     const task = tasks.find((candidate) => candidate.id === taskId)
     if (!task) return
-    const nextMorning = new Date()
-    nextMorning.setDate(nextMorning.getDate() + 1)
-    nextMorning.setHours(9, 0, 0, 0)
-    handleUpdateTask(taskId, { snoozedUntil: nextMorning.toISOString() })
+    const plan = snoozeUntilTomorrow(task, new Date())
+    handleUpdateTask(taskId, plan.patch)
     setNotice({
-      text: '已稍后到明天 09:00；到时会重新参与首页排序。',
-      undo: () => handleUpdateTask(taskId, { snoozedUntil: task.snoozedUntil }),
+      text: '已稍后到明天 09:00，届时会重新参与首页排序。',
+      undo: () => {
+        const undoAt = new Date().toISOString()
+        setTasks(current => current.map(candidate => plan.undo(candidate, undoAt)))
+      },
     })
   }
 
