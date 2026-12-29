@@ -11,12 +11,13 @@ import { withdrawal, type WithdrawalNote } from './withdrawn'
 import { dailyHeadingScope } from './uncertainFacts'
 import { attachAttribute, holdForReview, inlineAttribute, pendingAttribute, pendingEvent, tentativeClock } from './timingNotes'
 import { changeAdjacentMeeting, correctionClauses, effectiveDates, implicitDeadline, linkedMeeting } from './dateCorrection'
-import { carriedItems, choiceSuffix, linkedClauses, optionalCarry, readLinkedAction } from './linkedActions'
+import { carriedItems, choiceSuffix, linkedClauses, readLinkedAction } from './linkedActions'
 import { completedStatement, scopedSubmission, submissionAudience, candidateAudience, conditionPattern, isPremise, isBackground, optionalPattern, readAction, type LocalAction } from './localActions'
 import { applicationAt } from './applicationScope'
 import { detachedDeadline, extractLocalTimes, type LocalTimeMatch } from './localTime'
 import { bindFormatObjects } from './scopeObject'
 import { laterSameDayClocks } from './scopeAnchor'
+import { attendanceClauses, optionalCarry } from './attendanceScope'
 import { responseClauses } from './responseTiming'
 import { bindShiftResponses } from './shiftScope'
 import { bindVenue, labelledVenue } from './eventVenue'
@@ -177,7 +178,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     return times.length ? withoutTimes(text, times) : undefined
   }, source)
   const corrected = correctionClauses(source, linkedPieces, readTimes, withoutTimes)
-  for (const piece of responseClauses(corrected, readTimes, withoutTimes)) {
+  const replies = responseClauses(corrected, readTimes, withoutTimes)
+  for (const piece of attendanceClauses(source, replies, s => withoutTimes(s, readTimes(s)))) {
     const stage = staged.at(piece.start)
     const newSection = stage !== previousStage
     previousStage = stage
@@ -414,7 +416,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     }
     const linked = !!piece.linked && lastEnd === piece.start - piece.breakBefore.length
     const joined = !actor.reset && (linked || /并/u.test(piece.breakBefore))
-    const permission = previous?.kind === 'event' && !hardBreak && optionalCarry((linked ? piece.breakBefore : '') + line)
+    const permission = (piece.checkAttendance || previous?.kind === 'event' && !hardBreak) && optionalCarry((linked ? piece.breakBefore : '') + line)
     const optional = permission || optionalPattern.test(quote.replace(/二选一|三选一|任选其一|任选一项|任选一种/gu, '')) || !!((joined || ordered) && previous?.optional)
     const conditional = !!stage?.audience || !!meeting?.restricted || actor.role === 'restricted' || addressed || !!piece.response || !!piece.checkAttendance || conditionStart !== undefined || conditionPattern.test(text) || !!((joined || ordered) && previous?.conditional)
     // A final parenthesis on a joined attachment qualifies the preceding
@@ -535,7 +537,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       if (!piece.reply && !application && !bound && !listWithDeadline.length && !pendingDelivery && (submission.test(action.verb) || artifact.test(action.object))) {
         // “提交作业” names a deliverable. A reception window alone names a procedure.
         const assignment = !action.inferred && submission.test(action.verb) && action.object.endsWith('作业')
-        item.materials.push(...attachments(action.object, quote, false, assignment, inMeeting && carriedItems(action)))
+        item.materials.push(...attachments(action.object, quote, false, assignment, (inMeeting || !!piece.checkAttendance) && carriedItems(action)))
       }
     }
     const inheritsWindow = previous && !removed.has(previous) && lastEnd === piece.start - piece.breakBefore.length

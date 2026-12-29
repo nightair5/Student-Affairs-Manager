@@ -1,3 +1,4 @@
+import { attendanceLead, optionalCarry } from './attendanceScope'
 import { noticeActor } from './noticeActor'
 import { conditionPattern, isBackground, readAction, type LocalAction } from './localActions'
 
@@ -25,10 +26,6 @@ export function carriedItems(action: LocalAction) {
   return list.split(/或者?|[、和及与]/u).map(name => name.trim()).every(name =>
     !/^(?:的|队)|截止|最晚|上传|提交/u.test(name)
     && (material.test(name) || /(?:笔记本|电脑|记录本|签字笔|中性笔|纸笔)$/u.test(name)))
-}
-
-export function optionalCarry(text: string) {
-  return /^(?:时|参加者|参与者|参会人员)?可以?(?:自行|自)?(?:携带|带)/u.test(text.replace(/\s+/gu, ''))
 }
 
 const reminderPrefix = /^(?:请)?(?:别忘(?:了|记)?|记得)\s*(.{2,48})$/u
@@ -93,7 +90,10 @@ export function linkedClauses<T extends Clause>(pieces: T[], timedBody: (value: 
       || noticeActor(detail).role === 'staff')) continue
     // A dependent instruction cannot survive without its staff-only or
     // cancelled meeting. A new dated clause has its own scope.
-    if (paired && /(?:开会|会议|例会|班会)$/u.test(previous.text.trim())
+    // A conditional meeting is the subject of the request, not an
+    // independent event. Let attendanceClauses own the entire phrase.
+    if (piece.text.includes('带') && attendanceLead(piece.text.trim())) { result.push(piece); continue }
+    if (paired && !attendanceLead(previous.text.trim()) && /(?:开会|会议|例会|班会)$/u.test(previous.text.trim())
       && /^(?:请|需(?:要)?|须|应|要|务必|可以?自?)?(?:携带|带)/u.test(detail)
       && timedBody(previous.text) !== undefined && timedBody(detail) === undefined) {
       piece = { ...piece, meetingCarry: true }
