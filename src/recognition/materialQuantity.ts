@@ -37,7 +37,7 @@ export function countedMaterials(action: ScopedAction, source: string, documentN
   const start = source.indexOf(quote)
   if (start < 0 || quote.length > 450 || source.indexOf(quote, start + 1) >= 0) return files
   const rest = source.slice(start + quote.length)
-  const extra = /^[，,][ \t]*一式[ \t]*[一二两三四五六七八九十\d]+[ \t]*份(?=[ \t]*(?:[。！!；;\r\n]|$))/u.exec(rest)?.[0] ?? ''
+  const extra = /^[，,][ \t]*一式[ \t]*[一二两三四五六七八九十\d]+[ \t]*份(?=[ \t]*(?:[。！!；;\r\n]|[，,][ \t]*(?:以上|上述)|$))/u.exec(rest)?.[0] ?? ''
   const object = compact(action.object)
   const spec = copySpec(object + compact(extra.slice(1)), documentName)
   // An additional number can be a correction. Keep the original wording

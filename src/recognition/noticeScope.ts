@@ -17,6 +17,7 @@ import { datedSignature, signatureRequirements, studentDelivery } from './staffE
 import { formChanges } from './formChanges'
 import { delegatedHandIn, monitorHandIn, earlierForms, formHandoff, orderedAfter, orderedClauses, preparedDelivery, prerequisite, formPreparations } from './orderedActions'
 import { citeDelivery, deliveryEmphasis, questionDelivery, repeatsDelivery, singleDelivery } from './deliveryEmphasis'
+import { collectiveWithdrawal } from './collectiveWithdrawal'
 import { withdrawal, type WithdrawalNote } from './withdrawn'
 import { monthHeadings } from './monthHeading'
 import { dailyHeadingScope } from './uncertainFacts'
@@ -256,6 +257,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   const signatures = signatureRequirements()
   let pendingSignature: ReturnType<typeof datedSignature>
   const formSteps = formChanges(source, notes)
+  const withdrawals = collectiveWithdrawal(source, notes)
   const groups = groupedDeadlines(source, documentName, notes)
   const deadlines = deadlineBlocks(source, readTimes)
   const months = monthHeadings(clauses(source, readTimes), readTimes)
@@ -305,6 +307,9 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     if (piece.meetingCarry && (previous?.kind !== 'event' || lastEnd !== piece.start - piece.breakBefore.length)) continue
     const hardBreak = newSection || /[。！？!?\n]/u.test(piece.breakBefore)
     const line = piece.text.trim()
+    if (previous && !paragraph && !removed.has(previous) && /^(?:以上|上述)/u.test(line)) {
+      withdrawals.collect(items, piece, lastEnd)
+    }
     const bullet = /^(?:[-*•]|\d+[、.]|[（(]\d+[）)])/u.test(line)
     if (hardBreak && !bullet) header = undefined
     const sameDayAcrossLines = /[\r\n]/u.test(piece.breakBefore) && /同日|当日/u.test(line)
@@ -884,6 +889,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     fields.add(item)
     forms.collect(item, sentenceStart, piece)
     deadlines?.add(piece.start, item)
+    withdrawals.track(item, sentenceStart)
     items.push(item)
     conditionStart = undefined
     lastEnd = piece.end
@@ -898,6 +904,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   const routed = groups.bindChannels(kept)
   fields.bind(routed)
   routed.forEach(formSteps.checkTail)
+  withdrawals.bind(routed)
   signatures.check(preparedChecks)
   skipOptionalEndorsements(routed)
   for (const [item, message] of preparedChecks) {
