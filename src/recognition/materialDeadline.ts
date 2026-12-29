@@ -1,3 +1,4 @@
+import { mediaDocument } from './materialMedia'
 import { materialName } from './materialGroups'
 import { singleDelivery } from './deliveryEmphasis'
 import { conditionPattern, eventNoun, readAction, writtenTitle, type LocalAction } from './localActions'
@@ -51,7 +52,7 @@ export function materialDeadline(
   adjacent: boolean, documentName: RegExp, bindFormat = false,
 ): 'same' | 'review' | LocalAction | undefined {
   if (previous.inferred && !previous.reviewWithdrawal || !handoff.test(previous.verb) && previous.verb !== '填写' || !previous.materials.length || !active.length || body.length > 100) return
-  const base = materialName(previous.object)
+  const base = mediaDocument(previous.object)?.name ?? materialName(previous.object)
   const writing = writtenTitle(base)
   if (writing && writing !== previous.object && previous.materials[0].name === writing) previous = { ...previous, object: writing }
   const [time] = active

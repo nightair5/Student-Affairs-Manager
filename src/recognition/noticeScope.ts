@@ -5,6 +5,7 @@ import { allMustAttend, roleHeading, selectionSchedule } from './noticeActor'
 import { materialFields } from './materialFields'
 import { deliveryWording } from './deliveryWording'
 import { groupedDeadlines } from './groupedDeadlines'
+import { bindMediaRequirements, mediaAttachment } from './materialMedia'
 import { countedDeadline, countedMaterials } from './materialQuantity'
 import { formattedFile, materialDeadline, unrelatedDeadline, writingDeadline } from './materialDeadline'
 import { adjacentOptions, maskFormats, materialName, materialParts, noticeClause, splitMaterials, voluntaryMaterial } from './materialGroups'
@@ -99,6 +100,8 @@ function attachments(object: string, quote: string, conditional: boolean, explic
     const join = name.indexOf('并')
     return join < 0 || !readAction(name.slice(join + 1), false)
   }
+  const media = context === 'submission' && mediaAttachment(object, quote, conditional, documentName)
+  if (media && recognized(media.name)) return [media]
   return materialParts(object, quote, recognized).flatMap(part =>
     attachmentList(part.value, part.quote, conditional, explicitList, recognized))
 }
@@ -744,6 +747,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
         item.materials.push(...attachments(action.object, extra || form ? item.quote : quote, false, false, context))
         // Establish the base name before later labels try to bind by name.
         item.materials = countedMaterials(item, source, documentName)
+        bindMediaRequirements(item, source, start, piece.end, notes)
       }
     }
     const inheritsWindow = previous && !removed.has(previous) && lastEnd === piece.start - piece.breakBefore.length
