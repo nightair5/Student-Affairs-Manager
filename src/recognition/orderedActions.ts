@@ -1,5 +1,6 @@
 import { conditionPattern, endingFill, fillVerb, isBackground, namedForm, startingDelivery, optionalPattern, readAction, type LocalAction } from './localActions'
 import { requirementEnd, restrictionAfter } from './formChanges'
+import { deliveryRoute } from './deliveryChannel'
 import { singleDelivery } from './deliveryEmphasis'
 import { materialName } from './materialGroups'
 import type { ScopedAction } from './noticeScope'
@@ -121,16 +122,23 @@ function directFill(first: ScopedAction) {
     && fillVerb(word) === first.verb
 }
 
+function withoutDestination(text: string, channel?: string) {
+  const destination = channel?.replace(/\s+/gu, '')
+  return destination && (text.endsWith('至' + destination) || text.endsWith('到' + destination))
+    ? text.slice(0, -destination.length - 1) : text
+}
+
+function canPassForm(first: ScopedAction, printed: boolean) {
+  return singleDelivery(printed ? { ...first, after: undefined } : first) && !first.channel && !first.channelReview
+    && !first.reviewWithdrawal && !first.materials[0].choice && namedForm(first.object) && (printed || directFill(first))
+}
+
 // Resolve an omitted form only across an immediate, affirmative instruction.
 // A separate date belongs to the hand-in, never to the earlier fill-in.
 export function formHandoff(first: ScopedAction, text: string, join: string, times: ScopedAction['times'],
   body: string, printed: boolean, channel?: string) {
-  if (!singleDelivery(printed ? { ...first, after: undefined } : first) || first.channel || first.channelReview
-    || first.reviewWithdrawal || first.materials[0].choice || !namedForm(first.object) || times.length > 1
-    || !printed && !directFill(first)) return
-  const destination = channel?.replace(/\s+/gu, '')
-  const tail = destination && (text.endsWith('至' + destination) || text.endsWith('到' + destination))
-    ? text.slice(0, -destination.length - 1) : text
+  if (times.length > 1 || !canPassForm(first, printed)) return
+  const tail = withoutDestination(text, channel)
   const [a] = first.times
   const [b] = times
   const pendingYear = pendingYearPair(a, b)
@@ -153,13 +161,50 @@ export function formHandoff(first: ScopedAction, text: string, join: string, tim
   return { action, shared, clock }
 }
 
+// In “导师签字后于…前上传” the date follows the preparation. Limit
+// the subject change to this clause, and keep an unspecified uploader opt-in.
+export function preparedDelivery(first: ScopedAction, text: string, body: string,
+  dates: LocalTimeMatch[], punctuation: string, channel?: string) {
+  if (dates.length !== 1 || !dates[0].hasDate || !endingFill.test(first.verb) || !canPassForm(first, false)) return
+  const prefix = /^(打印(?:并?签字)?|本人签字|(?:经?(?:指导教师|导师|老师))?签字|(?:经?学院)?盖章)(?:之)?后/u.exec(text)
+  if (!prefix || !body.slice(0, dates[0].start).replace(/\s+/gu, '').startsWith(prefix[0])) return
+  const request = text.slice(prefix[0].length)
+  const person = /^(?:请(?:同学们?|学生)?|由(?:学生|本人)|本人|学生|同学们?)/u.exec(request)?.[0]
+  const tail = request.slice(person?.length ?? 0)
+  const options = tail.includes('或') ? deliveryRoute(body, tail) : undefined
+  const rest = withoutDestination(options?.handoff ?? tail, channel).replace(stepPrefix, '')
+  const optional = /^(?:建议|可以?(?:自行)?|自愿|按需)/u.exec(rest)
+  const command = optional ? rest.slice(optional[0].length).replace(stepPrefix, '') : rest
+  if (/[？?]/u.test(punctuation) || /[吗么呢]$/u.test(command) || delegatedHandIn(tail)
+    || /^(?:由|是否|能否|请勿|勿|不要|无需|无须|禁止|不用|不必|暂不|不再|导师|老师|班长|学院)/u.test(command)) return null
+  const parts = startingDelivery.exec(command)
+  if (!parts) return
+  const [, verb, object] = parts
+  const separate = object && object !== first.object
+  if (separate && (!/^[\p{Script=Han}A-Za-z0-9]{1,28}(?:单|表|书|报告|证明|材料)$/u.test(object)
+    || /和|或|及|另|其他|是否|无需/u.test(object))) return
+  const prior = first.times[0]
+  const reversed = !separate && !!prior?.normalizedValue && !!dates[0].normalizedValue
+    && (dates[0].normalizedValue.slice(0, 10) < prior.normalizedValue.slice(0, 10)
+      || prior.hasClock && dates[0].hasClock && dates[0].normalizedValue < prior.normalizedValue)
+  const name = object || first.object
+  const word = prefix[1]
+  const own = word.startsWith('打印') || word === '本人签字'
+  const combinedVerb = !own ? undefined : (word === '本人签字' ? '签字并' : word === '打印' ? '打印并' : word + '后') + verb
+  const inferred = !person && /^(?:导师|老师|指导教师|学院)/u.test(word)
+  const action: LocalAction = { kind: 'task', verb, object: name, title: (combinedVerb ?? verb) + name, combinedVerb, inferred }
+  const step = separate ? undefined : { action, shared: false, clock: undefined }
+  return { action, step, word, format: own ? undefined : word, reversed, optional: !!optional, review: options?.review }
+}
+
 // Only a separate, named action on each side supports an ordered pair.
 // “售后服务报告” and “考后总结” do not have a second predicate.
 const boundary = /之后再?|然后|后再?|再/gu
 const directive = /^(?:(?:请大家|请|务必|还要|应|需|须|先|再|然后|于|在|之前|前|最迟|最晚|将|把))*(?:填写|填报|提交|交(?!流|互|通|换)|上传|递交|报送|上交|下载|打印|领取|制作|撰写|准备|出示|签署|签字|核对|发送|参加|出席)/u
 
 function step(input: string) {
-  if (!directive.test(input) || isBackground(input) || conditionPattern.test(input)) return false
+  if (!directive.test(input) || isBackground(input) || conditionPattern.test(input)
+    || /^打印并?签字$/u.test(input)) return false
   const parsed = readAction(input, false)
   return !!parsed && !parsed.inferred && !!parsed.object && !/^(?:后|前|完毕|完成|成功|通过|结束|的)/u.test(parsed.object)
 }

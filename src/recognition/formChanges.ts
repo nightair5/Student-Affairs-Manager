@@ -63,12 +63,32 @@ export function restrictionAfter(source: string, start: number, cursor: number, 
 const replacement = new RegExp('^(?:(?:交件|提交|上传|上交|递交|报送)?(?:截止)?(?:时间|日期))?(?:现已|现|已)?(?:'
   + revisionPattern.source + ')[：:]?$', 'u')
 
+// A waiver can remove one part of a preparation without cancelling the
+// hand-in. Only a complete, adjacent statement can override the earlier text.
+function waivePreparation(item: ScopedAction, word: string, source: string, start: number, cursor: number) {
+  const match = /^[，,]\s*(?:无需|无须|不必|不用|不再)(打印|(?:本人|导师|老师|指导教师)?签字|(?:学院)?盖章)\s*(?=$|[。；;！!\r\n])/u
+    .exec(source.slice(cursor))
+  if (!match || !word.includes(match[1])) return false
+  const quote = source.slice(start, cursor + match[0].length).trim()
+  const file = item.materials[0]
+  if (item.combinedVerb) {
+    const remaining = word.replace(match[1], '').replace(/并|本人/gu, '')
+    item.combinedVerb = remaining ? remaining + '并' + item.verb : undefined
+    item.title = (item.combinedVerb ?? item.verb) + item.object
+  } else {
+    file.format = file.format.filter(value => value !== word)
+  }
+  file.quote = quote
+  item.quote = quote
+  return true
+}
+
 export function formChanges(source: string, notes: WithdrawalNote[]) {
   // Bind in a second pass so names, copies and any attached documents
   // have been attributed before deciding where the instructions end.
-  const forward = new Map<ScopedAction, { start: number; end: number; sibling?: ScopedAction }>()
-  function track(item: ScopedAction, start: number, end: number, sibling?: ScopedAction) {
-    forward.set(item, { start, end, sibling })
+  const forward = new Map<ScopedAction, { start: number; end: number; sibling?: ScopedAction; preparation?: string }>()
+  function track(item: ScopedAction, start: number, end: number, sibling?: ScopedAction, preparation?: string) {
+    forward.set(item, { start, end, sibling, preparation })
   }
   // A repeated hand-in can name the same form or update its destination.
   // Resolve only direct replacements, never another subject's new date.
@@ -123,6 +143,7 @@ export function formChanges(source: string, notes: WithdrawalNote[]) {
     }
     const { start, end } = position
     const cursor = requirementEnd(item, source, start, end) ?? end
+    if (position.preparation && waivePreparation(item, position.preparation, source, start, cursor)) return
     const limit = restrictionAfter(source, start, cursor, item.object, cursor > end)
     if (!limit) return
     const { quote, all, waived } = limit
