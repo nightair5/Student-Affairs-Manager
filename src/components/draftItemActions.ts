@@ -1,4 +1,5 @@
 import type { ExtractionDraft, ParsedSuggestion, RecognitionFeedbackRecord } from '../types'
+import { materialInputError } from './reviewMaterialInput'
 import { updateReviewItem } from '../recognition/reviewEdits'
 import { isReviewPlaceholder, mergeReviewIssue, mergeReviewItems, splitReviewIssue, splitReviewItem } from '../recognition/reviewStructure'
 
@@ -13,19 +14,20 @@ export interface DraftItemBindings {
 // and undo still apply to the latest draft in the owning workspace.
 export function draftItemActions(draft: ExtractionDraft, onEditItem: DraftItemBindings['onEditItem'], notify: DraftItemBindings['onItemNotice']) {
   function update(itemId: string, patch: Partial<ParsedSuggestion>, status?: '待确认' | '已拒绝') {
-    if (patch.materials && (patch.materials.length > 20 || patch.materials.some(name => name.length > 100))) {
-      notify({ text: '每个任务最多保留 20 项材料，每个名称不超过 100 字。' })
-      return
+    const error = patch.materials && materialInputError(patch.materials)
+    if (error) {
+      notify({ text: error })
+      return false
     }
     const item = draft.items.find(candidate => candidate.id === itemId)
-    if (!item) return
+    if (!item) return false
     const changes = patch.title && (isReviewPlaceholder(item) || item.suggestion.nextAction === item.suggestion.title)
       ? { nextAction: patch.title, ...patch } : patch
     const now = new Date().toISOString()
     const edited = updateReviewItem(draft, itemId, changes, status, now)
     if (edited === draft && !status && Object.entries(changes).some(([field, value]) => item.suggestion[field as keyof ParsedSuggestion] !== value)) {
       notify({ text: '修改超出识别建议的容量，当前内容已保留，请缩短后再试。' })
-      return
+      return false
     }
     const rejected = status === '已拒绝'
     const fields = Object.keys(patch)
@@ -34,6 +36,7 @@ export function draftItemActions(draft: ExtractionDraft, onEditItem: DraftItemBi
       correctedKind: rejected ? 'rejected' : 'fields:' + fields.sort().join(','),
       action: rejected ? 'rejected' : 'modified',
     } : undefined)
+    return true
   }
 
   return {

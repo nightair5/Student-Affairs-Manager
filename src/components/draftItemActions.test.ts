@@ -51,6 +51,17 @@ describe('review actions in the lazy panel', () => {
     expect(feedback.map(row => row?.action)).toEqual(['split', 'merged'])
   })
 
+  it('signals which material updates were accepted instead of falling through to confirmation', () => {
+    const { bind, read, id, feedback } = setup()
+    const original = read()
+    expect(bind().onUpdate(id, { materials: ['报名表', '  ', '授权书'] })).toBe(false)
+    expect(bind().onUpdate(id, { materials: ['讲'.repeat(101)] })).toBe(false)
+    expect(read()).toBe(original)
+    expect(feedback).toHaveLength(0)
+    expect(bind().onUpdate(id, { materials: [] })).toBe(true)
+    expect(read().items[0].suggestion.materials).toEqual([])
+  })
+
   it('rejects oversize edits without inserting feedback or mutating the draft', () => {
     const { bind, read, id, feedback, notices } = setup()
     const original = read()

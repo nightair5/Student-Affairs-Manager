@@ -6,6 +6,8 @@ import { setEventDisposition } from '../recognition/eventDisposition'
 import { updateReviewItem } from '../recognition/reviewEdits'
 import { reviewPlanInput } from '../recognition/reviewState'
 import type { ExtractionDraft } from '../types'
+import { createMaterialEditor, type MaterialInput, type MaterialIntent } from './reviewMaterialInput'
+import { draftItemActions } from './draftItemActions'
 import { DraftReviewPanel } from './DraftReviewPanel'
 
 function view(content: string, selected: boolean[], timeSelection?: boolean,
@@ -212,5 +214,118 @@ describe('确认前按任务区分材料渠道', () => {
     expect(html.match(/通知未重复写明材料名称/gu)).toHaveLength(1)
     expect(cards(html)[1]).toContain('学院办公室')
     expect(cards(html)[1]).toContain('核对提交原文')
+  })
+})
+
+describe('材料编辑在确认或关闭前校验并等待新草稿', () => {
+  function edit(content = '请提交报名表。') {
+    let current!: ExtractionDraft
+    view(content, [], undefined, [], false, draft => { current = draft })
+    const id = current.items[0].id
+    const saved = vi.fn()
+    const actions = () => draftItemActions(current, change => { current = change(current); saved() }, vi.fn())
+    let input: MaterialInput | null = null
+    const editor = createMaterialEditor(next => { input = next })
+    return {
+      editor, id, saved, input: () => input, draft: () => current,
+      apply: (intent?: MaterialIntent) => editor.apply(current, actions().onUpdate, intent),
+      resume: () => editor.resume(input, current),
+    }
+  }
+
+  it.each(['报名表、、证明', '、授权书', '报名表， ', '报名表,  ,授权书', '表'.repeat(101),
+    Array.from({ length: 21 }, (_, i) => '附件' + i).join('、')])('无效输入不能携带旧值确认或关闭，放弃后可以恢复 %s', text => {
+    const { editor, id, saved, apply, resume, draft, input } = edit()
+    const before = draft()
+    editor.change(id, text)
+    expect(apply()).toBe(false)
+    expect(input()?.error).toMatch(/名称|20 项/u)
+    for (const intent of ['all', { id }, 'close'] as const) {
+      expect(apply(intent)).toBe(false)
+      expect(resume()).toBeUndefined()
+    }
+    expect(input()?.text).toBe(text)
+    expect(draft()).toBe(before)
+    expect(saved).not.toHaveBeenCalled()
+    editor.discard()
+    expect(input()).toBeNull()
+    expect(apply('close')).toBe(true)
+  })
+
+  it.each(['all', 'one', 'close'])('快速操作 %s 只在草稿回显后继续，输入期间不刷历史', action => {
+    const { editor, id, saved, apply, resume, draft, input } = edit()
+    const intent = action === 'one' ? { id } : action as 'all' | 'close'
+    editor.change(id, '报名表，', true)
+    expect(apply('close')).toBe(false)
+    expect(input()?.error).toBe('')
+    editor.change(id, '报名表，讲', false)
+    editor.change(id, '报名表，讲义')
+    expect(saved).not.toHaveBeenCalled()
+    expect(apply(intent)).toBe(false)
+    expect(resume()).toEqual(intent)
+    expect(resume()).toBeUndefined()
+    expect(input()).toBeNull()
+    expect(saved).toHaveBeenCalledTimes(1)
+    expect(draft().items[0].history).toHaveLength(1)
+    expect(draft().items[0].suggestion.materials).toEqual(['报名表', '讲义'])
+    expect(reviewPlanInput(draft(), []).selection?.materialTempIds).toHaveLength(2)
+  })
+
+  it('一次失焦后在旧渲染里点确认，只使用新版本且不重复写入', () => {
+    const { editor, id, draft, input } = edit()
+    const before = draft()
+    let after = before
+    const update = vi.fn(() => {
+      after = updateReviewItem(before, id, { materials: ['授权书'] })
+      return true
+    })
+    editor.change(id, '授权书')
+    expect(editor.apply(before, update)).toBe(false)
+    const previous = input()
+    expect(editor.apply(before, update, { id })).toBe(false)
+    expect(editor.resume(previous, after)).toBeUndefined()
+    expect(editor.resume(input(), after)).toEqual({ id })
+    expect(editor.resume(input(), after)).toBeUndefined()
+    expect(update).toHaveBeenCalledTimes(1)
+  })
+
+  it('有效名称仍受未选材料占用的总容量限制，拒绝后可以修正', () => {
+    const { editor, id, draft, input, saved, apply, resume } = edit('请提交报名表和（成绩单或奖状，二选一）。')
+    editor.change(id, Array.from({ length: 20 }, (_, i) => '附件' + i).join('、'))
+    expect(apply('all')).toBe(false)
+    expect(input()?.error).toContain('未保存')
+    expect(saved).not.toHaveBeenCalled()
+    editor.change(id, '报名表，授权书')
+    expect(apply('close')).toBe(false)
+    expect(resume()).toBe('close')
+    expect(saved).toHaveBeenCalledTimes(1)
+    expect(draft().items[0].suggestion.materials).toEqual(['报名表', '授权书'])
+    expect(reviewPlanInput(draft(), []).error).toContain('选一')
+  })
+
+  it('失焦和立即确认使用同一次更新，父级未采用时保留输入', () => {
+    const { editor, id, draft, input } = edit()
+    const write = vi.fn(() => true)
+    editor.change(id, '报名表、授权书')
+    expect(editor.apply(draft(), write)).toBe(false)
+    expect(editor.apply(draft(), write, 'all')).toBe(false)
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(editor.resume(input(), draft())).toBeUndefined()
+    expect(input()?.error).toContain('未保存')
+    expect(input()?.text).toBe('报名表、授权书')
+  })
+
+  it('修正后可继续，整框清空有效，同值不会重复记录', () => {
+    const { editor, id, draft, saved, apply, resume } = edit()
+    editor.change(id, '报名表、')
+    expect(apply()).toBe(false)
+    editor.change(id, ' 报名表 ')
+    expect(apply()).toBe(true)
+    expect(saved).not.toHaveBeenCalled()
+    editor.change(id, '')
+    expect(apply()).toBe(false)
+    expect(resume()).toBeUndefined()
+    expect(draft().items[0].suggestion.materials).toEqual([])
+    expect(saved).toHaveBeenCalledTimes(1)
   })
 })

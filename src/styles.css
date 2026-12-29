@@ -4094,6 +4094,26 @@ select:focus-visible {
 .review-item-header time, .review-next span, .review-edit { color: #306fa9; }
 .review-edit { background: #e7f3ff; }
 .review-edit-form { border-color: #c7dff1; background: #f4f9fe; }
+.review-material-field > label {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.review-material-field input[aria-invalid="true"] {
+  border-color: var(--red);
+}
+
+.review-material-field > .inline-error {
+  color: var(--red);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.review-material-field > button {
+  justify-self: start;
+}
+
 .review-edit-form legend { color: #326fa8; }
 .review-item.processed { color: #3676af; background: #eef8ff; }
 

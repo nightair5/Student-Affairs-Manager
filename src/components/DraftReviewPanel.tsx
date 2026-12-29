@@ -1,5 +1,5 @@
 import { AlertTriangle, Check, CheckCheck, Clock3, FileText, FolderTree, ListChecks, PencilLine, ShieldCheck, Trash2, X } from 'lucide-react'
-import { useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { applyDaySchedule, daySchedule, reviewTimeReasons } from '../recognition/daySchedule'
 import { DayScheduleEditor } from './DayScheduleEditor'
 import { pendingVenueNote, remainingWarnings, reviewDelivery } from '../recognition/reviewWarnings'
@@ -16,6 +16,8 @@ import { reviewDependencyIssues } from '../recognition/reviewDependencies'
 import { ignoredEvents, materialChoices, pendingEvents, reviewPlanInput } from '../recognition/reviewState'
 import type { TimePointSuggestionV2 } from '../recognition/types'
 
+import { ReviewMaterialField } from './ReviewMaterialField'
+import { createMaterialEditor, type MaterialInput, type MaterialIntent } from './reviewMaterialInput'
 import { draftItemActions, type DraftItemBindings } from './draftItemActions'
 
 interface DraftReviewPanelProps extends DraftItemBindings {
@@ -106,6 +108,27 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
   const panelRef = useRef<HTMLElement>(null)
   const deadlineChoice = useRef<HTMLInputElement>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
+  const materialRef = useRef<HTMLInputElement>(null)
+  const [materialInput, setMaterialInput] = useState<MaterialInput | null>(null)
+  const [editor] = useState(() => createMaterialEditor(setMaterialInput))
+  const materialError = materialInput?.error
+  const proceed = useCallback((intent: MaterialIntent) => {
+    if (intent === 'close') onClose()
+    else if (intent === 'all') onConfirmAll()
+    else onConfirm(intent.id)
+  }, [onClose, onConfirmAll, onConfirm])
+  useEffect(() => {
+    const intent = editor.resume(materialInput, draft)
+    if (intent) proceed(intent)
+  }, [draft, editor, materialInput, proceed])
+  function finish(intent: MaterialIntent) {
+    if (editor.apply(draft, onUpdate, intent)) proceed(intent)
+    else materialRef.current?.focus()
+  }
+  function beforeChange(change: () => void) {
+    if (editor.apply(draft, onUpdate)) change()
+    else materialRef.current?.focus()
+  }
   const [activeEvidence, setActiveEvidence] = useState('')
   const pending = draft.items.filter((item) => item.status === '待确认')
   const selectedPending = pending.filter((item) => item.selected !== false)
@@ -115,12 +138,12 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
   const { selection, error, deadlineChoiceId } = reviewPlanInput(draft, savedEvents, undefined, feedback)
   const issues = reviewDependencyIssues(draft)
   const eventCount = remainingEvents.filter(event => event.selected ?? event.inferenceLevel === 'explicit').length
-  const canSubmit = selectedPending.length + eventCount > 0 && !error && !confirming
+  const canSubmit = selectedPending.length + eventCount > 0 && !error && !materialError && !confirming
   const pendingCount = pending.length + remainingEvents.length
   const handled = pendingCount === 0 && (processed > 0 || ignored.length > 0)
   const countLabel = [pending.length && pending.length + ' 项任务', remainingEvents.length && remainingEvents.length + ' 个活动']
     .filter(Boolean).join('、')
-  useDialogFocusTrap(panelRef, onClose)
+  useDialogFocusTrap(panelRef, () => finish('close'))
   const sourceText = source?.content ?? source?.rawText ?? source?.contentPreview ?? '原文暂不可用'
   const evidenceIndex = activeEvidence ? sourceText.indexOf(activeEvidence) : -1
   const recognition = draft.recognitionResult
@@ -192,7 +215,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
       index={index}
       item={item}
       editing={editingId === item.id}
-      confirming={confirming}
+      confirming={confirming || Boolean(materialError)}
       inferenceLevel={metadata?.inferenceLevel}
       prerequisites={metadata?.dependencyTempIds.map(id => draft.items.find(d => d.suggestion.id === id)?.suggestion.title)
         .filter(Boolean).join('、')}
@@ -201,14 +224,17 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
       delivery={reviewDelivery(recognition, metadata?.evidenceIds)}
       milestones={recognition?.milestones.map((milestone) => ({ id: milestone.tempId, title: milestone.title })) ?? []}
       milestoneTempId={milestoneTempId}
-      onMoveTask={onMoveTask}
+      materialField={editingId === item.id && <ReviewMaterialField item={item} inputRef={materialRef}
+        editor={editor} input={materialInput?.itemId === item.id ? materialInput : null}
+        apply={() => editor.apply(draft, onUpdate)} />}
+      onMoveTask={(taskId, target) => beforeChange(() => onMoveTask(taskId, target))}
       mergeTargets={pending.filter((candidate) => candidate.id !== item.id).map((candidate) => ({ id: candidate.id, title: candidate.suggestion.title }))}
-      onSplitTask={onSplitTask}
-      onMergeTask={onMergeTask}
-      onToggleEdit={() => setEditingId((current) => current === item.id ? null : item.id)}
+      onSplitTask={id => beforeChange(() => onSplitTask(id))}
+      onMergeTask={(id, target) => beforeChange(() => onMergeTask(id, target))}
+      onToggleEdit={() => beforeChange(() => setEditingId(current => current === item.id ? null : item.id))}
       onUpdate={onUpdate}
-      onConfirm={onConfirm}
-      onReject={onReject}
+      onConfirm={id => finish({ id })}
+      onReject={id => beforeChange(() => onReject(id))}
       onToggleSelected={(selected) => onToggleTaskSelected(item.id, selected)}
       onFocusEvidence={setActiveEvidence}
     />
@@ -219,7 +245,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
       <header className="detail-header review-header">
         <div><span className="category-label">第 2 步 · {draft.modelName === 'manual-entry' ? '手动录入' : draft.modelName?.includes('deepseek') ? 'DeepSeek 建议' : '本地规则建议'}</span><h2 id={titleId}>{handled ? '这份通知已处理' : countLabel ? '识别出 ' + countLabel : emptyTitle}</h2>
           <p>{handled ? (ignored.length ? '已忽略的活动可在待确认页恢复。' : '没有待核对的建议。') : informational ? '原文已保存在本机，不会创建任务或活动。' : '核对时间和适用条件，勾选后再加入。'}</p></div>
-        <button className="icon-button" type="button" disabled={confirming} onClick={onClose} aria-label="稍后处理并关闭"><X size={20} /></button>
+        <button className="icon-button" type="button" disabled={confirming} onClick={() => finish('close')} aria-label="稍后处理并关闭"><X size={20} /></button>
       </header>
       <fieldset className="detail-body review-body" disabled={confirming}>
         {!informational && <div className="review-summary"><div className="review-progress"><ListChecks size={18} /><span><strong>{pendingCount} 项待确认</strong><small>{processed ? `已处理 ${processed} 项` : '确认后才会进入今日和任务中心'}</small></span></div>
@@ -241,7 +267,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
               <small>{reasons.join('；') || (datesResolved ? '待定时间已补充，请核对后确认。'
                 : cleared ? '请核对下方内容后再加入。' : `证据覆盖 ${Math.round(recognition.quality.evidenceCoverage * 100)}%`)}</small>
             </span>
-            <button type="button" className="text-button" onClick={onKeepExplicit}>只保留原文明确</button>
+            <button type="button" className="text-button" onClick={() => beforeChange(onKeepExplicit)}>只保留原文明确</button>
           </div>}
           {recognition.conflicts.length > 0 && <div className="recognition-conflicts"><strong>发现 {recognition.conflicts.length} 项冲突</strong>{recognition.conflicts.map((conflict) => <p key={conflict.id}>{conflict.message}</p>)}</div>}
         </section>}
@@ -282,7 +308,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
                 ...material.formatRequirements, ...material.namingRequirements.map(name => '命名为“' + name + '”'),
               ].join('、')
               return <label key={material.tempId}>
-                <input type={group ? 'radio' : 'checkbox'} name={group && 'choice-' + group[0].tempId} disabled={!enabled} checked={enabled && material.selected !== false} onChange={event => onToggleRecognitionEntity('material', material.tempId, event.target.checked)} />
+                <input type={group ? 'radio' : 'checkbox'} name={group && 'choice-' + group[0].tempId} disabled={!enabled || !!materialError} checked={enabled && material.selected !== false} onChange={event => onToggleRecognitionEntity('material', material.tempId, event.target.checked)} />
                 <span><strong>{material.name}{group ? ' · 选一项' : !material.required && ' · 按需勾选'}</strong>
                   {material.submissionChannel && <small className="material-channel">
                     提交至{material.submissionChannel}{checkChannel && '，请核对材料名称和去向'}
@@ -368,14 +394,20 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
           {notice.undo && <button className="text-button" type="button" disabled={confirming} onClick={() => { notice.undo?.(); onDismissNotice() }}>撤销</button>}
           <button type="button" className="icon-button" aria-label="关闭提示" onClick={onDismissNotice}><X size={15} /></button>
         </div>}
-        {error && <span className="inline-error" role="alert">
+        {materialError && <span className="inline-error">材料修改尚未保存。
+          <button type="button" className="text-button" onClick={() => {
+            materialRef.current?.focus({ preventScroll: true })
+            materialRef.current?.scrollIntoView({ block: 'center', inline: 'nearest' })
+          }}>定位材料</button>
+        </span>}
+        {!materialError && error && <span className="inline-error" role="alert">
           {missingScheduleTime ? '请先补充年月并采用日期，或逐项编辑截止时间。' : error}
           {deadlineChoiceId && <button className="text-button" type="button" disabled={confirming} onClick={() => {
             deadlineChoice.current?.focus({ preventScroll: true })
             deadlineChoice.current?.scrollIntoView({ block: 'center', inline: 'nearest' })
           }}>定位截止时间</button>}
         </span>}
-        {selection && (selectedPending.length > 0 || eventCount > 0) && <div className="confirmation-preview" aria-label="确认后创建预览">
+        {!materialError && selection && (selectedPending.length > 0 || eventCount > 0) && <div className="confirmation-preview" aria-label="确认后创建预览">
           <strong>本次将创建</strong>
           <span>{projectWillCreate && selection.taskTempIds.length > 0 ? 1 : 0} 个项目</span>
           <span>{selection.taskTempIds.length} 个任务</span>
@@ -383,9 +415,9 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
           <span>{selection.materialTempIds.length} 项材料</span>
           <span>{eventCount} 个活动</span>
         </div>}
-        <button className="secondary-button" type="button" disabled={confirming} onClick={onClose}>{pendingCount || informational ? '稍后再处理' : '完成'}</button>
+        <button className="secondary-button" type="button" disabled={confirming} onClick={() => finish('close')}>{pendingCount || informational ? '稍后再处理' : '完成'}</button>
         {informational && <button className="primary-button" type="button" disabled={confirming} onClick={onArchive}>{confirming ? '正在归档…' : '归档并保留原文'}</button>}
-        {pendingCount > 0 && <button className="primary-button" type="button" disabled={!canSubmit} onClick={onConfirmAll}><CheckCheck size={17} />{confirming ? '正在加入…' : '加入已选（' + (selectedPending.length + eventCount) + '）'}</button>}
+        {pendingCount > 0 && <button className="primary-button" type="button" disabled={!canSubmit} onClick={() => finish('all')}><CheckCheck size={17} />{confirming ? '正在加入…' : '加入已选（' + (selectedPending.length + eventCount) + '）'}</button>}
       </footer>
     </aside>
   </div>
@@ -395,6 +427,7 @@ interface DraftItemReviewProps extends ReturnType<typeof draftItemActions> {
   index: number
   item: DraftItem
   editing: boolean
+  materialField: ReactNode
   confirming: boolean
   onToggleEdit: () => void
   onConfirm: DraftReviewPanelProps['onConfirm']
@@ -411,7 +444,7 @@ interface DraftItemReviewProps extends ReturnType<typeof draftItemActions> {
   mergeTargets: Array<{ id: string; title: string }>
 }
 
-function DraftItemReview({ index, item, editing, confirming, onToggleEdit, onUpdate, onConfirm, onReject, onToggleSelected, onFocusEvidence, condition, channel, delivery, prerequisites, inferenceLevel, milestones, milestoneTempId, onMoveTask, mergeTargets, onSplitTask, onMergeTask }: DraftItemReviewProps) {
+function DraftItemReview({ index, item, editing, materialField, confirming, onToggleEdit, onUpdate, onConfirm, onReject, onToggleSelected, onFocusEvidence, condition, channel, delivery, prerequisites, inferenceLevel, milestones, milestoneTempId, onMoveTask, mergeTargets, onSplitTask, onMergeTask }: DraftItemReviewProps) {
   const suggestion = item.suggestion
   const descriptionId = useId()
   const channelId = channel ? descriptionId : undefined
@@ -443,7 +476,7 @@ function DraftItemReview({ index, item, editing, confirming, onToggleEdit, onUpd
       <label className="field"><span>优先级</span><select value={suggestion.priority} onChange={event => onUpdate(item.id, { priority: event.target.value as ParsedSuggestion['priority'] })}>{['高', '中', '低'].map(value => <option key={value}>{value}</option>)}</select></label>
       <label className="field"><span>预计耗时（分钟）</span><input type="number" required min="5" max="10080" step="1" value={suggestion.estimatedMinutes} onChange={(event) => onUpdate(item.id, { estimatedMinutes: Number(event.target.value) })} /></label>
       <label className="field span-2"><span>下一步动作</span><input required maxLength={500} value={suggestion.nextAction} onChange={(event) => onUpdate(item.id, { nextAction: event.target.value })} /></label>
-      <label className="field span-2"><span>材料（用逗号或顿号分隔）</span><input key={JSON.stringify(suggestion.materials)} defaultValue={suggestion.materials.join('、')} onBlur={event => onUpdate(item.id, { materials: event.target.value.split(/[，,、]/).map(value => value.trim()).filter(Boolean) })} /></label>
+      {materialField}
       {milestones.length > 0 && <label className="field span-2"><span>移动到阶段</span><select value={milestoneTempId ?? ''} onChange={(event) => onMoveTask(suggestion.id, event.target.value)}>{!milestoneTempId && <option value="">未分组</option>}{milestones.map((milestone) => <option key={milestone.id} value={milestone.id}>{milestone.title}</option>)}</select></label>}
       <div className="review-structure-actions span-2"><button className="text-button" type="button" onClick={() => onSplitTask(item.id)}>拆成两项</button>{mergeTargets.length > 0 && <><label><span className="sr-only">选择合并目标</span><select value={mergeTargetId} onChange={(event) => setMergeTargetId(event.target.value)}><option value="">选择合并目标</option>{mergeTargets.map((target) => <option key={target.id} value={target.id}>{target.title}</option>)}</select></label><button className="text-button" type="button" disabled={!mergeTargetId} onClick={() => mergeTargetId && onMergeTask(item.id, mergeTargetId)}>合并到目标</button></>}</div>
     </div></fieldset>}
