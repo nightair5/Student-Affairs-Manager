@@ -1,5 +1,6 @@
 import { canRoute, labeledRoute } from './deliveryChannel'
-import { conditionPattern, optionalPattern } from './localActions'
+import { conditionPattern, namedForm, optionalPattern } from './localActions'
+import { roleHeading } from './noticeActor'
 import { voluntaryMaterial } from './materialGroups'
 import type { ScopedAction } from './noticeScope'
 
@@ -31,6 +32,36 @@ export function materialField(quote: string): Field | undefined {
   return { kind: 'list', subject, value, quote }
 }
 
+// “随表附” names the owner by document type, not by proximity. Defer
+// resolution until we can see all forms, including later instructions.
+function formEnclosure(line: string) {
+  const match = /随([\p{Script=Han}A-Za-z0-9]{1,30}?)(?:一并)?附(?:上|带)?(.*)$/u.exec(line)
+  if (!match || match[1] !== '表' && !namedForm(match[1])) return
+  const prefix = line.slice(0, match.index)
+  const value = match[2].trim()
+  if (/(?:上传|提交|报送|填写|打印|交到|核对|回复|告知|确认)/u.test(prefix)
+    || /(?:提交|上传|递交|报送|打印|核对|填写)/u.test(value)) return
+  const actor = prefix.replace(/^(?:请)?由/u, '').replace(/(?:负责|统一|将|应|需|须|还要)+$/u, '')
+  if (roleHeading(actor) === 'staff' || /已(?:经)?$/u.test(prefix) && !conditionPattern.test(line)) return 'ignore'
+  if (actor === '班长' || !value || /^(?:件|条件|要求|注|属)/u.test(value)) return 'review'
+  const conditional = conditionPattern.test(line) || voluntaryMaterial(prefix) || /(?:可|可以|可选择)$/u.test(prefix)
+  return { kind: 'list' as const, subject: match[1], value, conditional }
+}
+
+export function belongsWithForm(quote: string, name: string) {
+  const match = formEnclosure(quote)
+  return typeof match === 'object' && (match.subject === name || match.subject === '表' && namedForm(name))
+}
+
+function enclosureOwner(items: ScopedAction[], subject: string) {
+  const candidates = items.filter(item => canRoute(item) || /^(?:填写|填报)$/u.test(item.verb))
+    .flatMap(item => item.materials.filter(m => !m.choice && !m.conditional && item.object.includes(m.name)
+      && (subject === '表' ? namedForm(m.name) : m.name === subject)).map(file => ({ item, file })))
+  if (new Set(candidates.map(c => c.file.name)).size !== 1) return []
+  const deliveries = candidates.filter(c => canRoute(c.item))
+  return (deliveries.length ? deliveries : candidates).map(c => c.item)
+}
+
 function recordRequirement(file: Attachment, kind: 'format' | 'naming', value: string, quote: string) {
   const target = kind === 'naming' ? file.naming ??= [] : file.format
   const evidence = file.fieldQuotes ??= []
@@ -56,10 +87,10 @@ export function adjacentRequirement(item: ScopedAction, quote: string) {
 // closes both directions of the lookup, including numbered items after a blank.
 export function materialFields(make: MakeAttachments, unresolved: string[]) {
   const groups = new Map<ScopedAction, number>()
-  const fields: (Field & { group: number; conditional: boolean; end: number })[] = []
+  const fields: (Field & { group: number; conditional: boolean; end: number; prefix?: string })[] = []
   let group = 0
 
-  function collect(line: string, start: number, end: number, source: string, condition?: number) {
+  function collect(line: string, start: number, end: number, source: string, condition?: number, restricted = false, role?: string) {
     const prior = fields.at(-1)
     if (prior?.kind === 'list' && prior.group === group && /^[，,]$/u.test(source.slice(prior.end, start))
       && /^(?:二选一|三选一|任选其一|任选一项|任选一种)$/u.test(line)) {
@@ -67,19 +98,36 @@ export function materialFields(make: MakeAttachments, unresolved: string[]) {
       prior.quote += source.slice(prior.end, end)
       return true
     }
-    const field = materialField(line)
+    const enclosure = formEnclosure(line)
+    if (enclosure === 'ignore') return true
+    if (enclosure === 'review') { unresolved.push(line); return true }
+    if (enclosure && restricted && role && condition === undefined) {
+      const cursor = source.lastIndexOf(role, start)
+      if (cursor >= 0 && start - cursor < 120 && /^[，,：:\s]*$/u.test(source.slice(cursor + role.length, start))) {
+        condition = cursor
+      }
+    }
+    const field = enclosure ?? materialField(line)
     if (!field) return false
     const quote = condition === undefined ? line : source.slice(condition, end).trim()
+    if (enclosure && (/[？?]/u.test(source.charAt(end)) || /是否|能否|可否|[吗么呢]$/u.test(line))) {
+      unresolved.push(quote)
+      return true
+    }
+    const from = condition ?? start
+    const before = from + Math.max(0, source.slice(from, end).search(/\S/u))
+    const prefix = enclosure ? source.slice(Math.max(0, before - 450), before) : undefined
     if (condition !== undefined && field.kind !== 'list') unresolved.push(quote)
-    else fields.push({ ...field, quote, group, conditional: condition !== undefined, end })
+    else fields.push({ ...field, quote, group, conditional: condition !== undefined || !!enclosure && (restricted || enclosure.conditional), end, prefix })
     return true
   }
   function bind(items: ScopedAction[]) {
     // Identify lists before decorating individual files inside those lists.
     for (const field of [...fields.filter(f => f.kind === 'list'), ...fields.filter(f => f.kind !== 'list')]) {
       const { kind, subject, value, quote } = field
-      const matches = items.filter(item => groups.get(item) === field.group && item.kind === 'task'
-        && (item.object === subject || item.materials.some(m => m.name === subject)))
+      const nearby = items.filter(item => groups.get(item) === field.group && item.kind === 'task')
+      const matches = field.prefix !== undefined ? enclosureOwner(nearby, subject)
+        : nearby.filter(item => item.object === subject || item.materials.some(m => m.name === subject))
       if (matches.length !== 1) { unresolved.push(quote); continue }
       const owner = matches[0]
       const files = owner.materials.filter(m => m.name === subject)
@@ -87,7 +135,18 @@ export function materialFields(make: MakeAttachments, unresolved: string[]) {
         const optional = voluntaryMaterial(value)
         const extra = make(value, quote, field.conditional || optional, true)
         if (!extra.length) unresolved.push(quote)
-        else owner.materials.push(...extra)
+        else {
+          owner.materials.push(...extra)
+          // Only extend the task excerpt across punctuation. When another
+          // task intervenes, use the attachment’s separate evidence instead.
+          const prefix = field.prefix
+          if (prefix && !items.some(item => item.after?.quote === owner.quote)) {
+            const leading = prefix.replace(/[，,。；; \t\r\n]+$/u, '')
+            if (leading.endsWith(owner.quote) && owner.quote.length + prefix.length - leading.length + quote.length <= 450) {
+              owner.quote += prefix.slice(leading.length) + quote
+            }
+          }
+        }
       } else if (kind === 'route' && canRoute(owner) && (owner.object === subject || files.length === 1)) {
         const taskWide = owner.object === subject
         const current = taskWide ? owner.channel : files[0].channel ?? owner.channel

@@ -175,6 +175,8 @@ function clauses(source: string, readTimes: (text: string) => LocalTimeMatch[]) 
       const parallel = join[0].startsWith('并')
       // The left verb has no object. Splitting would discard its date or negation.
       if (parallel && sharesForm(clause.slice(cursor, join.index), next)) continue
+      // 一并附 is one attachment predicate, not a second instruction.
+      if (parallel && clause[join.index - 1] === '一' && next.startsWith('附')) continue
       const print = /^打印(?!机)./u.test(next) && clause[join.index - 1] !== '合' && !isBackground(clause)
       if (join[0].startsWith('但')) {
         if (!deliveryContrast(clause.slice(cursor, join.index), next)) continue
@@ -520,7 +522,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       requirementOwner.quote = source.slice(lastStart, piece.end).trim()
       continue
     }
-    if (!active.length && !piece.delivery && fields.collect(line, piece.start, piece.end, source, conditionStart)) {
+    if (!active.length && !piece.delivery && fields.collect(line, piece.start, piece.end, source, conditionStart,
+      actor.role === 'restricted', actor.roleQuote)) {
       conditionStart = undefined
       continue
     }
@@ -619,7 +622,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       ? /^(?:并附|请附)(?!件|带|上)(.+)$/u.exec(text) : null
     const attached = extraFile && documentName.exec(extraFile[1])?.[3] === '' ? extraFile : adjunct.exec(text)
     if (attached && !times.length && previous?.kind === 'task' && !/^(?:条件|要求)(?:如下)?$/u.test(attached[1])
-      && !/提交|上传|报送/u.test(text.slice(0, attached.index))) {
+      && !/提交|上传|报送|(?:确认|核对|告知|回复).*(?:是否|能否|可否)/u.test(text.slice(0, attached.index))) {
       const scoped = conditionStart !== undefined || conditionPattern.test(text) || voluntaryMaterial(text)
       previous.materials.push(...attachments(attached[1], quote, scoped, true))
       previous.quote = source.slice(lastStart, piece.end).trim()

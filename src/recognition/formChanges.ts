@@ -3,6 +3,7 @@ import { sameDeliveryVerb } from './deliveryEmphasis'
 import { revisionPattern, startingDelivery } from './localActions'
 import type { LocalTimeMatch } from './localTime'
 import type { ScopedAction } from './noticeScope'
+import { belongsWithForm } from './materialFields'
 import { holdForReview } from './timingNotes'
 import type { WithdrawalNote } from './withdrawn'
 
@@ -12,8 +13,9 @@ export function requirementEnd(item: ScopedAction, source: string, start: number
   const [primary, ...extra] = item.materials
   const fields = new Set(primary.fieldQuotes ?? [])
   for (const file of extra) {
-    if (file.choice || file.conditional || !file.quote.includes(file.name)
-      || !/^(?:另附|须附|需附|附上|随表附|并附|请附|一并附)/u.test(file.quote)) return
+    if (file.choice || !file.quote.includes(file.name)) return
+    if (!belongsWithForm(file.quote, primary.name)
+      && (file.conditional || !/^(?:另附|须附|需附|附上|并附|请附|一并附)/u.test(file.quote))) return
     fields.add(file.quote)
   }
   let cursor = end
