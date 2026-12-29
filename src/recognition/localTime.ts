@@ -1,0 +1,150 @@
+import { addDateOnlyDays, instantToWallClock, isDateOnly, zonedLocalDateTimeToInstant } from '../lib/timeSemantics'
+import type { TimePointSuggestionV2 } from './types'
+
+export interface LocalTimeMatch extends Pick<TimePointSuggestionV2,
+  'rawText' | 'normalizedValue' | 'precision' | 'isAllDay' | 'needsConfirmation'> {
+  start: number
+  end: number
+  hasDate: boolean
+  hasClock: boolean
+  isRangeEnd: boolean
+}
+
+// Keep OCR-confusable digits within the original span but never silently guess their value.
+const numeral = /(?:[\dIOl]{1,2}|[零〇一二两三四五六七八九十]{1,3})/
+const calendarDate = new RegExp(
+  '(?:\\d{4}\\s*年\\s*)?' + numeral.source + '\\s*月\\s*' + numeral.source + '(?:\\s*[日号])?'
+  + '|\\d{4}\\s*[-/]\\s*\\d{1,2}\\s*[-/]\\s*\\d{1,2}|\\d{1,2}/\\d{1,2}'
+  + '|\\d{1,2}\\s*[日号](?!楼|馆|教室|宿舍|线|车|窗口)', 'u',
+)
+const weekdayLabel = /[ \t]*[（(]\s*(?:星期|周)([一二三四五六日天])\s*[)）]/
+const relativeDate = /今天|今日|明天|明日|后天|后日|[今明][早晚]|(?:本|这|下)?(?:周|星期)[一二三四五六日天]|同日|当日|次日|第二天/
+const period = /清晨|早晨|早上|上午|中午|下午|傍晚|晚上|夜间|夜里|凌晨/
+const clock = new RegExp(
+  '(?:(' + period.source + '|晚)\\s*)?(' + numeral.source + ')\\s*'
+  + '(?:[:：]\\s*([\\dIOl]{2})(?!\\d)|[点时](?:\\s*(' + numeral.source + ')(?:\\s*分)?|\\s*(半))?)'
+  + '(?!要求|意见|建议|说明|事项|以内|长|间|限|段|小时|钟头)', 'u',
+)
+// An offset from another event cannot be anchored to the date of the notice itself.
+const eventRelative = /下次[\p{Script=Han}]{0,8}?(?:开始|结束|上课|课|课上)前|(?:(?:讲座|活动|课程|答辩|会议|比赛|面试|考试|培训)?结束|听完|(?:自结果)?发布|公布|收到)(?:后(?:的)?|之时起)(?:(?:次日|第二天)(?:中午|上午|下午|晚上)?前?|\d+\s*(?:小时|天|日)内)/u
+const unspecified = /近期|近日|月底|月末|另行通知|时间待定|(?:时间|日期)(?:尚未确定|目前未知|未定|未知)/
+const date = new RegExp(calendarDate.source + '|' + relativeDate.source, 'u')
+const time = new RegExp(clock.source + '|' + period.source, 'u')
+// Restrict numeric offsets to ISO 'T' timestamps so 09:00-11:00 remains an interval.
+const timestamp = /T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?|\d{2}:\d{2}:\d{2}/
+const token = new RegExp(
+  '(?<!\\d)(?:(?<relative>' + eventRelative.source + ')|(?<vague>' + unspecified.source + ')'
+  + '|(?<date>' + date.source + ')(?<weekday>' + weekdayLabel.source + ')?'
+  + '(?:[ \\t]*(?<time>' + timestamp.source + '|' + time.source + '))?'
+  + '|(?<clock>' + time.source + '))', 'gu',
+)
+const pad = (value: number) => String(value).padStart(2, '0')
+
+function numberOf(value: string) {
+  if (/[IOl]/u.test(value)) return NaN
+  if (/^\d+$/u.test(value)) return Number(value)
+  const digits = '零一二三四五六七八九'
+  const text = value.replace(/两/gu, '二').replace(/〇/gu, '零')
+  if (!text.includes('十')) return Number([...text].map((c) => digits.indexOf(c)).join(''))
+  if (!/^[一二三四五六七八九]?十[一二三四五六七八九]?$/u.test(text)) return NaN
+  const [ten, one] = text.split('十')
+  return (ten ? digits.indexOf(ten) : 1) * 10 + (one ? digits.indexOf(one) : 0)
+}
+
+function clockValue(text: string, periodHint: string) {
+  if (text === '中午') return { hour: 12, minute: 0, dayOffset: 0, period: '中午' }
+  const match = clock.exec(text)
+  if (!match) return null
+  let hour = numberOf(match[2])
+  const minute = match[5] ? 30 : numberOf(match[3] ?? match[4] ?? '0')
+  if (!(hour <= 24 && minute < 60) || (hour === 24 && minute !== 0)) return null
+  // “晚上十一点至一点” ends at 01:00, whereas “晚上九点至十一点” ends at 23:00.
+  const period = match[1] || (hour < 6 && /晚|夜/u.test(periodHint) ? '' : periodHint)
+  if (hour < 12 && /下午|傍晚|晚|夜/u.test(period)) hour += 12
+  else if (hour === 12 && /晚|夜/u.test(period)) hour = 24
+  else if (period === '中午' && hour < 11) hour += 12
+  else if (hour === 12 && /凌晨|清晨|早|上午/u.test(period)) hour = 0
+  return { hour: hour % 24, minute, dayOffset: hour === 24 ? 1 : 0, period }
+}
+
+const weekdayNumber = (label: string) => '一二三四五六日'.indexOf(label.replace('天', '日')) + 1
+const weekdayOf = (date: string) => new Date(date).getUTCDay() || 7
+
+function resolveDate(rawDate: string, today: string, context?: string, isRangeEnd = false): string | undefined {
+  if (!rawDate || /^(同日|当日)$/u.test(rawDate)) return context
+  if (/^(次日|第二天)$/u.test(rawDate)) return context && addDateOnlyDays(context, 1)
+  if (rawDate.startsWith('今')) return today
+  if (rawDate.startsWith('明')) return addDateOnlyDays(today, 1)
+  if (rawDate.startsWith('后')) return addDateOnlyDays(today, 2)
+  const weekday = rawDate.match(/^(本|这|下)(?:周|星期)([一二三四五六日天])$/u)
+  if (weekday) {
+    return addDateOnlyDays(today, weekdayNumber(weekday[2]) - weekdayOf(today) + (weekday[1] === '下' ? 7 : 0))
+  }
+  if (relativeDate.test(rawDate) || /[IOl]/u.test(rawDate)) return undefined
+  const parts = rawDate.split(/[年月日号/-]/u).map(part => part.trim()).filter(Boolean).map(numberOf)
+  const day = parts.pop()
+  const month = parts.pop() ?? Number(context?.slice(5, 7))
+  const crossesYear = isRangeEnd && context?.slice(5, 7) === '12' && month === 1
+  const year = parts.pop() ?? Number((context ?? today).slice(0, 4)) + Number(crossesYear)
+  if (!day || !month) return undefined
+  const value = year + '-' + pad(month) + '-' + pad(day)
+  return isDateOnly(value) && !/^(?:1900-01-01|1970-01-01|9999-12-31)$/u.test(value) ? value : undefined
+}
+
+function exactTime(day: string, time: NonNullable<ReturnType<typeof clockValue>>, zone: string, rawTime: string): string | null {
+  const second = rawTime.match(/^T?\d{2}:\d{2}:(\d{2})/u)?.[1] ?? '00'
+  const offsetText = rawTime.match(/(?:Z|[+-]\d{2}:?\d{2})$/u)?.[0]
+  let local = addDateOnlyDays(day, time.dayOffset) + 'T' + pad(time.hour) + ':' + pad(time.minute) + ':' + second
+  const instant = offsetText ? new Date(local + offsetText) : zonedLocalDateTimeToInstant(local, zone)
+  if (!instant || Number.isNaN(instant.getTime())) return null
+  if (offsetText) local = instantToWallClock(instant, zone).toISOString().slice(0, 19)
+  const offset = (Date.parse(local + 'Z') - instant.getTime()) / 60_000
+  return local + (offset < 0 ? '-' : '+') + pad(Math.floor(Math.abs(offset) / 60)) + ':' + pad(Math.abs(offset) % 60)
+}
+
+/** Unmodified source offsets are used by the caller to assign each mention to an action or event. */
+export function extractLocalTimes(text: string, referenceTime: Date, timezone: string, inheritedDate?: string): LocalTimeMatch[] {
+  let today: string | undefined
+  const matches: LocalTimeMatch[] = []
+  let context = inheritedDate && isDateOnly(inheritedDate) ? inheritedDate : undefined
+  let lastPeriod = ''
+  for (const match of text.matchAll(token)) {
+    // Most clauses contain no date. Resolve the reference day only on the first mention.
+    today ??= instantToWallClock(referenceTime, timezone).toISOString().slice(0, 10)
+    const groups = match.groups!
+    const rawDate = groups.date ?? ''
+    const rawTime = groups.time ?? groups.clock ?? ''
+    const rawText = match[0].trimEnd()
+    const previous = matches.at(-1)
+    const between = text.slice(previous?.end ?? 0, match.index)
+    const isRangeEnd = !!previous && /^\s*(?:至|到|[-–—~～])\s*$/u.test(between)
+    if (/[。！？!?\n]/u.test(between) && !/^(?:同日|当日|次日|第二天)$/u.test(rawDate)) context = undefined
+    const hint = rawDate.endsWith('晚') ? '晚' : isRangeEnd && !rawDate ? lastPeriod : ''
+    const clock = clockValue(rawTime, hint)
+    lastPeriod = clock?.period ?? ''
+    const relative = !!groups.relative || relativeDate.test(rawDate)
+    context = groups.relative || groups.vague ? undefined : resolveDate(rawDate, today, context, isRangeEnd)
+    const weekday = groups.weekday?.match(weekdayLabel)?.[1]
+    if (context && weekday && weekdayOf(context) !== weekdayNumber(weekday)) context = undefined
+    let normalizedValue: string | null = null
+    let precision: LocalTimeMatch['precision'] = relative ? 'relative' : 'vague'
+    if (context && clock) {
+      if (isRangeEnd && !rawDate && previous?.precision === 'exact' && previous.normalizedValue && !clock.dayOffset) {
+        context = previous.normalizedValue.slice(0, 10)
+        const startClock = previous.normalizedValue.slice(11, 16)
+        if (pad(clock.hour) + ':' + pad(clock.minute) < startClock) context = addDateOnlyDays(context, 1)
+      }
+      normalizedValue = exactTime(context, clock, timezone, rawTime)
+      if (normalizedValue) precision = 'exact'
+    } else if (context && !rawTime && !relative) {
+      normalizedValue = context
+      precision = 'date_only'
+    }
+    matches.push({
+      start: match.index, end: match.index + rawText.length, rawText,
+      normalizedValue, precision, isAllDay: precision === 'date_only',
+      needsConfirmation: normalizedValue === null, hasDate: !!rawDate, hasClock: !!clock, isRangeEnd,
+    })
+  }
+  return matches
+}

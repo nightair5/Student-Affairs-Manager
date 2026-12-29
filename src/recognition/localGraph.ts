@@ -1,0 +1,87 @@
+import type { RecognitionInput } from './pipeline'
+import type { RecognitionResult, TaskSuggestionV2 } from './types'
+import { deadlineType } from './localActions'
+import { scopeNotice } from './noticeScope'
+
+/** Build every relationship from the same scoped action. Never import guessed dates
+ * from the legacy preview parser or assign a time to an unrelated task. */
+export function localGraph(input: RecognitionInput) {
+  const tasks: TaskSuggestionV2[] = []
+  const events: RecognitionResult['events'] = []
+  const materials: RecognitionResult['materials'] = []
+  const timePoints: RecognitionResult['timePoints'] = []
+  const evidence: RecognitionResult['evidence'] = []
+  const ambiguities: RecognitionResult['ambiguities'] = []
+  const actions = scopeNotice(input.content, input.referenceTime, input.timezone)
+  let overflow = false
+  function cite(raw: string) {
+    const quote = raw.slice(0, 500)
+    const prior = evidence.find(entry => entry.quote === quote)
+    if (prior) return prior.id
+    const id = 'evidence-' + (evidence.length + 1)
+    evidence.push({ id, sourceId: 'pending-source', quote, quotedText: quote, field: 'description', extractionMethod: 'demo', confidence: 0.8 })
+    return id
+  }
+
+  for (const action of actions) {
+    if (tasks.length + events.length >= 20) { overflow = true; break }
+    const taskId = 'task-' + (tasks.length + 1)
+    const isEvent = action.kind === 'event'
+    const inferenceLevel = action.optional ? 'optional_suggestion' : action.inferred ? 'strong_inference' : 'explicit'
+    const selected = inferenceLevel === 'explicit' && !action.conditional
+    const evidenceIds = [cite(action.quote)]
+    if (action.conditional || action.optional) {
+      ambiguities.push({ id: 'ambiguity-' + (ambiguities.length + 1), field: '适用对象',
+        message: '请核对是否适用：' + action.quote.slice(0, 200), options: [], evidenceIds })
+    }
+    const itemMaterials = action.materials.slice(0, Math.min(20, 60 - materials.length)).map((item, index) => ({
+      tempId: 'material-' + (materials.length + index + 1), name: item.name, required: !item.conditional,
+      formatRequirements: [...new Set(item.format)].slice(0, 10), namingRequirements: [], quantity: null, submissionChannel: null,
+      relatedTaskTempIds: [taskId], evidenceIds: [cite(item.quote)], confidence: 0.8, selected: selected && !item.conditional,
+    }))
+    if (itemMaterials.length < action.materials.length) overflow = true
+    materials.push(...itemMaterials)
+    const materialTempIds = itemMaterials.map(item => item.tempId)
+    const range = action.times.length === 2 && action.times[1].isRangeEnd
+    const conflict = action.times.length > 1 && !range
+    const timePointTempIds: string[] = []
+    const mentions = !isEvent && range ? action.times.slice(1) : action.times.slice(0, 2)
+    for (const [index, time] of mentions.entries()) {
+      const tempId = 'time-' + (timePoints.length + 1)
+      const needsConfirmation = conflict || time.needsConfirmation
+      timePointTempIds.push(tempId)
+      timePoints.push({
+        tempId, type: isEvent && index === 1 && range ? 'event_end' : deadlineType(action),
+        rawText: time.rawText.slice(0, 160), normalizedValue: time.normalizedValue,
+        precision: time.precision, isAllDay: time.isAllDay, timezone: input.timezone,
+        needsConfirmation, selected: !needsConfirmation, relatedTaskTempIds: isEvent ? [] : [taskId],
+        relatedMaterialTempIds: materialTempIds, evidenceIds, confidence: needsConfirmation ? 0.4 : 0.9,
+      })
+      if (needsConfirmation) ambiguities.push({
+        id: 'ambiguity-' + (ambiguities.length + 1), field: action.title + (isEvent ? '时间' : '截止时间'),
+        message: '请核对“' + time.rawText + '”的具体日期和时间', options: [], evidenceIds,
+      })
+    }
+    if (isEvent) {
+      events.push({
+        tempId: 'event-' + (events.length + 1), title: action.title, description: action.quote.slice(0, 500),
+        location: action.location ?? null, evidenceIds, startTimePointTempId: timePointTempIds[0] ?? null,
+        endTimePointTempId: range ? timePointTempIds[1] : null, confidence: 0.8, inferenceLevel,
+        selected: selected && mentions.length > 0 && !conflict && mentions.every(time => !time.needsConfirmation),
+      })
+      continue
+    }
+
+    const required = itemMaterials.filter(item => item.required).map(item => item.name)
+    tasks.push({
+      tempId: taskId, hierarchyType: 'task', parentTempId: null, title: action.title,
+      actionVerb: action.verb, actionObject: action.object, description: action.quote.slice(0, 800),
+      completionCriteria: required.length ? ['按通知要求完成，并核对' + required.join('、')] : ['已完成通知要求且结果可核验'],
+      estimatedMinutes: /制作|撰写|论文|报告|初稿|方案/u.test(action.title) ? 120 : 30,
+      prioritySuggestion: /紧急|尽快|今天|今日|明天/u.test(action.quote) ? 'high' : 'medium', statusSuggestion: 'todo',
+      dependencyTempIds: [], materialTempIds, timePointTempIds, evidenceIds,
+      confidence: selected ? 0.85 : 0.55, userConfirmationRequired: true, inferenceLevel, selected,
+    })
+  }
+  return { tasks, events, materials, timePoints, evidence, ambiguities: ambiguities.slice(0, 30), overflow }
+}

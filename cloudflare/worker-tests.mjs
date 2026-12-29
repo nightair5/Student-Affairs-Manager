@@ -130,7 +130,7 @@ test('structured extraction uses V4 Flash JSON mode and returns bounded suggesti
   assert.equal(payload.route.routerVersion, 'recognition-router-1.1.0')
   assert.equal(payload.route.selectedStrategy, 'single_pass')
   assert.equal(payload.execution.gatewayVersion, 'model-gateway-1.0.0')
-  assert.equal(payload.execution.pipelineVersion, 'recognition-pipeline-2.2.1')
+  assert.equal(payload.execution.pipelineVersion, 'recognition-pipeline-2.2.2')
   assert.equal(payload.execution.provider, 'deepseek')
   assert.equal(payload.execution.model, 'deepseek-v4-flash')
   assert.equal(payload.execution.attempts >= 1, true)
@@ -256,6 +256,54 @@ test('registration deadline normalization requires registration semantics, not a
     evidence: [{ id: 'evidence-submit', quotedText: '报名截止8月20日', field: 'description', confidence: 0.9 }],
   }, '报名截止8月20日', '2026-08-09T00:00:00.000Z')
   assert.equal(registration.timePoints[0].type, 'registration_deadline')
+})
+
+function normalizeOneAction(title, actionVerb, actionObject, type = 'task_deadline', source = `9月11日前${title}`) {
+  return normalizeRecognitionResult({
+    schemaVersion: '2.0',
+    sourceSummary: { requiresAction: true },
+    standaloneTasks: [{ tempId: 't', title, actionVerb, actionObject, timePointTempIds: ['p'], evidenceIds: ['e'], inferenceLevel: 'explicit' }],
+    timePoints: [{ tempId: 'p', type, rawText: '9月11日', normalizedValue: '2026-09-11', precision: 'date_only', relatedTaskTempIds: ['t'], evidenceIds: ['e'] }],
+    evidence: [{ id: 'e', quotedText: source }],
+  }, source, '2026-08-09T00:00:00.000Z')
+}
+
+for (const [title, verb, object] of [
+  ['回复是否参加', '回复', '是否参加'],
+  ['携带已签字的同意书', '携带', '已签字的同意书'],
+  ['发送提交清单', '发送', '提交清单'],
+  ['报名参加创新赛', '报名', '创新赛'],
+  ['如已报名，请上传证明', '上传', '证明'],
+  ['检查问卷', '查验', '问卷'],
+]) {
+  test(`normalization preserves the action and context of ${title}`, () => {
+    const [task] = normalizeOneAction(title, verb, object).standaloneTasks
+    assert.deepEqual([task.title, task.actionVerb, task.actionObject], [title, verb, object])
+  })
+}
+
+test('a missing verb is inferred from the governing action instead of the nested object', () => {
+  const [task] = normalizeOneAction('请确认是否提交申请', '', '').standaloneTasks
+  assert.deepEqual([task.title, task.actionVerb, task.actionObject], ['确认是否提交申请', '确认', '是否提交申请'])
+})
+
+test('a predicate inside the object cannot replace the complete governing verb', () => {
+  const [task] = normalizeOneAction('确认是否参加培训', '参加', '是否参加培训').standaloneTasks
+  assert.equal(task.actionVerb, '确认')
+  const [other] = normalizeOneAction('报名表交给班长', '交给', '报名表').standaloneTasks
+  assert.equal(other.actionVerb, '交给')
+})
+
+test('a time role is adjusted only by the associated action or evidence', () => {
+  const typeOf = (...args) => normalizeOneAction(...args).timePoints[0].type
+  assert.equal(typeOf('报名参加创新赛', '报名', '创新赛'), 'registration_deadline')
+  assert.equal(typeOf('交付问卷', '交付', '问卷', 'submission_deadline'), 'submission_deadline')
+  assert.equal(typeOf('提交申请', '提交', '申请', 'task_deadline', '报名截止9月9日；9月11日前提交申请'), 'submission_deadline')
+  assert.equal(typeOf('上传表格', '上传', '表格', 'planned_start'), 'planned_start')
+  assert.equal(typeOf('携带资料', '携带', '资料', 'event_start'), 'event_start')
+  assert.equal(typeOf('确认上传状态', '确认', '上传状态'), 'task_deadline')
+  assert.equal(typeOf('领取组队说明', '领取', '组队说明'), 'task_deadline')
+  assert.equal(typeOf('更新简历', '更新', '简历', 'task_deadline', '报名截止9月9日，9月11日前更新简历'), 'task_deadline')
 })
 
 test('recognition normalization discards prompt-injection tasks before an explicit real notice', () => {

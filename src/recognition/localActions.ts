@@ -1,0 +1,132 @@
+/** Decide who acts and what the governing action is before looking at nouns in its object. */
+export interface LocalAction {
+  kind: 'task' | 'event'
+  verb: string
+  object: string
+  title: string
+  location?: string
+  inferred?: boolean
+}
+
+export const conditionPattern = /^(?:(?:如若|如果|若|如|凡|仅限|仅已|只限|仅对)(?!下|期|何)|(?:已|未)?(?:进入|获|入选|入围|录用|通过|需要|使用|参加|申请|选用|涉及|符合|换过|更换|换班|有).{0,32}?(?:的同学|的学生|的团队|的队伍|的申请人|人员|者|后[需须请再]|的话)|(?:入围|入选|已录用|已报名|晋级)(?:团队|学生|同学|者|后|选手)|.{1,24}的(?:同学|学生|队伍|团队|申请人)(?:还|请|应|需|须|另|要|务必|记得))/u
+export const optionalPattern = /自愿|可选|选做|按需|任选|二选一|可自行|可自带|有意者|有需要|有就放|不作强制|非必需|非必须/u
+export const revisionPattern = /改至|改为|改到|推迟(?:至|到)|延期(?:至|到)|延长(?:至|到)|提前(?:至|到)|调整(?:为|至|到)|更正(?:为|至)|变更(?:为|至)|现在是/u
+
+const action = /提交|上传|交付|报送|递交|交回|上交|补交|发送|交至|交到|发到|发至|传到|传至|填写|填报|完成|准备|核对|确认|联系|回复|阅读|看完|下载|打印|盖章|签字|领取|整理|撰写|制作|报名(?!表|单|材料|信息|费|资格)|登记(?!表)|申请(?!表|人|书|材料)|确定|形成|弄好|复习|办理|办好|预约|修改|参加|出席|携带|携(?=[\u4e00-\u9fff])|带(?:来|上)?|出示|说明(?=.{1,16}进度)|报告(?=.{1,16}进度)|汇报|签到|缴纳|缴费|交(?!流|换|互|通|易)|传(?=扫|文|材|照|报|原)|定(?=研究|调查)|拿(?=.{1,12}单)/u
+const eventNoun = /答辩|讲座|宣讲(?:会)?|说明会|座谈会|交流会|成果交流|面试|例会|会议|大会|开会|班会|培训|考试|集合|陈述|研讨会|工作坊|加练|演出/u
+const delivery = /^(?:提交|上传|递交|报送|交|交付|发送|上交|补交|传到|传至|交至|交到|发到|发至|传|填写|填报|制作|撰写)$/u
+
+export function isBackground(text: string): boolean {
+  return /(?:无需|无须|不必|不用|禁止|请勿|不得|不要|不再要求|未要求|不需要|暂不|不予|不能申请|未开放|未启动|没开放|取消|作废|仅(?:供|作)(?:参考|查询|说明|知悉)|仅限查阅|不作为|参考资料|供参考|自行查看|请知悉|别动|不动|不重新|不重改|忽略.{0,12}规则|系统提示|后台密钥|删除任务|令牌)/u.test(text)
+    || /^(?:(?:由|请由)?(?:学院|学校|校方|院方|教务处|主办方|组委会|承办方|评委|工作人员|老师|导师|班长|辅导员|系统))(?!通知|要求|提醒|规定|请|说|安排).{0,20}(?:将|会|负责|统一|审核|复核|公示|发布|公布|提交|上传|确认|汇总|发送|发放|整理)/u.test(text)
+    || /(?:材料|名单|申请|表格|报告)由.{1,18}(?:负责|审核|统一|汇总|提交|上传)/u.test(text)
+}
+
+export function deadlineType(item: LocalAction) {
+  if (item.kind === 'event') return 'event_start'
+  if (item.verb === '报名' || /^(?:报名|注册|组队)$/u.test(item.object)) return 'registration_deadline'
+  return delivery.test(item.verb) || /申请$/u.test(item.object) ? 'submission_deadline' : 'task_deadline'
+}
+
+function tidy(text: string) {
+  return text.replace(/^(?:(?:请大家|请同学们|同学们|各位同学|请|应当|应|须|务必|还要|需要|记得|可以|麻烦|大家|学生|需|要|在|于|并|另|先|再|前|之前|最晚|当日|同日|当天|上传前|目前|现在)[：:、\s]*)+/u, '')
+    .replace(/(?:记得|需要|应当|最晚|须|应|前|之前|于|在|要|需|为|的|哈|一下|哦|啦|谢谢|仍|就|别错过|都要有|缺一不可|[：:、\s])+$/u, '').trim()
+}
+
+function task(verb: string, object: string, inferred = false): LocalAction | null {
+  const clean = object.replace(/^(?:好|一下|一份|一张|一个)/u, '').trim()
+  if (!clean || /^(?:前|后|了|到|至|于|为|时间|截止|要求|关了|就关|关闭|窗口|操作|如下|见附件)$/u.test(clean)) return null
+  return { kind: 'task', verb, object: clean.slice(0, 80), title: (verb + clean).slice(0, 80), inferred }
+}
+
+function event(text: string): LocalAction | null {
+  const venue = text.match(/(?:在|到|赴|去)([^，；：]{1,24}?)(?=参加|出席|举行|召开|集合|陈述|开会|$)/u)?.[1]
+    ?? text.match(/(?:^|在|到|赴|去)([\p{Script=Han}]{0,6}(?:楼|厅|馆|门|机房)[A-Za-z0-9]*)/u)?.[1]
+  const cleaned = (venue ? text.replace(venue, '') : text)
+    .replace(/^.*?(?=参加|出席)/u, '').replace(/^(?:在|到|赴|去|有|开|再|进行|做|还有|暂定)+/u, '')
+    .replace(/(?:原定|定|安排|时间|在|于|举行|召开|从|由|的|至|为|现|暂定|延期|调整|更正|改到|改至|改为|[:：\s])+$/u, '')
+  const name = cleaned.match(/^(?:参加|出席).+$/u)?.[0] ?? cleaned.match(new RegExp('^.{0,24}?' + '(?:' + eventNoun.source + ')', 'u'))?.[0]
+  if (!name || /^(?:参加|出席)$/u.test(name)) return null
+  return { kind: 'event', verb: '参加', object: name, title: name.slice(0, 100), location: venue }
+}
+
+/** Input has already had time spans removed. Keep the unmodified quote separately. */
+export function readAction(value: string, timed: boolean): LocalAction | null {
+  let text = tidy(value.replace(/(?:（|\()(?:提交|上传|截止|收件|时间|备注)[^）)]*(?:）|\))/gu, '')
+    .replace(/^[^：:]{1,48}(?:要求|通知|提醒|如下|事项|安排|节点|时间表|注意|步骤)[：:]/u, '')
+    .replace(/^(?:.*?(?:的同学|的学生|的团队|的队伍|申请人|参会人员|入围团队|候选人|各组|入围后))(?=还要|应|须|需|请|另|要|记得|在|去)/u, '')
+    .replace(/^(?:\d+[｜|、.]|[（(]\d+[）)]|[-•＊*])\s*/u, '').replace(/^[｜|：:]+/u, '').trim())
+  if (!text || /^(?:附件说明|材料清单|备注|格式|文件名|命名|所需材料|交付件|提交渠道|联系方式|联系人|收件地址)/u.test(text)) return null
+  if (/^(?:[:：]|注意[:：])/u.test(text)) text = tidy(text.slice(text.indexOf('：') + 1))
+  const marker = text.search(revisionPattern)
+  if (marker >= 0) text = text.slice(0, marker).replace(/(?:原定|原收件日|截止时间|截止|从|由|现|为|不是|原来|了)+$/u, '') + text.slice(marker).replace(revisionPattern, '')
+  text = text.replace(/^(?:原定|原来|现在|现已|现|[：:])/u, '').replace(/[｜|]/gu, '')
+  if (/^(?:.*?)(?:自愿报名|参加自愿|自愿参加)$/u.test(text) && !eventNoun.test(text)) return null
+  const restrictedWindow = text.match(/(?:不再接受|不再受理)(.{1,60}(?:核验|认证|确认|申请))$/u)
+  if (timed && restrictedWindow) return task('完成', restrictedWindow[1], true)
+  const signature = text.match(/(?:找|请)(.{1,14}?)(?:签字|签名|签章)$/u)
+  if (signature) {
+    const object = signature[1] + text.slice(-2)
+    return { kind: 'task', verb: '完成', object, title: '找' + object }
+  }
+  const qualify = text.match(/^(.{1,32}?)(?:资格确认|身份核验)(?:窗口|到|截止|受理|就关|关闭)/u)
+  if (qualify) return task('完成', text.split(/窗口|到|截止|受理|就关|关闭/u)[0], true)
+  if (/^(?:.*?)(?:项目|入学|评奖|资助|补助|奖学金|交换|补录|入校|助学金)申请截止/u.test(text)) {
+    return task('完成', text.split('截止')[0], true)
+  }
+  if (/^.{1,48}申请材料(?:包括|为|有|如下|清单)/u.test(text)) return null
+  const purpose = text.match(/(?:时|需|须|应)(出示|携带|提交|上传)(.+)$/u)
+  if (purpose) return task(purpose[1], purpose[2])
+  const reordered = text.match(/^(?:.*?(?:把|将))?(.{1,45}?)(?:须|应|需|记得|要|均须|要在|仍在|于|在|前)*(提交|上传|报送|交付|交|阅读|看完|确定|携带|带来|带上|领取|准备|办理|办结|确认)(?:好|填写)?$/u)
+  if (reordered && !/^(?:提交|上传|回复|确认|参加|办理|完成)/u.test(text)) {
+    const object = tidy(reordered[1]).replace(/(?:仍在|要在|应在|须在|须于|应于|最晚|同日|当日|原定|期限|截止|到|先)+$/u, '')
+    if (object && !/^(?:到|先|并|请|在|后|另外|截止|需|要|于|办理|日前)$/u.test(object)) return task(reordered[2], object)
+  }
+  const moved = text.match(/(?:把|将)(.{1,40}?)(提交|上传|发送|传到|交至|交到|发至|发到|交给|准备|确认)(.*)$/u)
+  if (moved) return task(moved[2], moved[1])
+  if (timed && /(?:原收件日|不是|截止|延期|原来)/u.test(text)) {
+    const subject = text.split(/(?:原收件日|不是|截止|延期|原来)/u)[0].replace(/^注意[：:]/u, '')
+    if (/报告|稿|材料|表|作业|作品|方案/u.test(subject) && !action.test(subject)) return task('提交', subject, true)
+  }
+  const match = action.exec(text)
+  const noun = eventNoun.exec(text)
+  if (noun && (timed || /(?:自愿参加|自愿报名|可自愿参加)/u.test(text)) && (!match || noun.index < match.index) && !/前(?:需|请)?准备|材料|文稿|报告(?!厅)|报名|提交|上传|回复|确认|讲稿|文件|名单|通知书|总结|结束后|开始前/u.test(text)) {
+    return event(text.replace(/(?:为|可)?自愿(?:参加|报名)/u, ''))
+  }
+  if (/报名(?:受理|就关|截止|到|结束|为止)|停止报名|关闭报名|报名$/u.test(text) && !/完成报名/u.test(text)) {
+    const name = tidy(text.split(/停止|关闭|报名/u)[0])
+    return { kind: 'task', verb: '报名', object: name || '报名', title: name ? '报名' + name : '报名' }
+  }
+  if (timed && /(?:窗口.{0,5}关|不再受理|受理截止|收件|截止|期限)/u.test(text) && !/^(?:提交|上传|完成|办理|参加|填写).+/u.test(text)) {
+    const object = tidy(text.replace(/^.*不再受理/u, '').split(/(?:接收|受理|窗口|截止|期限|收件日)/u)[0])
+    if (object && !/^(?:交付|提交|上传|办理|报名|收件|备注|材料|注意|时刻|申请|时间)$/u.test(object)) {
+      if (/核验|认证|确认|申请|备案/u.test(object)) return task('完成', object, true)
+      if (/作业|稿|材料|报告|表|文档|方案|作品/u.test(object)) return task('提交', object, true)
+    }
+  }
+  if (!match) {
+    if (timed && (marker >= 0 || /(?:其他|别的|其余)材料/u.test(text)) && /报告|稿|材料|表|方案/u.test(text)) return task('提交', tidy(text), true)
+    return null
+  }
+  const verb = match[0]
+  const before = tidy(text.slice(0, match.index))
+  const after = tidy(text.slice(match.index + verb.length)).replace(/^(?:一下|好)/u, '')
+  if (before && /^(?:提交|上传|发送|交付)$/u.test(verb) && /^(?:到|至|给)/u.test(after)) {
+    return task(verb, before.replace(/^(?:把|将)/u, ''))
+  }
+  if (verb === '参加' || verb === '出席') {
+    if (!after || /^(?:者|人员|的|条件|自愿|意向|资格|证明|名单)/u.test(after)) return null
+    return event(text)
+  }
+  if (verb === '办好') return task('办理', after)
+  if (verb === '签到') return task('完成', '签到')
+  if (verb === '报名' && !after) return task('完成', '报名')
+  if (verb === '办理' && /^(?:所需|所$|材料$)/u.test(after)) return null
+  if (verb === '交付' && /^(?:内容|件|物|期限)/u.test(after)) return null
+  if (verb === '带' && /携带|夹带|附带/u.test(text)) return null
+  if (/^(?:窗口|期限|截止|命名|格式|安排|时间|渠道|材料清单|受理|就关|说明列明|人为)/u.test(after)) return null
+  if (before && /^(?:表|单|扫描版|报告|说明|作品|作业|初稿|终稿|报名表|申请表|材料)$/u.test(before) && !after) return task(verb, before)
+  if (verb === '完成' && /阅读$/u.test(after)) return task('阅读', after.slice(0, -2))
+  if (verb === '传到' || verb === '交至' || verb === '交到' || verb === '发至' || verb === '发到') return before ? task(verb, before) : null
+  return task(verb, after)
+}

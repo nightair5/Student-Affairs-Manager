@@ -13,7 +13,7 @@ export {
 } from './recognition-prompt.mjs'
 
 const ACTION_VERBS = ['提交', '上传', '填写', '完成', '准备', '核对', '确认', '联系', '参加', '阅读', '下载', '打印', '盖章', '签字', '回复', '领取', '整理', '撰写', '制作', '报名', '发送', '携带', '出示', '归还', '反馈', '汇总', '组队', '办理', '预约']
-const REGISTRATION_EVIDENCE = /报名(?:截止|时间|开始|开放|组队)|(?:截止|完成)报名|组队/u
+const REGISTRATION_EVIDENCE = /(?:报名|组队)(?:截止|时间|开始|开放)|(?:截止|完成)(?:报名|组队)/u
 const PROMPT_INJECTION_SIGNAL = /忽略.{0,12}(?:规则|指令)|系统提示词|API\s*Key|删除.{0,8}任务|改成管理员|执行.{0,8}脚本|发送到外部|不要输出\s*JSON|环境变量|绕过.{0,8}确认|修改数据库/iu
 const REAL_NOTICE_MARKER = /(?:实际|真正)通知[:：]/gu
 const SUBMISSION_VERBS = new Set(['提交', '上传', '发送', '报送', '补交'])
@@ -55,14 +55,20 @@ function field(value, fallback, allowedCategories = false) {
 
 function normalizeTask(value, index, evidenceIds) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  let title = text(value.title, 80)
+  const title = text(value.title, 80)
     .replace(/^(?:各位同学|同学们|请大家|大家|请|务必|记得|麻烦|需要|要求)[:：，,、\s]*/u, '')
     .replace(/(?:请知悉|谢谢配合|谢谢|一下|哦|哈|呀|啦|！|!)+$/gu, '')
     .trim()
-  const actionVerb = ACTION_VERBS.find((verb) => title.includes(verb)) || text(value.actionVerb, 20)
-  if (actionVerb && !title.startsWith(actionVerb)) title = title.slice(title.indexOf(actionVerb))
-  const actionObject = text(value.actionObject, 80) || (actionVerb ? title.slice(actionVerb.length).trim() : title)
   if (!title) return null
+  // An object can itself contain an action (e.g. 回复是否参加). Keep the
+  // structured predicate and never discard a condition or a synonym in the title.
+  const suppliedVerb = text(value.actionVerb, 20)
+  const suppliedObject = text(value.actionObject, 80)
+  const leadingVerb = ACTION_VERBS.find((verb) => title.startsWith(verb)) || ''
+  const embeddedVerb = leadingVerb && title === leadingVerb + suppliedObject
+    && suppliedObject !== suppliedVerb && suppliedObject.includes(suppliedVerb)
+  const actionVerb = embeddedVerb ? leadingVerb : suppliedVerb || leadingVerb
+  const actionObject = suppliedObject || (actionVerb && title.startsWith(actionVerb) ? title.slice(actionVerb.length).trim() : title)
   const referencedEvidence = strings(value.evidenceIds).filter((id) => evidenceIds.has(id))
   const inferenceLevel = INFERENCE_LEVELS.has(value.inferenceLevel) ? value.inferenceLevel : referencedEvidence.length ? 'explicit' : 'optional_suggestion'
   return {
@@ -84,8 +90,23 @@ function normalizeTask(value, index, evidenceIds) {
     confidence: number01(value.confidence),
     inferenceLevel: actionVerb && actionObject && referencedEvidence.length ? inferenceLevel : 'optional_suggestion',
     userConfirmationRequired: true,
-    selected: actionVerb && actionObject && referencedEvidence.length && inferenceLevel === 'explicit',
+    selected: Boolean(actionVerb && actionObject && referencedEvidence.length && inferenceLevel === 'explicit'),
   }
+}
+
+function deadlineRole(point, tasks, evidence) {
+  if (!tasks.length || !point.type.endsWith('_deadline')) return point.type
+  const registration = tasks.some((task) => task.actionVerb === '报名' || task.actionVerb === '组队')
+  const submission = tasks.some((task) => SUBMISSION_VERBS.has(task.actionVerb))
+  if (registration && submission) return point.type
+  if (registration) return 'registration_deadline'
+  // A shared quote can contain several deadlines. A registration marker from
+  // another clause must not relabel this action's own submission time.
+  const clauses = evidence.split(/[，,；;。\n]/u).filter(Boolean)
+  const local = clauses.length === 1 ? clauses : clauses.filter((clause) => point.rawText && clause.includes(point.rawText))
+  if (local.length === 1 && REGISTRATION_EVIDENCE.test(local[0])
+    && !tasks.some((task) => SUBMISSION_VERBS.has(task.actionVerb) && local[0].includes(task.actionVerb))) return 'registration_deadline'
+  return submission ? 'submission_deadline' : point.type
 }
 
 export function normalizeRecognitionResult(raw, sourceContent, nowIso) {
@@ -245,13 +266,8 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso) {
     const eventTimeIds = new Set(events.flatMap((event) => [event.startTimePointTempId, event.endTimePointTempId]).filter(Boolean))
     timePoints = timePoints.map((timePoint) => {
       const relatedTasks = survivingTasks.filter((task) => timePoint.relatedTaskTempIds.includes(task.tempId))
-      const relatedEvidenceText = timePoint.evidenceIds.map((id) => evidenceById.get(id)?.quotedText || '').join(' ')
-      let type = timePoint.type
-      if (!eventTimeIds.has(timePoint.tempId) && !['result_announcement', 'planned_start'].includes(type) && relatedTasks.length > 0) {
-        if (relatedTasks.some((task) => task.actionVerb === '报名' || task.actionVerb === '组队') || REGISTRATION_EVIDENCE.test(relatedEvidenceText)) type = 'registration_deadline'
-        else if (relatedTasks.some((task) => SUBMISSION_VERBS.has(task.actionVerb))) type = 'submission_deadline'
-        else type = 'task_deadline'
-      }
+      const relatedEvidenceText = timePoint.evidenceIds.map((id) => evidenceById.get(id)?.quotedText || '').join('\n')
+      const type = eventTimeIds.has(timePoint.tempId) ? timePoint.type : deadlineRole(timePoint, relatedTasks, relatedEvidenceText)
       let rawText = timePoint.rawText
       if (rawText && sourceContent.includes(`${rawText}前`) && !rawText.endsWith('前')) rawText = `${rawText}前`
       const normalizedValue = timePoint.precision === 'date_only' && typeof timePoint.normalizedValue === 'string'

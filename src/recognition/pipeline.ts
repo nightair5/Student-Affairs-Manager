@@ -1,18 +1,16 @@
 import type { ParsedSuggestion, Project, SourceType, Task, TaskCategory } from '../types'
+import { localGraph } from './localGraph'
 import { createSuggestions } from '../lib/parser'
 import { RECOGNITION_MODEL_NAME, RECOGNITION_PROMPT_VERSION } from './prompt'
 import type {
-  EventSuggestion,
   MaterialSuggestionV2,
   MilestoneSuggestion,
   RecognitionResult,
   SourceComplexity,
   TaskSuggestionV2,
-  TimePointSuggestionV2,
 } from './types'
 
 const actionVerbs = ['提交', '上传', '填写', '完成', '准备', '核对', '确认', '联系', '参加', '阅读', '下载', '打印', '盖章', '签字', '回复', '领取', '整理', '撰写', '制作', '报名']
-const eventPattern = /(?:参加|出席|召开|开会|讲座|班会|答辩|面试|宣讲|会议)/u
 
 export interface RecognitionInput {
   sourceType: SourceType
@@ -124,156 +122,13 @@ function suggestionsAreStandalone(content: string): boolean {
   return !/比赛|竞赛|大赛|挑战赛|赛事|申请|课程|论文|实践|项目/u.test(content)
 }
 
-function createTask(item: ParsedSuggestion, index: number, evidenceId: string, timePointId: string): TaskSuggestionV2 {
-  const normalized = normalizeTitle(item.title)
-  const explicit = Boolean(normalized.actionVerb && item.evidence)
-  return {
-    tempId: `task-${index + 1}`,
-    parentTempId: null,
-    hierarchyType: 'task',
-    title: normalized.title || `核对事项 ${index + 1}`,
-    actionVerb: normalized.actionVerb || '核对',
-    actionObject: normalized.actionObject || item.title,
-    description: item.description,
-    completionCriteria: item.materials.length ? [`所需材料已准备：${item.materials.join('、')}`, '已按通知要求完成并可核验'] : ['已完成通知要求且结果可核验'],
-    estimatedMinutes: item.estimatedMinutes,
-    statusSuggestion: 'todo',
-    prioritySuggestion: item.priority === '高' ? 'high' : item.priority === '低' ? 'low' : 'medium',
-    dependencyTempIds: [],
-    materialTempIds: item.materials.map((_, materialIndex) => `material-${index + 1}-${materialIndex + 1}`),
-    timePointTempIds: [timePointId],
-    evidenceIds: [evidenceId],
-    confidence: item.confidence === '高' ? 0.9 : item.confidence === '中' ? 0.7 : 0.4,
-    inferenceLevel: explicit ? 'explicit' : 'strong_inference',
-    userConfirmationRequired: true,
-    selected: explicit,
-  }
-}
-
-function eventDescription(evidence: string): string {
-  const actionStart = evidence.search(eventPattern)
-  if (actionStart < 0) return evidence.slice(0, 180)
-  const prefix = evidence.slice(0, actionStart).split(/[；。]/u).at(-1) ?? ''
-  const action = evidence.slice(actionStart).split(/[，,；。]/u)[0]
-  return `${prefix}${action}`.trim().slice(0, 180)
-}
-
-function preparationAction(evidence: string): { quote: string; object: string; material: string | null } | null {
-  const match = evidence.match(/(?:答辩|展示|面试|宣讲|活动|会议)?前(?:请|需要|需|务必)?准备([^，,；。]+)/u)
-  if (!match) return null
-  const object = match[1].replace(/^(?:好|一份|一个)/u, '').trim()
-  if (!object) return null
-  const materialMatch = object.match(/(?:PPT|幻灯片|讲稿|演示文稿|答辩文稿)/iu)
-  return { quote: match[0], object, material: materialMatch?.[0] ?? null }
-}
-
 export function buildLocalRecognition(input: RecognitionInput): RecognitionResult {
   const preprocessed = preprocessSource(input.content)
   const parsed = createSuggestions(preprocessed.normalizedText, input.sourceType, input.sourceTitle, input.referenceTime)
   const category = projectCategory(parsed)
   const title = projectTitle(input, parsed)
   const projectMatch = matchProject(input, title, category)
-  const tasks: TaskSuggestionV2[] = []
-  const events: EventSuggestion[] = []
-  const materials: MaterialSuggestionV2[] = []
-  const timePoints: TimePointSuggestionV2[] = []
-  const supplementalEvidence: RecognitionResult['evidence'] = []
-  parsed.forEach((item, index) => {
-    const evidenceId = `evidence-${index + 1}`
-    const timePointId = `time-${index + 1}`
-    const task = createTask(item, index, evidenceId, timePointId)
-    const isEvent = eventPattern.test(task.title) && !/准备|制作|撰写|完成/u.test(task.title)
-    timePoints.push({
-      tempId: timePointId,
-      type: isEvent ? 'event_start' : /报名/u.test(task.title) ? 'registration_deadline' : 'task_deadline',
-      rawText: item.evidence,
-      normalizedValue: Number.isNaN(new Date(item.deadline).getTime()) ? null : item.deadline,
-      timezone: input.timezone,
-      isAllDay: false,
-      precision: item.confidence === '低' || /(?:本周|这周|下周|今天|明天|后天)/u.test(item.evidence)
-        ? 'relative'
-        : /(?:\d{1,2}[:：]\d{2}|(?:上午|中午|下午|晚上|凌晨)\s*\d{1,2}(?:点|时))/u.test(item.evidence)
-          ? 'exact'
-          : 'date_only',
-      needsConfirmation: item.confidence === '低'
-        || /(?:本周|这周|下周|今天|明天|后天)/u.test(item.evidence)
-        || !/(?:\d{1,2}[:：]\d{2}|(?:上午|中午|下午|晚上|凌晨)\s*\d{1,2}(?:点|时))/u.test(item.evidence),
-      relatedTaskTempIds: isEvent ? [] : [task.tempId],
-      relatedMaterialTempIds: [],
-      evidenceIds: [evidenceId],
-      confidence: task.confidence,
-      selected: task.inferenceLevel === 'explicit'
-        && item.confidence !== '低'
-        && !/(?:本周|这周|下周|今天|明天|后天)/u.test(item.evidence)
-        && /(?:\d{1,2}[:：]\d{2}|(?:上午|中午|下午|晚上|凌晨)\s*\d{1,2}(?:点|时))/u.test(item.evidence),
-    })
-    if (isEvent) {
-      events.push({ tempId: `event-${index + 1}`, title: task.title, description: eventDescription(item.evidence), startTimePointTempId: timePointId, endTimePointTempId: null, location: null, evidenceIds: [evidenceId], confidence: task.confidence, inferenceLevel: task.inferenceLevel, selected: task.selected })
-      const preparation = preparationAction(item.evidence)
-      if (preparation) {
-        const preparationIndex = parsed.length + index
-        const preparationEvidenceId = `${evidenceId}-preparation`
-        const preparationTimePointId = `${timePointId}-preparation`
-        const preparationItem: ParsedSuggestion = {
-          ...item,
-          id: `${item.id}-preparation`,
-          title: `准备${preparation.object}`,
-          nextAction: `准备${preparation.object}`,
-          description: preparation.quote,
-          materials: preparation.material ? [preparation.material] : [],
-          evidence: preparation.quote,
-        }
-        const preparationTask = createTask(preparationItem, preparationIndex, preparationEvidenceId, preparationTimePointId)
-        tasks.push(preparationTask)
-        timePoints.push({
-          tempId: preparationTimePointId,
-          type: 'task_deadline',
-          rawText: preparation.quote,
-          normalizedValue: Number.isNaN(new Date(item.deadline).getTime()) ? null : item.deadline,
-          timezone: input.timezone,
-          isAllDay: false,
-          precision: 'exact',
-          needsConfirmation: false,
-          relatedTaskTempIds: [preparationTask.tempId],
-          relatedMaterialTempIds: preparationTask.materialTempIds,
-          evidenceIds: [preparationEvidenceId],
-          confidence: preparationTask.confidence,
-          selected: true,
-        })
-        if (preparation.material) {
-          materials.push({
-            tempId: preparationTask.materialTempIds[0],
-            name: preparation.material,
-            required: true,
-            formatRequirements: [],
-            namingRequirements: [],
-            quantity: null,
-            submissionChannel: null,
-            relatedTaskTempIds: [preparationTask.tempId],
-            evidenceIds: [preparationEvidenceId],
-            confidence: preparationTask.confidence,
-            selected: true,
-          })
-        }
-        supplementalEvidence.push({ id: preparationEvidenceId, sourceId: 'pending-source', quote: preparation.quote, quotedText: preparation.quote, field: 'requirement', extractionMethod: 'demo', confidence: preparationTask.confidence })
-      }
-    } else {
-      tasks.push(task)
-    }
-    item.materials.forEach((name, materialIndex) => materials.push({
-      tempId: `material-${index + 1}-${materialIndex + 1}`,
-      name,
-      required: true,
-      formatRequirements: [],
-      namingRequirements: [],
-      quantity: null,
-      submissionChannel: null,
-      relatedTaskTempIds: isEvent ? [] : [task.tempId],
-      evidenceIds: [evidenceId],
-      confidence: task.confidence,
-      selected: task.inferenceLevel === 'explicit',
-    }))
-  })
+  const { tasks, events, materials, timePoints, evidence, ambiguities, overflow } = localGraph(input)
   const stageMap = new Map<string, TaskSuggestionV2[]>()
   tasks.forEach((task) => stageMap.set(stageFor(task.title), [...(stageMap.get(stageFor(task.title)) ?? []), task]))
   const milestones: MilestoneSuggestion[] = [...stageMap.entries()].map(([stage, stageTasks], index) => ({
@@ -298,22 +153,19 @@ export function buildLocalRecognition(input: RecognitionInput): RecognitionResul
   }
   const complexity = assessSourceComplexity(preprocessed.normalizedText)
   const duplicateCount = tasks.length - new Set(tasks.map((task) => `${task.actionVerb}|${task.actionObject}|${task.timePointTempIds[0]}`)).size
-  const parsedEvidence: RecognitionResult['evidence'] = parsed.map((item, index) => ({
-    id: `evidence-${index + 1}`,
-    sourceId: 'pending-source',
-    quote: item.evidence,
-    quotedText: item.evidence,
-    field: 'description',
-    extractionMethod: 'demo',
-    confidence: item.confidence === '高' ? 0.9 : item.confidence === '中' ? 0.7 : 0.4,
-  }))
-  const actionRequired = tasks.length + events.length > 0 && !/仅供参考|请知悉|自行查看/u.test(preprocessed.normalizedText)
+  const actionRequired = tasks.length + events.length > 0
+  const reviewReasons = [
+    ...(projectMatch.decision === 'uncertain' ? ['项目归属不确定'] : []),
+    ...(timePoints.some(point => point.needsConfirmation) ? ['存在模糊日期或时间'] : []),
+    ...(ambiguities.some(item => item.field === '适用对象') ? ['请核对条件或可选事项'] : []),
+    ...(overflow ? ['内容超出本机整理上限，请对照原文分段核对剩余事项'] : []),
+  ]
   return postProcessRecognition({
     schemaVersion: '2.0',
     promptVersion: RECOGNITION_PROMPT_VERSION,
     modelName: 'local-rules',
     createdAt: input.referenceTime.toISOString(),
-    sourceSummary: { title: input.sourceTitle || title, sourceType: input.sourceType, notificationType: /补充/u.test(input.content) ? 'project_addendum' : /更正|延长|原定/u.test(input.content) ? 'project_correction' : actionRequired ? 'new_project' : 'information_only', summary: preprocessed.normalizedText.slice(0, 240), requiresAction: actionRequired, actionReason: actionRequired ? '检测到明确动作或活动安排' : '未检测到需要立即执行的明确动作' },
+    sourceSummary: { title: (input.sourceTitle || title).slice(0, 160), sourceType: input.sourceType, notificationType: /补充/u.test(input.content) ? 'project_addendum' : /更正|延长|原定|改至|改为|调整至/u.test(input.content) ? 'project_correction' : actionRequired ? 'new_project' : 'information_only', summary: preprocessed.normalizedText.slice(0, 240), requiresAction: actionRequired, actionReason: actionRequired ? '检测到明确动作或活动安排' : '未检测到需要立即执行的明确动作' },
     projectMatch,
     projectSuggestion: actionRequired && projectMatch.decision !== 'standalone_task' ? {
       title: { value: title, evidenceIds: ['evidence-1'], confidence: projectMatch.confidence, inferenceLevel: 'strong_inference' },
@@ -326,11 +178,11 @@ export function buildLocalRecognition(input: RecognitionInput): RecognitionResul
     materials,
     timePoints,
     events,
-    evidence: [...parsedEvidence, ...supplementalEvidence],
+    evidence,
     conflicts: [],
-    ambiguities: timePoints.filter((point) => point.needsConfirmation).map((point, index) => ({ id: `ambiguity-${index + 1}`, field: 'timePoint', message: `“${point.rawText}”的日期或时刻需要确认`, options: [], evidenceIds: point.evidenceIds })),
+    ambiguities,
     ignoredContent: actionRequired ? [] : [{ text: preprocessed.normalizedText.slice(0, 240), reason: 'background' }],
-    quality: { overallConfidence: actionRequired ? 0.72 : 0.55, hierarchyConfidence: complexity.level === 'simple' ? 0.8 : 0.62, dateConfidence: timePoints.every((point) => !point.needsConfirmation) ? 0.9 : 0.5, evidenceCoverage: parsed.length ? 0.9 : 0, duplicateRisk: Math.min(1, duplicateCount / Math.max(1, tasks.length)), overFragmentationRisk: tasks.length > 20 ? 1 : tasks.length > 12 ? 0.6 : 0.1, missingActionRisk: tasks.some((task) => !task.actionVerb) ? 0.8 : 0.1, needsHumanReview: timePoints.some((point) => point.needsConfirmation) || projectMatch.decision === 'uncertain', reviewReasons: [...(projectMatch.decision === 'uncertain' ? ['项目归属不确定'] : []), ...(timePoints.some((point) => point.needsConfirmation) ? ['存在模糊日期或时间'] : [])] },
+    quality: { overallConfidence: actionRequired ? 0.72 : 0.55, hierarchyConfidence: complexity.level === 'simple' ? 0.8 : 0.62, dateConfidence: timePoints.every((point) => !point.needsConfirmation) ? 0.9 : 0.5, evidenceCoverage: parsed.length ? 0.9 : 0, duplicateRisk: Math.min(1, duplicateCount / Math.max(1, tasks.length)), overFragmentationRisk: tasks.length > 20 ? 1 : tasks.length > 12 ? 0.6 : 0.1, missingActionRisk: tasks.some((task) => !task.actionVerb) ? 0.8 : 0.1, needsHumanReview: reviewReasons.length > 0, reviewReasons },
   }, input.content, input.tasks ?? [])
 }
 
@@ -342,7 +194,8 @@ export function postProcessRecognition(result: RecognitionResult, sourceText: st
   const canonicalMaterials = new Map<string, MaterialSuggestionV2>()
   const materialReplacements = new Map<string, string>()
   for (const material of result.materials) {
-    const key = material.name.toLowerCase().replace(/[\s\u3000]+/gu, '').replace(/[（(].*?[）)]/gu, '')
+    const key = JSON.stringify([material.name.toLowerCase().replace(/[\s\u3000]+/gu, ''), material.required,
+      material.selected, material.submissionChannel, material.quantity, material.relatedTaskTempIds.slice().sort()])
     const existing = canonicalMaterials.get(key)
     if (!existing) {
       canonicalMaterials.set(key, { ...material })
@@ -369,7 +222,7 @@ export function postProcessRecognition(result: RecognitionResult, sourceText: st
   const duplicateIds = new Set<string>()
   for (const task of allTasks(result)) {
     const normalized = normalizeTitle(task.title)
-    task.title = normalized.title
+    if (!task.title.trim()) task.title = normalized.title
     task.actionVerb = task.actionVerb || normalized.actionVerb
     task.actionObject = task.actionObject || normalized.actionObject
     if (!task.actionVerb || !task.actionObject) {
@@ -441,7 +294,7 @@ export function recognitionToLegacySuggestions(result: RecognitionResult): Parse
       description: task.description,
       priority: task.prioritySuggestion === 'urgent' || task.prioritySuggestion === 'high' ? '高' : task.prioritySuggestion === 'low' ? '低' : '中',
       materials: materialNames,
-      evidence: point?.rawText ?? result.sourceSummary.summary,
+      evidence: result.evidence.find(entry => task.evidenceIds.includes(entry.id))?.quote ?? point?.rawText ?? result.sourceSummary.summary,
       confidence: task.confidence >= 0.8 ? '高' : task.confidence >= 0.55 ? '中' : '低',
     }
   })
