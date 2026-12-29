@@ -1,5 +1,6 @@
 import { mergeLegacyViewIntoWorkspaceV8 } from '../domain/v2/legacyView'
 import type { CanonicalWorkspaceRepository } from '../domain/v2/repository'
+import { isMaterialMirror, updatedMaterials } from './sharedMaterials'
 import { updatedReminderRecords } from './reviewReminders'
 import { updatedTimePoints } from './reviewDeadlines'
 import { appendTaskEdits } from './taskEditHistory'
@@ -9,26 +10,15 @@ type Rows = Pick<WorkspaceData, 'tasks' | 'sources' | 'drafts' | 'projects'>
 type Snapshot = { view: WorkspaceData; rows: Rows }
 const preferences = ['courseBlocks', 'integrations', 'knowledgeSettings', 'recognitionFeedback', 'migrationLog', 'legacyData'] as const
 
-function changed<T extends { id: string }>(previous: T[], next: T[], projected: T[]) {
+function changed<T extends { id: string }>(previous: T[], next: T[], projected: T[],
+  reflected?: (before: T | undefined, after: T) => boolean) {
   if (previous === next) return []
   const byId = new Map(previous.map(item => [item.id, item]))
-  const ids = new Set(next.filter(item => byId.get(item.id) !== item).map(item => item.id))
+  const ids = new Set(next.filter(item => {
+    const before = byId.get(item.id)
+    return before !== item && !reflected?.(before, item)
+  }).map(item => item.id))
   return projected.filter(item => ids.has(item.id))
-}
-
-function changedMaterialIds(previous: Rows, next: Rows, taskIds: Set<string>) {
-  const materials = new Set<string>()
-  const old = new Map(previous.tasks.map(t => [t.id, t]))
-  for (const task of next.tasks) {
-    if (!taskIds.has(task.id)) continue
-    const prior = old.get(task.id)
-    const previousMaterials = new Map(prior?.materials.map(m => [m.id, m]))
-    for (const item of task.materials) {
-      const was = previousMaterials.get(item.id)
-      if (!was || was.name !== item.name || was.done !== item.done || was.status !== item.status) materials.add(item.id)
-    }
-  }
-  return materials
 }
 
 // Compare React state before the compatibility projection creates new objects.
@@ -50,30 +40,28 @@ export function createReviewPersistence(
       if (!previous) {
         await initialize(view)
       } else {
-        const tasks = changed(previous.rows.tasks, rows.tasks, view.tasks)
+        const tasks = changed(previous.rows.tasks, rows.tasks, view.tasks, isMaterialMirror)
         const drafts = changed(previous.rows.drafts, rows.drafts, view.drafts)
         const sources = changed(previous.rows.sources, rows.sources, view.sources)
         const projects = changed(previous.rows.projects, rows.projects, view.projects)
         const changedPreferences = preferences.some(key => previous.view[key] !== view[key])
         if (!tasks.length && !drafts.length && !sources.length && !projects.length && !changedPreferences) return
-        const materialIds = changedMaterialIds(previous.rows, rows, new Set(tasks.map(task => task.id)))
         const edits: WorkspaceData = {
           ...view, tasks, drafts, sources, projects,
-          materialItems: view.materialItems.filter(item => materialIds.has(item.id)),
+          materialItems: [],
           reminderRecords: [],
         }
         await repository.transaction(current => {
           const merged = mergeLegacyViewIntoWorkspaceV8(current, edits)
           // The review UI can archive a source, but never edits past versions.
-          // Legacy merge also checks task.materials when a top-level row is
-          // absent. An untouched material must retain its full canonical value.
-          const updates = new Map(merged.materials.map(item => [item.id, item]))
+          // A task projection may repeat the same material for each owner.
+          // Apply just the changed fields to its single canonical record.
           return {
             ...merged, sourceVersions: current.sourceVersions,
             timePoints: updatedTimePoints(current, previous.rows.tasks, rows.tasks),
             reminderRecords: updatedReminderRecords(current, previous.rows.tasks, rows.tasks),
             historyRecords: tasks.length ? appendTaskEdits(current, previous.rows.tasks, rows.tasks) : current.historyRecords,
-            materials: current.materials.map(item => materialIds.has(item.id) ? updates.get(item.id) ?? item : item),
+            materials: updatedMaterials(current, previous.rows.tasks, rows.tasks),
           }
         })
       }

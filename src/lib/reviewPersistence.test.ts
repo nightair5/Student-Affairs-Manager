@@ -5,6 +5,7 @@ import { CanonicalWorkspaceRepository, MemoryWorkspaceRecordStore } from '../dom
 import type { WorkspaceData } from '../types'
 import { withReviewReminders } from './reviewReminders'
 import { withReviewDeadlines } from './reviewDeadlines'
+import { syncSharedMaterials } from './sharedMaterials'
 import { createReviewPersistence } from './reviewPersistence'
 import { withMaterialEdits } from './taskEditHistory'
 import { snoozeUntilTomorrow, updateTaskWithHistory } from './taskUpdates'
@@ -80,6 +81,55 @@ describe('saving review edits without re-projecting unchanged records', () => {
       if (original.id === target.id) expect(current).toMatchObject({ name: '手动核对的材料名', version: original.version + 1 })
       else expect(current).toEqual(original)
     }
+  })
+})
+
+describe('shared material edits through the application writer', () => {
+  it.each([[0, false], [1, false], [0, true], [1, true]] as const)('owner %i with sibling reflected %s', async (owner, mirror) => {
+    const { before, writer, repository } = await setup()
+    const original = before.materials[0]
+    original.relatedTaskIds.push(before.tasks[1].id)
+    before.materials[1].name = original.name
+    await repository.save(before)
+    const rows = workspaceV8ToLegacyView(before)
+    writer.loaded(rows)
+    const task = rows.tasks[owner]
+    const edited = updateTaskWithHistory(task, {
+      materials: task.materials.map(m => m.id === original.id ? { ...m, status: 'verified', done: true } : m),
+    }, editedAt)
+    const tasks = mirror ? syncSharedMaterials(rows.tasks, task, edited) : rows.tasks.map(t => t === task ? edited : t)
+    const next = { ...rows, tasks }
+    await writer.save(render(next), next)
+    await writer.save(render(next), next)
+    const saved = (await repository.load())!
+    expect(saved.materials[0]).toEqual({ ...original, status: 'verified', updatedAt: editedAt, version: original.version + 1 })
+    expect(saved.materials.slice(1)).toEqual(before.materials.slice(1))
+    expect(saved.tasks[1 - owner]).toEqual(before.tasks[1 - owner])
+    expect(saved.historyRecords.slice(before.historyRecords.length)).toMatchObject([
+      { entityId: original.id, before: 'preparing', after: 'verified', legacyData: { reviewTaskId: task.id } },
+    ])
+    expect(saved.reminderRecords).toEqual(before.reminderRecords)
+    expect(saved.timePoints).toEqual(before.timePoints)
+    expect(workspaceV8ToLegacyView(saved).tasks.slice(0, 2).map(t => t.materials[0].status))
+      .toEqual(['verified', 'verified'])
+  })
+
+  it('rejects concurrent contradictory edits atomically and allows a clean retry', async () => {
+    const { before, writer, repository } = await setup()
+    const original = before.materials[0]
+    original.relatedTaskIds.push(before.tasks[1].id)
+    await repository.save(before)
+    const rows = workspaceV8ToLegacyView(before)
+    writer.loaded(rows)
+    const tasks = rows.tasks.map((t, i) => i > 1 ? t : updateTaskWithHistory(t, {
+      materials: t.materials.map(m => m.id === original.id ? { ...m, status: i ? 'ready' : 'verified', done: true } : m),
+    }, editedAt))
+    const conflict = { ...rows, tasks }
+    await expect(writer.save(render(conflict), conflict)).rejects.toThrow('TASK_MATERIAL_CONFLICT')
+    expect(await repository.load()).toEqual(before)
+    const resolved = { ...rows, tasks: syncSharedMaterials(rows.tasks, rows.tasks[0], tasks[0]) }
+    await writer.save(render(resolved), resolved)
+    expect((await repository.load())!.materials[0].status).toBe('verified')
   })
 })
 

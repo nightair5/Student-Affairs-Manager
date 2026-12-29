@@ -14,6 +14,7 @@ import { openWorkspace } from './lib/openWorkspace'
 import { withReviewReminders } from './lib/reviewReminders'
 import { withReviewDeadlines } from './lib/reviewDeadlines'
 import { withMaterialEdits } from './lib/taskEditHistory'
+import { syncSharedMaterials } from './lib/sharedMaterials'
 import { snoozeUntilTomorrow, updateTaskWithHistory } from './lib/taskUpdates'
 import { createIntakeResult, type IntakeInput } from './lib/intake'
 import { ProxyDeepSeekExtractionService } from './lib/deepseekExtraction'
@@ -310,7 +311,7 @@ function App() {
     const task = tasks.find((candidate) => candidate.id === taskId)
     if (!task) return
     const nextTask = updateTaskWithHistory(task, patch)
-    setTasks((current) => current.map((candidate) => candidate.id === taskId ? nextTask : candidate))
+    setTasks(current => syncSharedMaterials(current, task, nextTask))
     if (task.projectId) {
       setProjects((current) => current.map((project) => project.id === task.projectId
         ? syncTaskMilestone(project, nextTask)
