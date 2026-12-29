@@ -2,7 +2,7 @@ import { suppliesDeliveryTime, windowSubject, windowTitle } from './deliveryWind
 import { asksAboutDelivery, asksIfRequired, canRoute, deliveryAction, deliveryRoute, extraDelivery, labeledRoute, type DeliveryChannel } from './deliveryChannel'
 import { stageClauses, type NoticeStage } from './stageClauses'
 import { allMustAttend, roleHeading, selectionSchedule } from './noticeActor'
-import { adjacentRequirement, materialFields } from './materialFields'
+import { adjacentRequirement, materialFields, startsEnclosure } from './materialFields'
 import { deliveryWording } from './deliveryWording'
 import { groupedDeadlines } from './groupedDeadlines'
 import { bindMediaRequirements, mediaAttachment } from './materialMedia'
@@ -63,7 +63,7 @@ export interface ScopedAction extends LocalAction {
   attributedFields?: { start: number; end: number; files?: Attachment[] }[]
 }
 
-const adjunct = /(?:随(?:表|文|件|申请|材料|报名表)?(?:一并)?附(?:上|带)?|一并附(?:上)?|附带|另附|须附|需附|附上)(.+)$/u
+const adjunct = /(?:随(?:表|文|件|申请|材料|报名表)?(?:一并)?附(?:上|带)?|一并附(?:上)?|附带|(?:另|须|需)附(?:上(?!学期|学年))?|附(?=上学(?:期|年))|附上)(.+)$/u
 const listIntro = /(?:附件材料清单|所需材料|材料清单|附件材料|附件说明|交付物|交付内容|交付件|补录材料|材料|包括|须交|要用|含)(?:列明|包括|含|是|为|有|如下)?[：:]?(.*)$/u
 const artifact = /表(?:单)?|单|证(?:书|明)?|报告|说明|稿|文稿|文件|文档|录音|视频|PPT|幻灯片|记录|协议|问卷|回执|图表|流程图|设计图|海报|卡|票据|复印件|链接|提纲|问题|授权书|简历|材料|名单|论文|代码|压缩包|综述|声明|摘要|件|成片|反思|方案|数据|作品|陈述|文书|同意书|函|照片|书|扫描版|信|(?:奖状|护照)$/iu
 const documentName = new RegExp('^(.*)(' + artifact.source + '|' + courseDocumentSuffix.source + ')(.*)$', 'iu')
@@ -181,7 +181,7 @@ function clauses(source: string, readTimes: (text: string) => LocalTimeMatch[]) 
       const print = /^打印(?!机)./u.test(next) && clause[join.index - 1] !== '合' && !isBackground(clause)
       if (join[0].startsWith('但')) {
         if (!deliveryContrast(clause.slice(cursor, join.index), next)) continue
-      } else if (!parallel || !joinedLead.test(next) && !print) {
+      } else if (!parallel || !joinedLead.test(next) && !print && !startsEnclosure(next)) {
         // Split before the second clock, so a later “开会后” cannot
         // absorb both dates into the first action in orderedClauses.
         if (clause.length > 240 || /的(?:同学|学生|团队|队伍|申请人|人员)|或(?:者)?|任选|二选一|仅供|供参考/u.test(clause)) continue
@@ -524,7 +524,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       continue
     }
     if (!active.length && !piece.delivery && fields.collect(line, piece.start, piece.end, source, conditionStart,
-      actor.role === 'restricted', actor.roleQuote)) {
+      actor.role === 'restricted', actor.roleQuote, previous)) {
       conditionStart = undefined
       continue
     }

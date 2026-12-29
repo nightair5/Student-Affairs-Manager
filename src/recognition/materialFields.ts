@@ -15,7 +15,7 @@ interface Field {
 
 const route = /^(.{1,40}?)((?:提交|递交|报送|上传)(?:渠道|地点|方式|地址|平台).+)$/u
 const spec = /^(.{1,40}?)(?:的)?(文件命名格式|命名格式|文件名|命名|文件格式|格式)(?:[：:]|为)\s*(.{1,120})$/u
-const attached = /^(.{1,40}?)(?:必须附|须附|需附|另附|一并附|附带)(?:上)?(.+)$/u
+const attached = /^(.{1,40}?)(?:必须附|须附|需附|另附|一并附|附带)(?:上(?!学期|学年))?(.+)$/u
 const list = /^(.{1,36}?材料)清单[：:]\s*(.+)$/u
 const directive = /(?<!申)请|务必|提交|上传|填写|打印|下载|交付|递交|报送|制作|撰写|携带|出示|领取|发送|上交|补交|参加|核对|确认|是否|(?:同学|学生|团队)还|需要|通知|示例|模板|参考|联系方式|[：:]/u
 
@@ -32,19 +32,45 @@ export function materialField(quote: string): Field | undefined {
   return { kind: 'list', subject, value, quote }
 }
 
+// Read the qualifier immediately before an attachment predicate. Applying
+// these words to a whole task would also demote the required submission.
+const waived = /不建议|不再|不必|不得|不需(?:要)?|不可以?|不允许|无需|无须|请勿|禁止/u.source
+const optional = /不强制|可以?不|建议|酌情|可以?(?:选择)?/u.source
+const required = /必须|需要|应当/u.source
+const qualifier = '(?<waived>' + waived + ')|(?<optional>' + optional + ')|' + required
+const beforeForm = new RegExp('(?:' + qualifier + ')$', 'u')
+const qualified = new RegExp('^(?<owner>.{0,40}?)(?:' + qualifier
+  + ')(?:另|一并)?附(?!件|条件|属|近|录|注)(?:上(?!学期|学年)|带)?(?<value>.+)$', 'u')
+const withForm = new RegExp('^(?:' + qualifier + ')随.{1,30}附', 'u')
+
+export function startsEnclosure(line: string) {
+  return withForm.test(line) || !!qualifiedEnclosure(line)
+}
+
+function qualifiedEnclosure(line: string) {
+  const match = qualified.exec(line)?.groups
+  if (!match) return
+  const subject = match.owner.replace(/^(?:请|还|同时|也|并)+$/u, '').trim()
+  const value = match.value.trim()
+  if (subject && !namedForm(subject) || !value || /(?:上传|另行提交|另交|递交|报送|填写)/u.test(value)) return
+  return { kind: 'list' as const, subject, value, waived: !!match.waived, conditional: !!match.optional }
+}
+
 // “随表附” names the owner by document type, not by proximity. Defer
 // resolution until we can see all forms, including later instructions.
 function formEnclosure(line: string) {
-  const match = /随([\p{Script=Han}A-Za-z0-9]{1,30}?)(?:一并)?附(?:上|带)?(.*)$/u.exec(line)
+  const match = /随([\p{Script=Han}A-Za-z0-9]{1,30}?)(?:一并)?附(?:上(?!学期|学年)|带)?(.*)$/u.exec(line)
   if (!match || match[1] !== '表' && !namedForm(match[1])) return
   const prefix = line.slice(0, match.index)
   const value = match[2].trim()
   if (/(?:上传|提交|报送|填写|打印|交到|核对|回复|告知|确认)/u.test(prefix)
     || /(?:提交|上传|递交|报送|打印|核对|填写)/u.test(value)) return
-  const actor = prefix.replace(/^(?:请)?由/u, '').replace(/(?:负责|统一|将|应|需|须|还要)+$/u, '')
+  const marker = beforeForm.exec(prefix)
+  if (marker?.groups?.waived) return 'ignore'
+  const actor = prefix.slice(0, marker?.index).replace(/^(?:请)?由/u, '').replace(/(?:负责|统一|将|应|需|须|还要)+$/u, '')
   if (roleHeading(actor) === 'staff' || /已(?:经)?$/u.test(prefix) && !conditionPattern.test(line)) return 'ignore'
   if (actor === '班长' || !value || /^(?:件|条件|要求|注|属)/u.test(value)) return 'review'
-  const conditional = conditionPattern.test(line) || voluntaryMaterial(prefix) || /(?:可|可以|可选择)$/u.test(prefix)
+  const conditional = !!marker?.groups?.optional || conditionPattern.test(line) || voluntaryMaterial(prefix)
   return { kind: 'list' as const, subject: match[1], value, conditional }
 }
 
@@ -104,10 +130,10 @@ export function adjacentRequirement(item: ScopedAction, quote: string) {
 // closes both directions of the lookup, including numbered items after a blank.
 export function materialFields(make: MakeAttachments, unresolved: string[]) {
   const groups = new Map<ScopedAction, number>()
-  const fields: (Field & { group: number; conditional: boolean; start: number; end: number; prefix?: string })[] = []
+  const fields: (Field & { group: number; conditional: boolean; start: number; end: number; prefix?: string; direct?: ScopedAction })[] = []
   let group = 0
 
-  function collect(line: string, start: number, end: number, source: string, condition?: number, restricted = false, role?: string) {
+  function collect(line: string, start: number, end: number, source: string, condition?: number, restricted = false, role?: string, previous?: ScopedAction) {
     const prior = fields.at(-1)
     if (prior?.kind === 'list' && prior.group === group && /^[，,]$/u.test(source.slice(prior.end, start))
       && /^(?:二选一|三选一|任选其一|任选一项|任选一种)$/u.test(line)) {
@@ -125,7 +151,10 @@ export function materialFields(make: MakeAttachments, unresolved: string[]) {
         condition = cursor
       }
     }
-    const field = enclosure ?? materialField(line)
+    const request = enclosure ? undefined : qualifiedEnclosure(line)
+    if (request?.waived) return true
+    const instruction = enclosure ?? request
+    const field = instruction ?? materialField(line)
     if (!field) return false
     const quote = condition === undefined ? line : source.slice(condition, end).trim()
     if (/[？?]/u.test(source.charAt(end)) || /是否|能否|可否|[吗么呢]$/u.test(line)) {
@@ -135,8 +164,10 @@ export function materialFields(make: MakeAttachments, unresolved: string[]) {
     const from = condition ?? start
     const before = from + Math.max(0, source.slice(from, end).search(/\S/u))
     const prefix = enclosure ? source.slice(Math.max(0, before - 450), before) : undefined
+    const direct = request && !request.subject && previous && canRoute(previous) ? previous : undefined
     if (condition !== undefined && field.kind !== 'list') unresolved.push(quote)
-    else fields.push({ ...field, quote, group, conditional: condition !== undefined || !!enclosure && (restricted || enclosure.conditional), start: before, end, prefix })
+    else fields.push({ ...field, quote, group, start: before, end, prefix, direct,
+      conditional: condition !== undefined || !!instruction && (restricted || instruction.conditional) })
     return true
   }
   function bind(items: ScopedAction[]) {
@@ -145,7 +176,7 @@ export function materialFields(make: MakeAttachments, unresolved: string[]) {
       const { kind, subject, value, quote } = field
       const nearby = items.filter(item => groups.get(item) === field.group && item.kind === 'task')
       const matches = field.prefix !== undefined ? enclosureOwner(nearby, subject)
-        : namedOwners(nearby, subject)
+        : subject ? namedOwners(nearby, subject) : nearby.filter(item => item === field.direct)
       if (matches.length !== 1) { unresolved.push(quote); continue }
       const owner = matches[0]
       let attachedFiles: Attachment[] | undefined
