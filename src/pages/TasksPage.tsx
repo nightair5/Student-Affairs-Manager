@@ -7,6 +7,7 @@ import type { Project, Task, TaskCategory, TaskStatus } from '../types'
 interface TasksPageProps {
   tasks: Task[]
   projects: Project[]
+  stageLabels?: ReadonlyMap<string, string>
   onOpenTask: (task: Task) => void
   onCompleteTask: (taskId: string) => void
 }
@@ -16,6 +17,7 @@ type FilterValue = '全部' | TaskCategory | TaskStatus
 export function TasksPage({
   tasks,
   projects,
+  stageLabels,
   onOpenTask,
   onCompleteTask,
 }: TasksPageProps) {
@@ -30,12 +32,12 @@ export function TasksPage({
           filter === '全部' ||
           task.category === filter ||
           task.status === filter
-        const matchesQuery = `${task.title}${task.nextAction}`
+        const matchesQuery = `${task.title} ${task.nextAction} ${stageLabels?.get(task.id) ?? ''}`
           .toLowerCase()
           .includes(query.toLowerCase())
         return matchesFilter && matchesQuery
       }),
-    [filter, query, tasks],
+    [filter, query, tasks, stageLabels],
   )
 
   return (
@@ -90,6 +92,7 @@ export function TasksPage({
               key={task.id}
               task={task}
               allTasks={tasks}
+              stageTitle={stageLabels?.get(task.id)}
               projectTitle={projects.find((project) => project.id === task.projectId)?.title}
               onOpen={onOpenTask}
               onComplete={

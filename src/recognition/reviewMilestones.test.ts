@@ -1,3 +1,4 @@
+import { confirmedContext } from './confirmedContext'
 import { describe, expect, it } from 'vitest'
 import { CapturePersistenceService } from '../domain/v2/capture'
 import { commitDomainPlan } from '../domain/v2/domainCommit'
@@ -236,4 +237,22 @@ describe('project and stage ownership during incremental confirmation', () => {
       expect(fourth.timePoints.find(t => t.taskId === task.id)?.milestoneId).toBe(stage.id)
     }
   })
+})
+
+it('retains the original round label for standalone tasks and events without creating projects', async () => {
+  const { confirm, choose } = await setup('初赛：9月5日17点提交报名表。决赛：9月5日17点提交报名表。复赛：9月7日14点参加答辩。')
+  await choose('standalone_task')
+  const workspace = await confirm()
+  expect(workspace.milestones).toEqual([])
+  expect(workspace.tasks).toHaveLength(2)
+  expect(workspace.events).toHaveLength(1)
+  const before = structuredClone(workspace)
+  const { stageLabels } = confirmedContext(workspace)
+  expect(workspace.tasks.map(t => stageLabels.get(t.id))).toEqual(['初赛', '决赛'])
+  expect(stageLabels.get(workspace.events[0].id)).toBe('复赛')
+  expect(workspace).toEqual(before)
+  const ref = workspace.evidenceRefs.find(ref => ref.quotedText === '初赛')!
+  ref.sourceVersionId = 'different-version'
+  expect(confirmedContext(workspace).stageLabels.has(workspace.tasks[0].id)).toBe(false)
+  expect(confirmedContext(workspace).stageLabels.size).toBe(2)
 })

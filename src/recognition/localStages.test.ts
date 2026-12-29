@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { buildLocalRecognition } from './pipeline'
+import { buildLocalRecognition, postProcessRecognition } from './pipeline'
+import { createLocalStages } from './localStages'
+import { validateRecognitionQuality } from './qualityValidator'
 import { isRecognitionResult } from './schema'
 import { tasksOf } from './reviewSelection'
 
@@ -62,5 +64,59 @@ describe('local project stages reflect actions that can actually be confirmed', 
     expect(result.projectMatch.decision).toBe('standalone_task')
     expect(result.standaloneTasks).toHaveLength(2)
     expect(result.milestones).toEqual([])
+  })
+})
+
+describe('stage names supplied by the notice', () => {
+  it('keeps a single named stage and excludes unrelated tasks from it', () => {
+    const result = parse('请于4月1日提交海报。请于4月2日领取资料。')
+    const tasks = tasksOf(result)
+    const labels = new Map([[tasks[0].tempId, '初赛']])
+    for (const list of [tasks.slice(0, 1), tasks]) {
+      const stages = createLocalStages(list, result.timePoints, labels)
+      expect(stages).toMatchObject([{ title: '初赛', objective: '提交海报', tasks: [tasks[0]] }])
+      expect(stages[0].evidenceIds).toEqual(tasks[0].evidenceIds)
+    }
+  })
+  it('groups the same named stage over interleaved dates without moving other actions into it', () => {
+    const result = parse('4月1日提交海报。4月3日上传作品。4月5日领取资料。')
+    const tasks = tasksOf(result)
+    const labels = new Map(tasks.map((task, i) => [task.tempId, i === 1 ? '复赛' : '初赛']))
+    const stages = createLocalStages(tasks, result.timePoints, labels)
+    expect(stages.map(m => [m.order, m.title, m.tasks.map(t => t.title)])).toEqual([
+      [1, '初赛', ['提交海报', '领取资料']], [2, '复赛', ['上传作品']],
+    ])
+    expect(stages[0].evidenceIds).toEqual([...tasks[0].evidenceIds, ...tasks[2].evidenceIds])
+  })
+  it('keeps the existing behavior for empty or unmatched labels', () => {
+    const result = parse('请于4月1日提交海报。请于4月2日领取资料。')
+    const tasks = tasksOf(result)
+    const labels = new Map([['missing', '复赛'], [tasks[0].tempId, '  ']])
+    expect(createLocalStages(tasks, result.timePoints, labels)).toEqual(result.milestones)
+    expect(createLocalStages(tasks.slice(0, 1), result.timePoints, new Map())).toEqual([])
+  })
+  it('retains the two independent submissions at the same time in explicitly named rounds', () => {
+    const content = '初赛：请于4月10日17点提交报名表。决赛：请于4月10日17点提交报名表。'
+    const result = parse(content)
+    expect(result.milestones.map(m => m.title)).toEqual(['初赛', '决赛'])
+    expect(tasksOf(result).map(t => [t.title, t.selected])).toEqual([['提交报名表', true], ['提交报名表', true]])
+    expect(result.conflicts).toEqual([])
+    expect(validateRecognitionQuality(result, content).issues).toEqual([])
+    const snapshot = structuredClone(result)
+    expect(postProcessRecognition(result, content)).toEqual(snapshot)
+  })
+  it('scopes duplicate warnings to each actual round when attachments differ', () => {
+    const content = ['初赛', '决赛'].map(name =>
+      name + '：请于4月10日17点提交申请表。' + name + '：请于4月10日17点提交申请表并附上简历。').join('')
+    const result = parse(content)
+    expect(tasksOf(result).map(t => t.selected)).toEqual([true, false, true, false])
+    expect(result.conflicts.map(c => c.entityTempIds)).toEqual(result.milestones.map(m => m.tasks.map(t => t.tempId)))
+  })
+  it('keeps an unlabelled duplicate for manual review without hiding either explicit round', () => {
+    const content = '请于4月10日17点提交报名表。初赛：请于4月10日17点提交报名表。决赛：请于4月10日17点提交报名表。'
+    const result = parse(content)
+    expect(result.standaloneTasks).toMatchObject([{ selected: false }])
+    expect(result.milestones.map(m => [m.title, m.tasks[0].selected])).toEqual([['初赛', true], ['决赛', true]])
+    expect(result.conflicts.map(c => c.entityTempIds)).toEqual([tasksOf(result).map(t => t.tempId)])
   })
 })

@@ -1,5 +1,6 @@
 import { suppliesDeliveryTime, windowSubject, windowTitle } from './deliveryWindow'
 import { canRoute, deliveryAction, deliveryRoute, labeledRoute, type DeliveryChannel } from './deliveryChannel'
+import { stageClauses, type NoticeStage } from './stageClauses'
 import { roleHeading } from './noticeActor'
 import { actorContext } from './actorContext'
 import { orderedAfter, orderedClauses, prerequisite } from './orderedActions'
@@ -29,6 +30,7 @@ export interface ScopedAction extends LocalAction {
   quote: string
   conditional: boolean
   roleQuote?: string
+  stage?: NoticeStage
   optional: boolean
   times: (LocalTimeMatch & { proposed?: boolean })[]
   venueNote?: string
@@ -42,7 +44,7 @@ export interface ScopedAction extends LocalAction {
 
 const adjunct = /(?:随(?:表|文|件|申请|材料|报名表)?(?:一并)?附(?:上|带)?|一并附(?:上)?|附带|另附|须附|需附|附上)(.+)$/u
 const listIntro = /(?:附件材料清单|所需材料|材料清单|附件材料|附件说明|交付物|交付内容|交付件|补录材料|材料|包括|须交|要用|含)(?:列明|包括|含|是|为|有|如下)?[：:]?(.*)$/u
-const artifact = /表(?:单)?|单|证(?:书|明)?|报告|说明|稿|文稿|文件|文档|录音|视频|PPT|幻灯片|记录|协议|问卷|图表|流程图|海报|卡|票据|复印件|链接|提纲|问题|授权书|简历|材料|名单|论文|代码|压缩包|综述|声明|摘要|件|成片|反思|方案|数据|作品|陈述|文书|同意书|函|照片|书|扫描版|信/iu
+const artifact = /表(?:单)?|单|证(?:书|明)?|报告|说明|稿|文稿|文件|文档|录音|视频|PPT|幻灯片|记录|协议|问卷|图表|流程图|设计图|海报|卡|票据|复印件|链接|提纲|问题|授权书|简历|材料|名单|论文|代码|压缩包|综述|声明|摘要|件|成片|反思|方案|数据|作品|陈述|文书|同意书|函|照片|书|扫描版|信/iu
 const submission = /^(?:提交|上传|填写|打印|下载|交付|附|递交|交|报送|制作|撰写|携带|出示|带|带来|带上|领取|发送|上交|补交)$/u
 const conjunction = /(?<=.)并(?:且|同时)?(?=(?:另|请|于|在|按|把|将|提交|上传|交|发送|参加|回复|确认|报告|准备|携|带|签到|完成|附(?!件)))/gu
 
@@ -148,19 +150,33 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   let lastStart = 0
   let pendingInterval: { times: LocalTimeMatch[]; start: number } | undefined
   const readTimes = (text: string) => extractLocalTimes(text, referenceTime, zone)
-  const steps = orderedClauses(clauses(source, readTimes), s => withoutTimes(s, readTimes(s)))
+  const staged = stageClauses(clauses(source, readTimes))
+  const steps = orderedClauses(staged.pieces, s => withoutTimes(s, readTimes(s)))
   const formatted = bindFormatObjects(steps, readTimes)
   const pieces = bindShiftResponses(source, formatted, readTimes, withoutTimes)
   let lastEnd = -1
   const applyHeading = dailyHeadingScope()
-  const resolveActor = actorContext()
+  let resolveActor = actorContext()
+  let previousStage: NoticeStage | undefined
   const linkedPieces = linkedClauses(pieces, text => readTimes(text).length > 0)
   for (const piece of correctionClauses(source, linkedPieces, readTimes, withoutTimes)) {
+    const stage = staged.at(piece.start)
+    const newSection = stage !== previousStage
+    previousStage = stage
+    if (newSection) {
+      resolveActor = actorContext()
+      pendingInterval = undefined
+      pendingStatus = undefined
+      priorDate = undefined
+      header = undefined
+      pending = []
+      procedure = undefined
+    }
     const interval = /^[，,]$/u.test(piece.breakBefore) ? pendingInterval : undefined
     pendingInterval = undefined
     if (/[。！？!?；;\r\n]/u.test(piece.breakBefore)) { sentenceAt = items.length; sentenceStart = piece.start }
-    const previous = items.at(-1)
-    const hardBreak = /[。！？!?\n]/u.test(piece.breakBefore)
+    const previous = newSection ? undefined : items.at(-1)
+    const hardBreak = newSection || /[。！？!?\n]/u.test(piece.breakBefore)
     const line = piece.text.trim()
     const bullet = /^(?:[-*•]|\d+[、.]|[（(]\d+[）)])/u.test(line)
     if (hardBreak && !bullet) header = undefined
@@ -320,7 +336,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const linked = !!piece.linked && lastEnd === piece.start - piece.breakBefore.length
     const joined = !actor.reset && (linked || /并/u.test(piece.breakBefore))
     const optional = optionalPattern.test(quote.replace(/二选一|三选一|任选其一|任选一项|任选一种/gu, '')) || !!((joined || ordered) && previous?.optional)
-    const conditional = actor.role === 'restricted' || addressed || !!piece.response || conditionStart !== undefined || conditionPattern.test(text) || !!((joined || ordered) && previous?.conditional)
+    const conditional = !!stage?.audience || actor.role === 'restricted' || addressed || !!piece.response || conditionStart !== undefined || conditionPattern.test(text) || !!((joined || ordered) && previous?.conditional)
     // A final parenthesis on a joined attachment qualifies the preceding
     // action. A separately timed upload must keep its own action and deadline.
     const joinedAttachment = joined && text.match(/^附(?:上)?(.+?)[（(](?:提交|上传|交付|收件)?(?:窗口|期限|时间|截止)[：:]?(?:前)?[）)]$/u)
@@ -417,7 +433,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       ...(channel && canRoute(action) ? { channel } : {}),
       ...(availability ? { inferred: true } : {}),
       ...(ordered && action.kind === 'task' ? { after: { quote: previous.quote, title: previous.title } } : {}),
-      ...(actor.roleQuote ? { roleQuote: actor.roleQuote } : {}),
+      ...(stage ? { stage } : {}),
+      ...(actor.roleQuote || stage?.audience ? { roleQuote: actor.roleQuote ?? stage?.audience } : {}),
       optional, conditional, materials: [], ...(previousDates.length ? { previousDates } : {}),
     }
     if (inline) attachAttribute(item, inline)

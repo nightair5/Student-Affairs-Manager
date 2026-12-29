@@ -47,6 +47,19 @@ export function flagExistingTasks(result: RecognitionResult, existing: Set<strin
   for (const group of conflicts.values()) warnGroup(result, group, 'duplicate')
 }
 
+// An inferred stage title alone cannot distinguish otherwise identical submissions.
+function namedRounds(result: RecognitionResult) {
+  const names = new Map<TaskSuggestionV2, string>()
+  if (result.modelName !== 'local-rules') return names
+  const headings = new Map(result.evidence.filter(e => e.field === 'milestone').map(e => [e.id, e.quotedText ?? e.quote]))
+  for (const stage of result.milestones) {
+    for (const task of stage.tasks) {
+      if (task.evidenceIds.some(id => headings.get(id) === stage.title)) names.set(task, stage.title)
+    }
+  }
+  return names
+}
+
 // A generated clone with a new ID can only be removed when nothing refers to
 // that ID, and the task is identical within the same parent and stage.
 export function reviewRepeats(result: RecognitionResult) {
@@ -61,6 +74,8 @@ export function reviewRepeats(result: RecognitionResult) {
   ])
   const times = new Map(result.timePoints.map(point => [point.tempId,
     [point.type, point.normalizedValue ?? point.rawText, point.timezone, point.precision]]))
+  const names = namedRounds(result)
+  const repeated = new Map<TaskSuggestionV2, Set<TaskSuggestionV2>>()
   const seen = new Map<string, TaskSuggestionV2[]>()
   let count = 0
   for (const group of groups) {
@@ -78,19 +93,27 @@ export function reviewRepeats(result: RecognitionResult) {
       const channels = [...new Set(task.materialTempIds.map(id => byMaterial.get(id)).filter(Boolean))].sort()
       const subject = JSON.stringify([task.actionVerb, task.actionObject, dates, task.parentTempId, channels])
       if (!task.actionVerb || !task.actionObject) continue
-      const prior = seen.get(subject) ?? []
+      const seenTasks = seen.get(subject) ?? []
+      const name = names.get(task)
+      const prior = name ? seenTasks.filter(t => !names.has(t) || names.get(t) === name) : seenTasks
       if (prior.length) {
+        const matches = repeated.get(prior[0]) ?? new Set<TaskSuggestionV2>()
+        prior.forEach(t => matches.add(t))
+        matches.add(task)
+        repeated.set(prior[0], matches)
         count++
+        // A general reminder must not suppress both of the explicitly named rounds.
+        if (name && task.selected !== false) {
+          for (const t of prior) if (!names.has(t)) t.selected = false
+        }
         if (prior.some(t => t.selected !== false)) task.selected = false
       }
-      prior.push(task)
-      seen.set(subject, prior)
+      seenTasks.push(task)
+      seen.set(subject, seenTasks)
     }
     if (group.length !== keep.length) group.splice(0, group.length, ...keep)
   }
-  for (const group of seen.values()) {
-    if (group.length > 1) warnGroup(result, group, 'repeat')
-  }
+  for (const matches of repeated.values()) warnGroup(result, [...matches], 'repeat')
   if (count) {
     result.quality.duplicateRisk = Math.max(result.quality.duplicateRisk, count / tasks.length)
     result.quality.needsHumanReview = true

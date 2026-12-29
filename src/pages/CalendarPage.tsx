@@ -10,6 +10,7 @@ import type { CourseBlock, Event, Task } from '../types'
 interface CalendarPageProps {
   tasks: Task[]
   events?: Event[]
+  stageLabels?: ReadonlyMap<string, string>
   courseBlocks: CourseBlock[]
   onOpenTask: (task: Task) => void
   onAddCourseBlock: (block: CourseBlock) => void
@@ -35,7 +36,7 @@ function dayLabel(dateKey: string): string {
     .format(new Date(`${dateKey}T12:00`))
 }
 
-function EventAgendaItem({ item, date }: { item: Extract<AgendaEntry, { kind: 'event' }>; date: string }) {
+function EventAgendaItem({ item, date, stage }: { stage?: string; item: Extract<AgendaEntry, { kind: 'event' }>; date: string }) {
   const { event, start, end } = item
   const from = dayLabel(start.dateKey) + (start.time ? ' ' + start.time : '')
   const until = end && (end.dateKey === start.dateKey && end.time
@@ -46,7 +47,7 @@ function EventAgendaItem({ item, date }: { item: Extract<AgendaEntry, { kind: 'e
       <summary className="agenda-item">
         <span className="agenda-time">{agendaTime(item, date)}</span>
         <span className="agenda-copy">
-          <strong>{event.title}</strong>
+          <strong>{stage && stage + ' · '}{event.title}</strong>
           <small>{start.dateKey < date ? '跨日活动' : '活动'} · {from}{until && ' 至 ' + until}</small>
           {event.location && <small>{event.location}</small>}
         </span>
@@ -57,7 +58,7 @@ function EventAgendaItem({ item, date }: { item: Extract<AgendaEntry, { kind: 'e
   )
 }
 
-export function CalendarPage({ tasks, events, courseBlocks, onOpenTask, onAddCourseBlock, onRemoveCourseBlock }: CalendarPageProps) {
+export function CalendarPage({ tasks, events, stageLabels, courseBlocks, onOpenTask, onAddCourseBlock, onRemoveCourseBlock }: CalendarPageProps) {
   const today = useTaskClock()
   const [viewDate, setViewDate] = useState(() => new Date(today.getFullYear(), today.getMonth(), 1))
   const [selectedDateKey, setSelectedDateKey] = useState(() => localDateKey(today))
@@ -155,11 +156,11 @@ export function CalendarPage({ tasks, events, courseBlocks, onOpenTask, onAddCou
           <div className="section-heading compact"><div><span className="section-index">DETAIL</span><h2>{agendaTitle}</h2></div><CalendarDays size={20} /></div>
           {agendaItems.length
             ? agendaItems.map(item => {
-                if (item.kind === 'event') return <EventAgendaItem key={item.event.id} item={item} date={selected ? selectedDateKey : item.start.dateKey} />
+                if (item.kind === 'event') return <EventAgendaItem stage={stageLabels?.get(item.event.id)} key={item.event.id} item={item} date={selected ? selectedDateKey : item.start.dateKey} />
                 const { task } = item
                 return <button className="agenda-item" key={task.id} type="button" onClick={() => onOpenTask(task)}>
                   <span className="agenda-time">{agendaTime(item, item.start.dateKey)}</span>
-                  <span className="agenda-copy"><strong>{task.title}</strong><small><Clock3 size={13} />{!selected && dayLabel(item.start.dateKey) + ' · '}预计 {formatDuration(task.estimatedMinutes)} · {task.status}</small></span>
+                  <span className="agenda-copy"><strong>{stageLabels?.has(task.id) && stageLabels.get(task.id) + ' · '}{task.title}</strong><small><Clock3 size={13} />{!selected && dayLabel(item.start.dateKey) + ' · '}预计 {formatDuration(task.estimatedMinutes)} · {task.status}</small></span>
                 </button>
               })
             : <div className="calendar-empty-agenda"><strong>近期没有安排</strong><p>已确认的任务和活动会出现在对应日期。</p></div>}
@@ -180,7 +181,7 @@ export function CalendarPage({ tasks, events, courseBlocks, onOpenTask, onAddCou
             </form>
             <div className="course-list">{courseBlocks.length ? courseBlocks.map((block) => <div className="course-item" key={block.id}><span><strong>{block.title}</strong><small>{weekdays.find((day) => day.value === block.weekday)?.label} · {block.startTime}–{block.endTime}</small></span><button className="icon-button" type="button" aria-label={`删除课程 ${block.title}`} onClick={() => onRemoveCourseBlock(block.id)}><Trash2 size={15} /></button></div>) : <p className="muted-copy">尚未录入课程；建议不会假设你的空闲时间。</p>}</div>
           </div>
-          <div className="work-slot-panel"><h3>建议开工时段</h3>{suggestions.length ? suggestions.map(({ task, slot }) => slot && <button type="button" className="work-slot" key={task.id} onClick={() => onOpenTask(task)}><span><strong>{task.title}</strong><small>{new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(slot.start))} 开始 · {formatDuration(task.estimatedMinutes)}</small></span><em>{slot.reason}</em></button>) : <p className="muted-copy">当前没有可计算的未完成任务或连续空档。</p>}</div>
+          <div className="work-slot-panel"><h3>建议开工时段</h3>{suggestions.length ? suggestions.map(({ task, slot }) => slot && <button type="button" className="work-slot" key={task.id} onClick={() => onOpenTask(task)}><span><strong>{stageLabels?.has(task.id) && stageLabels.get(task.id) + ' · '}{task.title}</strong><small>{new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(slot.start))} 开始 · {formatDuration(task.estimatedMinutes)}</small></span><em>{slot.reason}</em></button>) : <p className="muted-copy">当前没有可计算的未完成任务或连续空档。</p>}</div>
         </div>
       </section>
     </main>

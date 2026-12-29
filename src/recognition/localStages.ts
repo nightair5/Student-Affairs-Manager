@@ -18,12 +18,22 @@ function stageName(task: TaskSuggestionV2) {
   return task.title.slice(0, 100)
 }
 
-export function createLocalStages(tasks: TaskSuggestionV2[], times: TimePointSuggestionV2[]): MilestoneSuggestion[] {
-  if (!tasks.length || (tasks.length === 1 && tasks[0].materialTempIds.length < 2)) return []
+export function createLocalStages(
+  tasks: TaskSuggestionV2[], times: TimePointSuggestionV2[], labels?: ReadonlyMap<string, string>,
+): MilestoneSuggestion[] {
+  const named = new Map<string, string>()
+  for (const task of tasks) {
+    const title = labels?.get(task.tempId)?.trim()
+    if (title && title.length <= 100) named.set(task.tempId, title)
+  }
+  if (!tasks.length || (!named.size && tasks.length === 1 && tasks[0].materialTempIds.length < 2)) return []
   const byId = new Map(times.map(t => [t.tempId, t]))
-  const rows = tasks.map(task => {
+  // Alongside explicit headings only group tasks actually covered by one.
+  // The caller keeps all unassigned tasks available for individual review.
+  const grouped = named.size ? tasks.filter(task => named.has(task.tempId)) : tasks
+  const rows = grouped.map(task => {
     const point = task.timePointTempIds.map(id => byId.get(id)).find(t => t?.normalizedValue && !t.needsConfirmation)
-    return { task, title: stageName(task), when: point?.normalizedValue?.slice(0, 16) }
+    return { task, title: named.get(task.tempId) ?? stageName(task), when: point?.normalizedValue?.slice(0, 16) }
   })
   if (rows.every(row => row.when)) {
     const dateOnly = new Set(rows.filter(row => row.when?.length === 10).map(row => row.when))
@@ -32,7 +42,7 @@ export function createLocalStages(tasks: TaskSuggestionV2[], times: TimePointSug
   }
   const stages: MilestoneSuggestion[] = []
   for (const { task, title } of rows) {
-    const last = stages.at(-1)
+    const last = named.size ? stages.find(stage => stage.title === title) : stages.at(-1)
     if (last && last.title === title) {
       last.tasks.push(task)
       last.evidenceIds = [...new Set([...last.evidenceIds, ...task.evidenceIds])].slice(0, 20)

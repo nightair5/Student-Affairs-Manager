@@ -34,12 +34,13 @@ export function localGraph(input: RecognitionInput) {
   }
   const audience = meetingAudience(input.content, actions)
   let overflow = false
-  function cite(raw: string) {
+  const labels = new Map<string, string>()
+  function cite(raw: string, field: 'description' | 'milestone' = 'description') {
     const quote = raw.slice(0, 500)
-    const prior = evidence.find(entry => entry.quote === quote)
+    const prior = evidence.find(entry => entry.quote === quote && entry.field === field)
     if (prior) return prior.id
     const id = 'evidence-' + (evidence.length + 1)
-    evidence.push({ id, sourceId: 'pending-source', quote, quotedText: quote, field: 'description', extractionMethod: 'demo', confidence: 0.8 })
+    evidence.push({ id, sourceId: 'pending-source', quote, quotedText: quote, field, extractionMethod: 'demo', confidence: 0.8 })
     return id
   }
 
@@ -50,6 +51,10 @@ export function localGraph(input: RecognitionInput) {
     const inferenceLevel = action.optional ? 'optional_suggestion' : action.inferred ? 'strong_inference' : 'explicit'
     const selected = inferenceLevel === 'explicit' && !action.conditional && !audience && !action.reviewWithdrawal
     const evidenceIds = [cite(action.quote)]
+    if (action.stage) {
+      evidenceIds.push(cite(action.stage.title, 'milestone'))
+      if (!isEvent) labels.set(taskId, action.stage.title)
+    }
     const roleQuote = action.roleQuote && !action.quote.includes(action.roleQuote) ? action.roleQuote : undefined
     if (roleQuote) {
       const id = cite(roleQuote)
@@ -167,5 +172,5 @@ export function localGraph(input: RecognitionInput) {
     // Keep the note on the event without changing its description or its clock.
     event.evidenceIds = [...event.evidenceIds, id]
   }
-  return { tasks, events, materials, timePoints, evidence, repeats, ambiguities: ambiguities.slice(0, 30), overflow: overflow || extra.overflow }
+  return { tasks, events, materials, timePoints, evidence, repeats, labels, ambiguities: ambiguities.slice(0, 30), overflow: overflow || extra.overflow }
 }

@@ -119,8 +119,10 @@ export function buildLocalRecognition(input: RecognitionInput): RecognitionResul
   const category = projectCategory(parsed)
   const title = projectTitle(input, parsed)
   const projectMatch = matchProject(input, title, category)
-  const { tasks, events, materials, timePoints, evidence, ambiguities, overflow, repeats } = localGraph(input)
-  const milestones = projectMatch.decision === 'standalone_task' ? [] : createLocalStages(tasks, timePoints)
+  const { tasks, events, materials, timePoints, evidence, ambiguities, overflow, repeats, labels } = localGraph(input)
+  const milestones = projectMatch.decision === 'standalone_task' && !labels.size
+    ? [] : createLocalStages(tasks, timePoints, labels)
+  const grouped = new Set(milestones.flatMap(stage => stage.tasks.map(task => task.tempId)))
   const complexity = assessSourceComplexity(preprocessed.normalizedText)
   const actionRequired = tasks.length + events.length > 0
   const implicitNote = ambiguities.find(item => item.field === '办理材料' || item.field === '交付推断')?.message
@@ -150,7 +152,7 @@ export function buildLocalRecognition(input: RecognitionInput): RecognitionResul
       description: { value: preprocessed.normalizedText.slice(0, 300), evidenceIds: ['evidence-1'], confidence: 0.8, inferenceLevel: 'explicit' },
     } : null,
     milestones,
-    standaloneTasks: milestones.length ? [] : tasks,
+    standaloneTasks: tasks.filter(task => !grouped.has(task.tempId)),
     materials,
     timePoints,
     events,

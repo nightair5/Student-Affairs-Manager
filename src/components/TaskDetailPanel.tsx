@@ -47,6 +47,7 @@ const materialStatusOptions: Array<{ value: MaterialStatus; label: string }> = [
 
 interface TaskDetailPanelProps {
   task: Task
+  stageTitle?: string
   channelsByMaterial?: ReadonlyMap<string, string>
   sources: Source[]
   onClose: () => void
@@ -58,6 +59,7 @@ interface TaskDetailPanelProps {
 
 export function TaskDetailPanel({
   task,
+  stageTitle,
   channelsByMaterial,
   sources,
   onClose,
@@ -196,7 +198,7 @@ export function TaskDetailPanel({
       >
         <header className="detail-header">
           <div>
-            <span className="category-label">{task.category}</span>
+            <span className="category-label">{task.category}{stageTitle && ` · ${stageTitle}`}</span>
             <h2 id={titleId}>{task.title}</h2>
           </div>
           <div className="detail-header-actions">

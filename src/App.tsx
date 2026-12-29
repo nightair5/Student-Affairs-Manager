@@ -35,6 +35,7 @@ import { commitDomainPlan } from './domain/v2/domainCommit'
 import { buildReviewPlan, pendingEvents, setEventDisposition, reviewDraft, reviewPlanInput, reviewTask, setTaskSelection, toggleReviewMaterial } from './recognition/reviewState'
 import { reviewTaskTimePoints } from './recognition/reviewSelection'
 import { isReviewPlaceholder, mergeReviewIssue, mergeReviewItems, splitReviewIssue, splitReviewItem } from './recognition/reviewStructure'
+import { confirmedContext } from './recognition/confirmedContext'
 import { updateReviewItem } from './recognition/reviewEdits'
 import {
   createManualMilestone,
@@ -63,6 +64,7 @@ async function loadReviewWorkspace() {
   const taskRecords = new Map(persisted?.tasks.map(item => [item.id, item]))
   return {
     ...view,
+    ...confirmedContext(persisted),
     channelsByMaterial: new Map(persisted?.materials.flatMap(material =>
       material.submissionChannel ? [[material.id, material.submissionChannel] as const] : [])),
     tasks: view.tasks.map(task => reviewTask(task, taskRecords.get(task.id))),
@@ -84,6 +86,7 @@ function App() {
   const [persistence] = useState(() => createReviewPersistence(canonicalWorkspaceRepository, view => workspaceRepository.save(view)))
   const [initialWorkspace] = useState(() => loadWorkspace(demoTasks, demoSources))
   const [currentPage, setCurrentPage] = useState<PageId>('today')
+  const [stageLabels, setStageLabels] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [channelsByMaterial, setChannelsByMaterial] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [tasks, setTasks] = useState<Task[]>(initialWorkspace.tasks)
   const [sources, setSources] = useState<Source[]>(initialWorkspace.sources)
@@ -131,8 +134,9 @@ function App() {
   const persistEdits = useCallback(() => persistence.save(workspace, { tasks, sources, drafts, projects }),
     [drafts, persistence, projects, sources, tasks, workspace])
 
-  const applyWorkspaceView = useCallback((saved: WorkspaceData & { channelsByMaterial?: ReadonlyMap<string, string> }) => {
+  const applyWorkspaceView = useCallback((saved: WorkspaceData & { stageLabels?: ReadonlyMap<string, string>; channelsByMaterial?: ReadonlyMap<string, string> }) => {
     persistence.loaded(saved)
+    setStageLabels(saved.stageLabels ?? new Map())
     setChannelsByMaterial(saved.channelsByMaterial ?? new Map())
     setTasks(saved.tasks)
     setSources(saved.sources)
@@ -707,6 +711,7 @@ function App() {
       case 'today':
         return (
           <DashboardPage
+            stageLabels={stageLabels}
             tasks={tasks}
             projects={projects}
             pendingReviewCount={pendingReviewCount}
@@ -739,6 +744,7 @@ function App() {
       case 'tasks':
         return (
           <TasksPage
+            stageLabels={stageLabels}
             tasks={tasks}
             projects={projects}
             onOpenTask={(task) => setSelectedTaskId(task.id)}
@@ -748,6 +754,7 @@ function App() {
       case 'calendar':
         return (
           <CalendarPage
+            stageLabels={stageLabels}
             tasks={tasks}
             events={events}
             courseBlocks={courseBlocks}
@@ -939,6 +946,7 @@ function App() {
         <PanelLoadBoundary key={selectedTask.id} label="任务详情" onClose={() => setSelectedTaskId(null)}>
           <TaskDetailPanel
             task={selectedTask}
+            stageTitle={stageLabels.get(selectedTask.id)}
             channelsByMaterial={channelsByMaterial}
             sources={sources}
             onClose={() => setSelectedTaskId(null)}

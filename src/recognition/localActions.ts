@@ -128,7 +128,7 @@ export function readAction(value: string, timed: boolean): LocalAction | null {
   if (/^(?:[:：]|注意[:：])/u.test(text)) text = tidy(text.slice(text.indexOf('：') + 1))
   const marker = text.search(revisionPattern)
   if (marker >= 0) text = text.slice(0, marker).replace(/(?:原定|原收件日|截止时间|截止|从|由|现|为|不是|原来|了)+$/u, '') + text.slice(marker).replace(revisionPattern, '')
-  text = text.replace(/^(?:原定|原来|现在|现已|现|[：:])/u, '').replace(/[｜|]/gu, '')
+  text = text.replace(/^(?:原定|原来|现在|现已|现(?!场)|[：:])/u, '').replace(/[｜|]/gu, '')
   if (/^(?:.*?)(?:自愿报名|参加自愿|自愿参加)$/u.test(text) && !eventNoun.test(text)) return null
   const restrictedWindow = text.match(/(?:不再接受|不再受理)(.{1,60}(?:核验|认证|确认|申请))$/u)
   if (timed && restrictedWindow) return task('完成', procedureName(restrictedWindow[1]), true)
