@@ -1,3 +1,4 @@
+import { materialName } from './materialGroups'
 import { singleDelivery } from './deliveryEmphasis'
 import { conditionPattern, eventNoun, readAction, writtenTitle, type LocalAction } from './localActions'
 import type { ScopedAction } from './noticeScope'
@@ -50,7 +51,8 @@ export function materialDeadline(
   adjacent: boolean, documentName: RegExp, bindFormat = false,
 ): 'same' | 'review' | LocalAction | undefined {
   if (previous.inferred && !previous.reviewWithdrawal || !handoff.test(previous.verb) && previous.verb !== '填写' || !previous.materials.length || !active.length || body.length > 100) return
-  const writing = writtenTitle(previous.object)
+  const base = materialName(previous.object)
+  const writing = writtenTitle(base)
   if (writing && writing !== previous.object && previous.materials[0].name === writing) previous = { ...previous, object: writing }
   const [time] = active
   const text = dateLabel(body, time)
@@ -60,6 +62,7 @@ export function materialDeadline(
     ?? (text === previous.object + '@' ? previous.object : undefined)
     ?? (header && (header[1] || previous.times.length) ? header[2] : undefined)
   const object = name === previous.object + previous.verb ? previous.object : name
+  if (object === base && previous.materials[0].name === base) previous = { ...previous, object: base }
   if (previous.verb === '填写' && object !== previous.object) {
     // Defer same-form metadata until all format constraints are available.
     // It does not imply a second submission after filling the form.

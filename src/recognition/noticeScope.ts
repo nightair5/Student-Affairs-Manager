@@ -6,7 +6,7 @@ import { materialFields } from './materialFields'
 import { deliveryWording } from './deliveryWording'
 import { groupedDeadlines } from './groupedDeadlines'
 import { formattedFile, materialDeadline, unrelatedDeadline, writingDeadline } from './materialDeadline'
-import { adjacentOptions, materialParts, noticeClause, voluntaryMaterial } from './materialGroups'
+import { adjacentOptions, maskFormats, materialName, materialParts, noticeClause, splitMaterials, voluntaryMaterial } from './materialGroups'
 import { deadlineBlocks } from './deadlineBlocks'
 import { actorContext, audienceText } from './actorContext'
 import { meetingTiming } from './afterMeeting'
@@ -102,14 +102,15 @@ function attachments(object: string, quote: string, conditional: boolean, explic
 }
 
 function attachmentList(object: string, quote: string, conditional: boolean, explicitList: boolean, recognized: (name: string) => boolean): Attachment[] {
-  const cleaned = object.replace(choiceSuffix, '')
-  const alternatives = cleaned.split(/或者|或/u)
-  const differentMaterials = alternatives.length > 1 && alternatives.every(recognized)
-  const parts = differentMaterials ? alternatives : cleaned.split(/[、和及]|(?<!参)与/u)
+  const cleaned = object.slice(0, maskFormats(object).replace(choiceSuffix, '').length)
+  const alternatives = splitMaterials(cleaned, /或者?/gu)
+  const differentMaterials = alternatives.length > 1 && alternatives.every(part => recognized(materialName(part)))
+  const parts = differentMaterials ? alternatives : splitMaterials(cleaned)
   const choose = differentMaterials || cleaned !== object && parts.length > 1
   return parts.flatMap(part => {
     const format = part.match(/\b(?:PDF|DOCX?|PPTX?|ZIP|JPE?G|PNG)\b|PDF|A[0-5]|竖版|横版/giu) ?? []
-    const name = (writtenTitle(part) ?? formattedFile(part)?.name ?? part).replace(/^(?:PDF|DOCX?|PPTX?|ZIP|JPE?G|PNG)(?:或(?:PDF|DOCX?|PPTX?|ZIP|JPE?G|PNG))+(?:格式)?的?/iu, '')
+    const base = materialName(part)
+    const name = (writtenTitle(base) ?? formattedFile(base)?.name ?? base).replace(/^(?:PDF|DOCX?|PPTX?|ZIP|JPE?G|PNG)(?:或(?:PDF|DOCX?|PPTX?|ZIP|JPE?G|PNG))+(?:格式)?的?/iu, '')
       .replace(/^(?:[各每]?(?:一份|一张|一个)|盖章后的|签字后的|签字的|好)+/u, '')
       .replace(/(?:各一份|均须提供|都要一份|缺一不可|都要有|为可选材料|可选|不作强制要求|由申请人自愿附上|有就放|是办理所需|一式\d+份|格式|等材料)$/u, '')
       .replace(/(?:PDF|DOCX?|A[0-5]|竖版|横版)/giu, '').replace(/(?:交至|发至|上传至|到系统|至平台|至邮箱|至指定).*/u, '')
@@ -155,9 +156,9 @@ function clauses(source: string, readTimes: (text: string) => LocalTimeMatch[]) 
   // Retain original positions: reconstructing punctuation invalidates verbatim evidence.
   const pieces: Array<{ start: number; end: number; text: string; breakBefore: string }> = []
   let previous = 0
-  for (const match of source.matchAll(noticeClause)) {
+  for (const match of maskFormats(source).matchAll(noticeClause)) {
     const start = match.index
-    const clause = match[0]
+    const clause = source.slice(start, start + match[0].length)
     let cursor = 0
     const done = clause.includes('已') && clause.includes('并') && completedStatement(withoutTimes(clause, readTimes(clause)))
     let clocks: LocalTimeMatch[] | undefined
@@ -577,8 +578,13 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     if (!active.length && /(?:需要|须|应|必须|需)(?:加盖|盖章|签字|签名)/u.test(text)) {
       const owners = items.flatMap(item => item.materials).filter(m => text.startsWith(m.name))
       if (owners.length === 1) {
-        owners[0].format.push(line)
-        owners[0].quote = line
+        const file = owners[0]
+        if (maskFormats(file.quote) !== file.quote) {
+          const refs = file.fieldQuotes ??= []
+          if (file.format.length >= 10 || refs.length >= 18) { unresolved.push(line); continue }
+          refs.push(line)
+        } else file.quote = line
+        file.format.push(line)
         continue
       }
     }

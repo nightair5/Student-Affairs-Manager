@@ -1,4 +1,5 @@
 import { deliveryRoute } from './deliveryChannel'
+import { materialName, splitMaterials } from './materialGroups'
 import { materialField } from './materialFields'
 import { formattedDeadline, formattedFile, materialDeadline } from './materialDeadline'
 import type { ScopedAction } from './noticeScope'
@@ -39,7 +40,7 @@ function requestedFiles(item: ScopedAction) {
   const abbreviatedForm = item.verb === '填写' && !date && /^(?:填|填好)$/u.test(body.slice(0, -item.object.length))
     && body.endsWith(item.object)
   if (!abbreviatedForm && (date ? body.replace(/^(?:于|在)/u, '') : body) !== compact(date ?? '') + item.verb + item.object) return false
-  const parts = item.object.split(/[和及、]|(?<!参)与/u)
+  const parts = splitMaterials(item.object).map(materialName)
   return parts.length === item.materials.length
     && (parts.length === 1 || parts.length === 2 && item.materials[0].name !== item.materials[1].name)
     && item.materials.every((m, i) => !m.conditional && !m.choice && m.channel !== null
