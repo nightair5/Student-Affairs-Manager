@@ -54,6 +54,50 @@ function view(content: string, selected: boolean[], timeSelection?: boolean,
   return { boxes, html, plan: reviewPlanInput(draft, [], undefined, feedback) }
 }
 
+describe('确认条件材料的原文', () => {
+  const attachment = '使用校外数据的同学还要随报名表附授权书'
+  const content = '请于4月7日前提交报名表，提交渠道：学院办公室。请于4月9日前上传调研报告。' + attachment + '。'
+  function list(id = 'original', rawText = content, edit?: (draft: ExtractionDraft) => void) {
+    const source = { type: 'text', title: '匿名通知', createdAt: '2026-03-08T00:00:00Z',
+      extractionStatus: '待确认', contentPreview: content, id, rawText } as const
+    const { html } = view(content, [], undefined, [], false, edit, source)
+    return html.split('<h3>材料</h3>')[1].split('</section>')[0]
+  }
+  it.each([false, true])('依据按材料匹配，颠倒证据数组 %s', reverse => {
+    const rows = list('original', content, draft => {
+      if (reverse) draft.recognitionResult!.evidence.reverse()
+    })
+    expect(rows).toContain(attachment)
+    expect(rows).not.toContain('提交渠道：学院办公室')
+    expect(rows).toContain('授权书 · 按需勾选')
+    expect(rows).toContain('提交至学院办公室')
+    expect(rows.match(/定位授权书的原文/gu)).toHaveLength(1)
+    expect(rows).not.toMatch(/<label>(?:(?!<\/label>)[\s\S])*?<button/u)
+    expect(rows.match(/type="checkbox"/gu)).toHaveLength(3)
+  })
+  it.each([['other', content], ['original', '已更换原文'], ['original', '']])('错误来源不冒充原文 %s %s', (id, text) => {
+    const rows = list(id, text)
+    expect(rows).not.toContain(attachment)
+    expect(rows).not.toContain('定位授权书的原文')
+    expect(rows).toContain('请核对适用条件')
+  })
+  it('完全重复的引文可见但不指向第一个匹配', () => {
+    const rows = list('original', content + attachment + '。')
+    expect(rows).toContain(attachment)
+    expect(rows).not.toContain('定位授权书的原文')
+  })
+  it('只有渠道证据时提醒人工核对', () => {
+    const rows = list('original', content, draft => {
+      const result = draft.recognitionResult!
+      const material = result.materials.find(m => m.name === '授权书')!
+      material.evidenceIds = [result.evidence.find(e => e.quote === '提交渠道：学院办公室')!.id]
+    })
+    expect(rows).not.toContain('提交渠道：学院办公室')
+    expect(rows).toContain('请核对适用条件')
+    expect(rows).not.toContain('定位授权书的原文')
+  })
+})
+
 describe('核对材料时的格式原文', () => {
   it.each(['PDF或DOCX', 'PDF和DOCX', 'PDF、DOCX任选其一'])('只在关联原文可核实时展示 %s', phrase => {
     const text = '请于4月7日前提交申请表（' + phrase + '）和成绩单（PDF）。'

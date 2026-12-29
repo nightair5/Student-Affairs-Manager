@@ -29,7 +29,7 @@ export function confirmedMaterialRequirements(workspace?: WorkspaceV8 | null) {
     if (formats.length) lines.push(formats.length === 1 ? '格式 ' + formats[0] : '格式涉及 ' + formats.join('、') + '（请核对原文）')
     if (naming.length) lines.push('命名要求 ' + naming.join('、'))
     if (material.quantity !== null && Number.isSafeInteger(material.quantity) && material.quantity > 0) lines.push('数量 ' + material.quantity)
-    if (!lines.length) continue
+    if (!lines.length && material.required !== false) continue
 
     const quotes = new Set<string>()
     const version = created.get(material.id)
@@ -46,6 +46,8 @@ export function confirmedMaterialRequirements(workspace?: WorkspaceV8 | null) {
           && ref.quotedText && original.includes(ref.quotedText)) quotes.add(ref.quotedText)
       }
     }
+    if (material.required === false && quotes.size) lines.unshift('已选材料，请核对适用要求')
+    if (!lines.length) continue
     result.set(material.id, { name: material.name, taskIds: [...material.relatedTaskIds], lines, quotes: [...quotes] })
   }
   return result

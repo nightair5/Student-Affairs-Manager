@@ -7,6 +7,7 @@ import { mergeLegacyViewIntoWorkspaceV8, workspaceV8ToLegacyView } from '../doma
 import { CanonicalWorkspaceRepository, MemoryWorkspaceRecordStore } from '../domain/v2/repository'
 import type { WorkspaceV8 } from '../domain/v2/types'
 import { confirmedMaterialRequirements } from '../lib/materialRequirements'
+import { setReviewMaterial } from '../recognition/reviewMaterials'
 import { resolveMaterialRename } from '../recognition/materialRename'
 import { buildLocalRecognition } from '../recognition/pipeline'
 import { buildReviewPlan, reviewDraft, reviewPlanInput } from '../recognition/reviewState'
@@ -15,7 +16,7 @@ import { TaskDetailPanel } from './TaskDetailPanel'
 const now = '2026-03-08T00:00:00.000Z'
 const notice = '请于2027年2月26日17点前提交课程心得。课程心得格式为PDF。课程心得命名为学号加姓名。'
 
-async function save(rawText: string, change?: 'rename' | 'replace') {
+async function save(rawText: string, change?: 'rename' | 'replace', include?: string) {
   const store = new MemoryWorkspaceRecordStore()
   const repository = new CanonicalWorkspaceRepository(store)
   await repository.save({
@@ -35,7 +36,8 @@ async function save(rawText: string, change?: 'rename' | 'replace') {
   const initial = (await repository.load())!
   const view = workspaceV8ToLegacyView(initial)
   const draft = reviewDraft(view.drafts[0], initial.extractionDrafts[0])
-  const edited = change ? resolveMaterialRename(draft, draft.items[0].id, ['更正附件'], change, now) : draft
+  const chosen = include && draft.recognitionResult?.materials.find(m => m.name === include)
+  const edited = chosen ? setReviewMaterial(draft, chosen.tempId, true, now) : change ? resolveMaterialRename(draft, draft.items[0].id, ['更正附件'], change, now) : draft
   const workspace = mergeLegacyViewIntoWorkspaceV8(initial, { ...view, drafts: [edited] })
   await repository.save(workspace)
   const input = reviewPlanInput(edited, [])
@@ -102,6 +104,35 @@ describe('任务详情按已确认材料显示要求', () => {
     expect(render(workspace, confirmedMaterialRequirements(unrelated))).not.toContain('命名要求')
     first.name = '其他材料'
     expect(render(workspace, details)).not.toContain('格式 PDF')
+  })
+
+  it('手动选入的条件附件重载后仍可核对，不选不写入', async () => {
+    const clause = '使用校外数据的同学还要随报名表附授权书'
+    const content = '请于4月7日前提交报名表，提交渠道：学院办公室。请于4月9日前上传调研报告。' + clause + '。'
+    const original = await save(content)
+    expect(original.materials.some(m => m.name === '授权书')).toBe(false)
+    expect(render(original)).not.toContain(clause)
+    const workspace = await save(content, undefined, '授权书')
+    const file = workspace.materials.find(m => m.name === '授权书')!
+    expect(file.required).toBe(false)
+    expect(file.submissionChannel).toBe('学院办公室')
+    const details = confirmedMaterialRequirements(workspace)
+    expect(details.get(file.id)?.quotes).toContain(clause)
+    const html = render(workspace)
+    expect(html).toContain('请核对适用要求')
+    expect(html).toContain('核对材料原文')
+    expect(html).toContain(clause)
+    expect(html).not.toContain('上传调研报告')
+    workspace.sourceVersions[0].rawText = '另一条通知'
+    expect(render(workspace)).not.toContain(clause)
+  })
+  it('选一项的材料不写成自愿，也不显示未选项的独立清单', async () => {
+    const workspace = await save('请于4月7日前提交报名表。请随报名表附授权书或承诺书。', undefined, '授权书')
+    const html = render(workspace)
+    expect(html.match(/<select/gu)).toHaveLength(2)
+    expect(html).toContain('核对材料原文')
+    expect(html).toContain('授权书或承诺书')
+    expect(html).not.toContain('自愿')
   })
 
   it('不采信其他版本的引文，手工记录按纯文本展示', async () => {

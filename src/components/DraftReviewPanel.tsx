@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, CheckCheck, Clock3, FileText, FolderTree, ListChecks, PencilLine, ShieldCheck, Trash2, X } from 'lucide-react'
+import { AlertTriangle, Check, CheckCheck, Clock3, FolderTree, ListChecks, PencilLine, ShieldCheck, Trash2, X } from 'lucide-react'
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { applyDaySchedule, daySchedule, reviewTimeReasons } from '../recognition/daySchedule'
 import { DayScheduleEditor } from './DayScheduleEditor'
@@ -17,6 +17,8 @@ import { reviewDependencyIssues } from '../recognition/reviewDependencies'
 import { ignoredEvents, materialChoices, pendingEvents, reviewPlanInput } from '../recognition/reviewState'
 import type { TimePointSuggestionV2 } from '../recognition/types'
 
+import { materialExcerpt } from './reviewMaterialExcerpt'
+import { ReviewSource, type ReviewLocation } from './ReviewSource'
 import { reviewFormatLabels } from './reviewFormatLabels'
 import { ReviewMaterialField } from './ReviewMaterialField'
 import { createMaterialEditor, type MaterialInput, type MaterialIntent } from './reviewMaterialInput'
@@ -131,7 +133,17 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
     if (editor.apply(draft, onUpdate)) change()
     else materialRef.current?.focus()
   }
-  const [activeEvidence, setActiveEvidence] = useState('')
+  const [evidenceLocation, setEvidenceLocation] = useState<ReviewLocation>()
+  function setActiveEvidence(quote: string) {
+    setEvidenceLocation({ quote })
+  }
+  function returnToMaterial() {
+    const button = evidenceLocation?.origin
+    setEvidenceLocation(undefined)
+    if (!button?.isConnected) return
+    button.focus({ preventScroll: true })
+    button.scrollIntoView({ block: 'center', inline: 'nearest' })
+  }
   const pending = draft.items.filter((item) => item.status === '待确认')
   const selectedPending = pending.filter((item) => item.selected !== false)
   const processed = draft.items.length - pending.length
@@ -148,7 +160,6 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
   useDialogFocusTrap(panelRef, () => finish('close'))
   const sourceText = source?.content ?? source?.rawText ?? source?.contentPreview ?? '原文暂不可用'
   const formatSource = source && source.id === draft.sourceId ? source.content ?? source.rawText ?? '' : ''
-  const evidenceIndex = activeEvidence ? sourceText.indexOf(activeEvidence) : -1
   const recognition = draft.recognitionResult
   const pendingMaterials = recognition?.materials.filter(material =>
     pending.some(item => material.relatedTaskTempIds.includes(item.suggestion.id))) ?? []
@@ -275,7 +286,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
           </div>}
           {recognition.conflicts.length > 0 && <div className="recognition-conflicts"><strong>发现 {recognition.conflicts.length} 项冲突</strong>{recognition.conflicts.map((conflict) => <p key={conflict.id}>{conflict.message}</p>)}</div>}
         </section>}
-        <details className="source-details" open><summary><FileText size={16} />原始通知与定位依据</summary><p>{evidenceIndex >= 0 ? <>{sourceText.slice(0, evidenceIndex)}<mark>{activeEvidence}</mark>{sourceText.slice(evidenceIndex + activeEvidence.length)}</> : sourceText}</p>{activeEvidence && evidenceIndex < 0 && <small>这条依据来自解析结果，但无法在当前保存的原文中精确定位，请人工核对。</small>}</details>
+        <ReviewSource text={sourceText} location={evidenceLocation} onReturn={returnToMaterial} />
         <section className="review-list recognition-tree" aria-label="项目树待确认事项">
           {notes.map(note => <div key={note.id} className="recognition-conflicts">
             <p>{reviewNote(note)}</p>
@@ -303,7 +314,8 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
           {recognition && pendingMaterials.length ? <section className="recognition-entity-list">
             <h3>材料</h3>
             {pendingMaterials.map(material => {
-              const evidence = recognition.evidence.find(entry => material.evidenceIds.includes(entry.id))
+              const excerpt = !material.required ? materialExcerpt(material, recognition.evidence, formatSource) : undefined
+              const hasEvidence = recognition.evidence.some(entry => material.evidenceIds.includes(entry.id))
               const checkChannel = material.submissionChannel && !recognition.evidence.some(entry =>
                 material.evidenceIds.includes(entry.id) && entry.quote.replace(/\s/gu, '').includes(material.name.replace(/\s/gu, '')))
               const enabled = material.relatedTaskTempIds.some(id => selectedPending.some(item => item.suggestion.id === id))
@@ -313,15 +325,24 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
                 ...reviewFormatLabels(material, recognition.evidence, formatSource),
                 ...material.namingRequirements.map(name => '命名为“' + name + '”'),
               ].join('、')
-              return <label key={material.tempId}>
+              const hint = !material.required ? excerpt?.quote ?? '请核对适用条件'
+                : constraints || (hasEvidence ? '具体要求请回看原文' : '手动补充')
+              const label = <label key={material.tempId}>
                 <input type={group ? 'radio' : 'checkbox'} name={group && 'choice-' + group[0].tempId} disabled={!enabled || !!materialError} checked={enabled && material.selected !== false} onChange={event => onToggleRecognitionEntity('material', material.tempId, event.target.checked)} />
                 <span><strong>{material.name}{group ? ' · 选一项' : !material.required && ' · 按需勾选'}</strong>
                   {material.submissionChannel && <small className="material-channel">
                     提交至{material.submissionChannel}{checkChannel && '，请核对材料名称和去向'}
                   </small>}
-                  <small>{!enabled ? '请先勾选对应任务' : !material.required && evidence ? evidence.quote : constraints || (evidence ? '具体要求请回看原文' : '手动补充')}</small>
+                  <small>{enabled ? hint : '请先勾选对应任务'}</small>
+                  {enabled && !material.required && constraints && <small>{constraints}</small>}
                 </span>
               </label>
+              if (!excerpt?.unique) return label
+              return <div key={material.tempId} className="material-reference">
+                {label}
+                <button type="button" className="text-button" aria-label={'定位' + material.name + '的原文'}
+                  onClick={event => setEvidenceLocation({ quote: excerpt.quote, origin: event.currentTarget })}>定位材料原文</button>
+              </div>
             })}
           </section> : null}
           {recognition && pendingPoints.length ? <section className="recognition-entity-list">

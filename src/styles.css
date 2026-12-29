@@ -4332,6 +4332,27 @@ select:focus-visible {
   border-radius: 3px;
 }
 
+.material-reference {
+  min-width: 0;
+}
+
+.material-reference .text-button,
+.source-details .evidence-return {
+  min-height: 36px;
+  margin-left: 18px;
+  font-size: 13px;
+}
+
+.source-details .evidence-return {
+  position: sticky;
+  bottom: 0;
+  display: block;
+  margin-left: auto;
+  padding-inline: 12px;
+  background: #f7fbff;
+  border-radius: 6px;
+}
+
 .source-details > small {
   display: block;
   padding: 0 13px 13px;
