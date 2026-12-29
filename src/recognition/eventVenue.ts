@@ -2,11 +2,19 @@ import type { ScopedAction } from './noticeScope'
 
 // Read the place before removing the leading 在/到. A statement about
 // holding a meeting (将在…举行) need not contain any place at all.
-const beforeAction = /(?:在|到|赴|去)([^在，；：:]{1,24}?)(?=参加|出席|举行|召开)/u
+export const meetingVerb = /(?<!召)开(?:一[场个次]|个)?((?:线[上下])?(?:会议|(?:班|例|小)?会)|(?!题|放|学(?!习)|幕)[\p{Script=Han}]{1,8}?(?:班会|例会|交流会|说明会|研讨会|座谈会))/u
+const meetingEnd = new RegExp('(?:线[上下])?' + meetingVerb.source + '$', 'u')
+const beforeAction = new RegExp('(?:在|到|赴|去)([^在，；：:]{1,24}?)(?=参加|出席|举行|召开|' + meetingEnd.source + ')', 'u')
 
 export function venueBeforeAction(line: string) {
   const place = beforeAction.exec(line)?.[1]
-  if (!place || /参加|出席|举行|召开|提交|上传|暂定|另行|待定|或|再到|改至/u.test(place)) return
+  if (!place) {
+    const ending = meetingEnd.exec(line)
+    const bare = ending && line.slice(0, ending.index)
+    return bare && campusPlace(bare) ? bare : undefined
+  }
+  if (/^线[上下]$/u.test(place) || /参加|出席|举行|召开|提交|上传|暂定|另行|待定|再到|改至/u.test(place)) return
+  if (place.includes('或') && (!meetingEnd.test(line) || !place.split('或').every(campusPlace))) return
   return place
 }
 

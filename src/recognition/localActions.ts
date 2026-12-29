@@ -1,4 +1,4 @@
-import { venueBeforeAction } from './eventVenue'
+import { meetingVerb, venueBeforeAction } from './eventVenue'
 
 /** Decide who acts and what the governing action is before looking at nouns in its object. */
 export interface LocalAction {
@@ -116,6 +116,35 @@ function namedSchedule(value: string): LocalAction | null {
   return { kind: 'event', verb: '参加', object: title, title, location }
 }
 
+// Strip 开 only as a verb introducing another event noun (开班会).
+// It belongs to the title in 开会, 开题答辩 and 开放日讲座.
+const eventLead = new RegExp('^(?:在|到|赴|去|有|再|进行|做|还有|暂定|举行|召开|开(?=' + eventNoun.source + '))+', 'u')
+
+// Check the full clause before tidy() strips 前. A task may govern the
+// meeting mention or follow a temporal adjunct. Other labels are not dates.
+function meetingUse(value: string) {
+  if (/(?:没(?:有)?|不|未|无)(?:安排|举行|召开)?(?:线[上下])?(?:会议|班会|例会)$/u.test(value)
+    && !action.test(value)) return 'ignore'
+  const predicate = meetingVerb.exec(value)
+  if (!predicate) return
+  const head = value.slice(0, predicate.index)
+  const tail = value.slice(predicate.index + predicate[0].length)
+  const phrase = value.slice(0, predicate.index + predicate[0].length)
+  const location = venueBeforeAction(phrase)
+  const subject = location ? head.replace(location, '') : head
+  const governing = action.exec(subject)
+  if (governing && subject[governing.index - 1] !== '不') return 'reference'
+  if (/^(?:请|在|于)*(?:之)?前$/u.test(head)) return 'ignore'
+  if (/(?:不(?:再|打算|安排|准备|一定|能|会)?|没(?:有)?(?:安排)?|未(?:安排)?|已(?:经)?|是否|无法)(?:(?:在|到|赴|去).{1,24})?(?:线[上下])?$/u.test(head)) return 'ignore'
+  if (/^(?:(?:之|以)?[前后]|时(?!间))/u.test(tail)) return 'reference'
+  if (!/^(?:$|(?:时间|安排|地点|定于|讨论|研究))/u.test(tail)) return 'ignore'
+  if (tail && !/^(?:讨论|研究)/u.test(tail)) return
+  const prefix = tidy(subject).replace(/^(?:到|赴|去|来|将|一起|都要)+/u, '')
+  if (prefix && !/^线[上下]$/u.test(prefix)) return
+  const title = prefix + (/^(?:小)?会$/u.test(predicate[1]) ? '开会' : predicate[1])
+  return { title, location }
+}
+
 function event(text: string, original: string): LocalAction | null {
   const venue = venueBeforeAction(original)
     ?? text.match(/(?:在|到|赴|去)(?!参加|出席|举行|召开|集合|陈述|开会)([^，；：]{1,24}?)(?=参加|出席|举行|召开|集合|陈述|开会|$)/u)?.[1]
@@ -123,7 +152,7 @@ function event(text: string, original: string): LocalAction | null {
   const cleaned = (venue ? text.replace(venue, '') : text)
     .replace(/^(参加|出席)在(?:举行|召开)的/u, '$1')
     .replace(/^(?:原定)?(?:于)?的/u, '')
-    .replace(/^.*?(?=参加|出席)/u, '').replace(/^(?:在|到|赴|去|有|开|再|进行|做|还有|暂定|举行|召开)+/u, '')
+    .replace(/^.*?(?=参加|出席)/u, '').replace(eventLead, '')
     .replace(/(?:原定|定|安排|时间|在|于|举行|召开|从|由|的|至|为|现|暂定|延期|调整|更正|改到|改至|改为|[:：\s])+$/u, '')
   // Adjacent event nouns may form a compound name such as 面试培训.
   const name = cleaned.match(/^(?:参加|出席).+$/u)?.[0] ?? cleaned.match(new RegExp('^.{0,24}?(?:' + eventNoun.source + '){1,2}', 'u'))?.[0]
@@ -133,6 +162,9 @@ function event(text: string, original: string): LocalAction | null {
 
 /** Input has already had time spans removed. Keep the unmodified quote separately. */
 export function readAction(value: string, timed: boolean): LocalAction | null {
+  const meeting = meetingUse(value)
+  if (meeting === 'ignore') return null
+  if (timed && meeting && meeting !== 'reference') return { kind: 'event', verb: '参加', object: meeting.title, ...meeting }
   const schedule = timed && namedSchedule(value)
   if (schedule) return schedule
   let text = tidy(value.replace(/(?:（|\()(?:提交|上传|截止|收件|时间|备注)[^）)]*(?:）|\))/gu, '')
@@ -184,7 +216,8 @@ export function readAction(value: string, timed: boolean): LocalAction | null {
     if (/报告|稿|材料|表|作业|作品|方案/u.test(subject) && !action.test(subject)) return task('提交', subject, true)
   }
   const match = action.exec(text)
-  const noun = eventNoun.exec(text)
+  // A meeting can qualify a different instruction, as in 开会前打印讲义.
+  const noun = meeting === 'reference' ? null : eventNoun.exec(text)
   if (noun && (timed || /(?:自愿参加|自愿报名|可自愿参加)/u.test(text)) && (!match || noun.index < match.index) && !/前(?:需|请)?准备|材料|文稿|报告(?!厅)|报名|提交|上传|回复|确认|讲稿|文件|名单|通知书|总结|结束后|开始前/u.test(text)) {
     return event(text.replace(/(?:为|可)?自愿(?:参加|报名)/u, ''), value)
   }
