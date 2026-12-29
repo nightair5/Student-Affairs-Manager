@@ -2,34 +2,8 @@ import { selectionFromDraftItems, type DomainCommitSelection } from '../domain/v
 import { isDateOnly, parseBusinessDateTime } from '../lib/timeSemantics'
 import type { DraftItem, ParsedSuggestion } from '../types'
 import type { RecognitionResult, TaskSuggestionV2, TimePointSuggestionV2 } from './types'
-
-export const reviewPlaceholder = '补充步骤（请编辑）'
-
-export function isReviewPlaceholder(item: DraftItem) {
-  return item.suggestion.title.trim() === reviewPlaceholder
-}
-
-export function tasksOf(result: RecognitionResult) {
-  return [
-    ...result.standaloneTasks,
-    ...result.milestones.flatMap((stage) => [...stage.tasks, ...stage.workPackages.flatMap((group) => group.tasks)]),
-  ]
-}
-
-export function isDeadline(point: TimePointSuggestionV2) {
-  return point.type === 'task_deadline' || point.type === 'submission_deadline' || point.type === 'registration_deadline'
-}
-
-// Keep distinct roles such as planned starts. A reverse-only old deadline must
-// not compete with a current deadline referenced by the task itself.
-export function reviewTaskTimePoints(result: RecognitionResult, taskId: string): TimePointSuggestionV2[] {
-  const task = tasksOf(result).find((candidate) => candidate.tempId === taskId)
-  if (!task) return []
-  const linked = result.timePoints.filter((point) => point.relatedTaskTempIds.includes(taskId)
-    && point.type !== 'event_start' && point.type !== 'event_end')
-  const hasDeadline = linked.some((point) => isDeadline(point) && task.timePointTempIds.includes(point.tempId))
-  return linked.filter((point) => !hasDeadline || !isDeadline(point) || task.timePointTempIds.includes(point.tempId))
-}
+import { isDeadline, reviewTaskTimePoints, tasksOf } from './reviewFacts'
+export { isDeadline, isReviewPlaceholder, reviewPlaceholder, reviewTaskTimePoints, tasksOf } from './reviewFacts'
 
 function endpoint(point: TimePointSuggestionV2 | undefined, type: 'event_start' | 'event_end') {
   if (!point?.normalizedValue || point.type !== type || point.selected === false || point.needsConfirmation) return null

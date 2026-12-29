@@ -27,8 +27,8 @@ import { RECOGNITION_ROUTER_VERSION } from './recognition/complexityRouter'
 import { markOnboardingComplete, shouldShowOnboarding } from './lib/onboarding'
 import { CapturePersistenceService } from './domain/v2/capture'
 import { CanonicalWorkspaceRepository } from './domain/v2/repository'
-import { commitDomainPlan } from './domain/v2/domainCommit'
-import { buildReviewPlan, pendingEvents, setEventDisposition, reviewDraft, reviewPlanInput, reviewTask, setTaskSelection, toggleReviewMaterial } from './recognition/reviewState'
+import { createReviewCommitLoader } from './recognition/reviewCommitLoader'
+import { pendingEvents, setEventDisposition, reviewDraft, reviewTask, setTaskSelection, toggleReviewMaterial } from './recognition/reviewState'
 import { reviewTaskTimePoints } from './recognition/reviewSelection'
 import { confirmedContext } from './recognition/confirmedContext'
 import {
@@ -44,6 +44,7 @@ const DraftReviewPanel = lazy(() => import('./components/DraftReviewPanel').then
 const IntakePanel = lazy(() => import('./components/IntakePanel').then(module => ({ default: module.IntakePanel })))
 const TaskDetailPanel = lazy(() => import('./components/TaskDetailPanel').then(module => ({ default: module.TaskDetailPanel })))
 
+const loadReviewCommit = createReviewCommitLoader()
 const enqueue = createReviewWrites(globalThis.window)
 const canonicalWorkspaceRepository = new CanonicalWorkspaceRepository()
 const workspaceRepository = new IndexedDbWorkspaceRepository(canonicalWorkspaceRepository)
@@ -518,6 +519,10 @@ function App() {
     }))
   }
 
+  useEffect(() => {
+    if (currentPage === 'inbox' || selectedDraftId) void loadReviewCommit()
+  }, [currentPage, selectedDraftId])
+
   const handleToggleDraftItemSelection = (draftId: string, itemId: string, selected: boolean) => {
     setNotice(current => current?.selectionError ? null : current)
     setDrafts(current => current.map(draft => draft.id === draftId ? setTaskSelection(draft, itemId, selected) : draft))
@@ -539,7 +544,12 @@ function App() {
       for (const id of new Set(ids)) {
         const draft = drafts.find(candidate => candidate.id === id)
         if (!draft?.recognitionResult || draft.workflowStatus === 'archived') continue
-        const review = reviewPlanInput(draft, events, itemId, recognitionFeedback)
+        const actions = await loadReviewCommit()
+        if (!actions) {
+          error = '暂时无法加载确认功能，草稿已保留。请检查网络后重试，仍有问题时请刷新页面。'
+          break
+        }
+        const review = actions.reviewPlanInput(draft, events, itemId, recognitionFeedback)
         const selection = review.selection
         if (!selection || (!selection.taskTempIds.length && !selection.eventTempIds.length)) {
           selectionError = true
@@ -548,8 +558,8 @@ function App() {
         }
         const canonical = await canonicalWorkspaceRepository.load()
         if (!canonical) throw new Error('WORKSPACE_V8_NOT_INITIALIZED')
-        const plan = buildReviewPlan(canonical, id, selection)
-        const committed = await commitDomainPlan(canonicalWorkspaceRepository, plan)
+        const plan = actions.buildReviewPlan(canonical, id, selection)
+        const committed = await actions.commitDomainPlan(canonicalWorkspaceRepository, plan)
         if (!committed.extractionDrafts.find(item => item.id === id)?.commitOperationIds.includes(plan.operationId)) {
           throw new Error('DOMAIN_COMMIT_NOT_VERIFIED')
         }
