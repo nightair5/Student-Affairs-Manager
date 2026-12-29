@@ -47,9 +47,15 @@ export function deliveryRoute(line: string, text: string) {
   const verb = routeVerb.exec(text)
   if (verb && requestedReply.test(text.slice(0, verb.index))) return { text }
   if (/或/u.test(line)) {
-    const [left, right] = text.split(/或者?/u)
+    const [left, right, ...more] = text.split(/或者?/u)
     const a = /(?:到|至|在|通过)(.{2,36})$/u.exec(left)
     const b = alternative.exec(right)
+    const other = /^(?:上传|提交|交|上交|递交|报送)(?:到|至)(.{2,36})$/u.exec(right)
+    if (other && a && destination(a[1]) && destination(other[1]) && !more.length) {
+      const prefix = left.slice(0, a.index)
+      const omitted = /^(?:请|于|在|之?前)*(?:上传|提交|交|上交|递交|报送)$/u.test(prefix)
+      if (omitted) return { text: prefix, review: true, handoff: '提交' }
+    }
     if (right && a && destination(a[1]) && destination(b?.[1] ?? right)) {
       const first = compact(left)
       const base = first.slice(0, first.length - compact(a[0]).length)
@@ -89,6 +95,28 @@ export function deliveryRoute(line: string, text: string) {
   const base = text.endsWith(tail) ? text.slice(0, -tail.length) : ''
   const postfix = followingObject.test(base)
   return { text: postfix ? base : text, name: after }
+}
+
+// Two coordinated verbs can share one direct object. With a comma and
+// another date the omitted object is only a suggestion, never a default.
+export function parallelHandIn(previous: ScopedAction, text: string, separator: string, place: string,
+  dates: ScopedAction['times']): LocalAction | null | undefined {
+  const joined = /^并(?:且|同时)?$/u.test(separator)
+  if (!joined && (!/^[，,]$/u.test(separator) || !dates[0]?.hasDate)) return
+  if (!previous.channel || previous.channelReview || previous.channel.name === place || !canRoute(previous)
+    || dates.length > 1 || previous.reviewWithdrawal) return
+  const destination = compact(place)
+  const tail = text.endsWith('至' + destination) || text.endsWith('到' + destination)
+    ? text.slice(0, -destination.length - 1) : text
+  const command = tail.replace(/^(?:请|另|于|在|之?前)*/u, '')
+  const match = /^(上传|提交|交回|上交|递交|报送|交)(.*)$/u.exec(command)
+  if (!match || (match[1] === '上传') === (previous.verb === '上传')
+    || match[2] && match[2] !== previous.object) return
+  if (!singleDelivery({ ...previous, after: undefined }) || previous.materials[0].choice
+    || previous.materials[0].quantity || previous.materials[0].format.length) return match[2] ? undefined : null
+  const verb = match[1]
+  const object = previous.object
+  return { kind: 'task', verb, object, title: verb + object, inferred: !joined && !match[2] }
 }
 
 // An additional copy has its own channel and time. Only the object may be

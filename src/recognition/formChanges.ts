@@ -49,14 +49,15 @@ export function restrictionAfter(source: string, start: number, cursor: number, 
   if (!rest) return
   const tail = rest[1].trim().replace(/^上述/u, '以上')
   const action = tail.startsWith(name) ? tail.slice(name.length) : tail.endsWith(name) ? tail.slice(0, -name.length) : tail
-  const waived = /^(?:暂不|无需|无须|不必|不用|可不|不再)(提交|上交|递交|报送|上传|交回|交付|补交|交|打印|填写|填报)$/u.exec(action)?.[1]
+  const waiver = /^(?:暂不|无需|无须|不必|不用|可不|不再)(提交|上交|递交|报送|上传|交回|交付|补交|交|打印|填写|填报)(?:[至到](.{2,48}))?$/u.exec(action)
+  const waived = waiver?.[1]
   const restricted = waived
     || /^以上(?:均|都)?(?:已经|已)?(?:取消|作废|撤销)$/u.test(tail)
     || hasFields && /^(?:改为|更正为|现改为)/u.test(tail)
     || /^以上(?:时间|日期|要求).*(?:待定|暂定|取消)$/u.test(tail)
     || /^(?:以上)?(?:均|都)?(?:由)?(?:班长|学院|老师|导师|工作人员|辅导员|任课教师|指导教师)负责$/u.test(tail)
     || /^以上(?:均|都)?(?:无需|不必)(?:学生|同学|本人)(?:操作|办理|填写|交件|提交|上传)$/u.test(tail)
-  if (restricted) return { quote: source.slice(start, cursor + rest[0].length).trim(), all: tail.startsWith('以上'), waived }
+  if (restricted) return { quote: source.slice(start, cursor + rest[0].length).trim(), all: tail.startsWith('以上'), waived, place: waiver?.[2] }
 }
 
 const replacement = new RegExp('^(?:(?:交件|提交|上传|上交|递交|报送)?(?:截止)?(?:时间|日期))?(?:现已|现|已)?(?:'
@@ -65,9 +66,9 @@ const replacement = new RegExp('^(?:(?:交件|提交|上传|上交|递交|报送
 export function formChanges(source: string, notes: WithdrawalNote[]) {
   // Bind in a second pass so names, copies and any attached documents
   // have been attributed before deciding where the instructions end.
-  const forward = new Map<ScopedAction, { start: number; end: number }>()
-  function track(item: ScopedAction, start: number, end: number) {
-    forward.set(item, { start, end })
+  const forward = new Map<ScopedAction, { start: number; end: number; sibling?: ScopedAction }>()
+  function track(item: ScopedAction, start: number, end: number, sibling?: ScopedAction) {
+    forward.set(item, { start, end, sibling })
   }
   // A repeated hand-in can name the same form or update its destination.
   // Resolve only direct replacements, never another subject's new date.
@@ -101,11 +102,17 @@ export function formChanges(source: string, notes: WithdrawalNote[]) {
     position.end = piece.end
     return true
   }
+  function parallelWaiver(item: ScopedAction) {
+    const position = forward.get(item)
+    return position?.sibling && restrictionAfter(source, position.start, position.end, item.object)?.waived
+  }
   function checkTail(item: ScopedAction, index: number, items: ScopedAction[]) {
     const position = forward.get(item)
     if (!position || !item.materials.length) return
+    const sibling = position.sibling && items[index - 1] === position.sibling ? position.sibling : undefined
+    const priorIndex = index - (sibling ? 2 : 1)
     if (item.previousDates?.length && item.after) {
-      const earlier = items[index - 1]?.times[0]
+      const earlier = items[priorIndex]?.times[0]
       const current = item.times[0]
       if (!current?.normalizedValue || earlier?.normalizedValue && (earlier.normalizedValue >= current.normalizedValue
         || earlier.normalizedValue.slice(0, 10) === current.normalizedValue.slice(0, 10) && (!current.hasClock || !earlier.hasClock))) {
@@ -119,23 +126,26 @@ export function formChanges(source: string, notes: WithdrawalNote[]) {
     const limit = restrictionAfter(source, start, cursor, item.object, cursor > end)
     if (!limit) return
     const { quote, all, waived } = limit
-    const steps = [item]
+    const steps = sibling ? [item, sibling] : [item]
     let link = item.after
-    for (let i = index - 1; i >= 0 && link; i--) {
+    for (let i = priorIndex; i >= 0 && link; i--) {
       const current = items[i]
       if (current.quote !== link.quote || current.title !== link.title || current.object !== item.object) break
       steps.push(current)
       link = current.after
     }
-    const target = waived ? steps.find(step => sameDeliveryVerb(waived, step.verb)
-      || waived === '提交' && startingDelivery.test(step.verb)) : item
+    const candidates = limit.place ? steps.filter(step => step.channel?.name === limit.place) : steps
+    const target = !waived ? item : candidates.find(step => sameDeliveryVerb(waived, step.verb))
+      ?? (waived === '提交' ? candidates.find(step => startingDelivery.test(step.verb)) : undefined)
     if (!target) return
     const message = all ? '请核对这组步骤是否仍适用以及由谁办理。' : '请核对是否仍须“' + target.title + '”。'
     notes.push({ field: '提交要求', quote, message })
     for (const step of all ? steps : [target]) step.reviewWithdrawal = { deliveryQuote: quote }
     // A waived intermediate step cannot remain a mandatory prerequisite.
-    const dependent = steps[steps.indexOf(target) - 1]
-    if (dependent && !all) dependent.after = target.after
+    if (!all) for (const step of steps) {
+      if (step.after?.title === target.title && step.after.quote === target.quote) step.after = target.after
+    }
   }
-  return { revise, track, checkTail, isStep: (item: ScopedAction) => forward.has(item) }
+  return { revise, track, checkTail, parallelWaiver, isParallel: (item: ScopedAction) => !!forward.get(item)?.sibling,
+    isStep: (item: ScopedAction) => forward.has(item) }
 }

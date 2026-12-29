@@ -1,5 +1,5 @@
 import { suppliesDeliveryTime, windowSubject, windowTitle } from './deliveryWindow'
-import { asksAboutDelivery, asksIfRequired, canRoute, deliveryAction, deliveryRoute, extraDelivery, labeledRoute, type DeliveryChannel } from './deliveryChannel'
+import { asksAboutDelivery, asksIfRequired, canRoute, deliveryAction, deliveryRoute, extraDelivery, labeledRoute, parallelHandIn, type DeliveryChannel } from './deliveryChannel'
 import { stageClauses, type NoticeStage } from './stageClauses'
 import { allMustAttend, roleHeading, selectionSchedule } from './noticeActor'
 import { adjacentRequirement, materialFields, startsEnclosure } from './materialFields'
@@ -181,7 +181,7 @@ function clauses(source: string, readTimes: (text: string) => LocalTimeMatch[]) 
       const print = /^打印(?!机)./u.test(next) && clause[join.index - 1] !== '合' && !isBackground(clause)
       if (join[0].startsWith('但')) {
         if (!deliveryContrast(clause.slice(cursor, join.index), next)) continue
-      } else if (!parallel || !joinedLead.test(next) && !print && !startsEnclosure(next)) {
+      } else if (!parallel || !joinedLead.test(next) && !startingDelivery.test(next) && !print && !startsEnclosure(next)) {
         // Split before the second clock, so a later “开会后” cannot
         // absorb both dates into the first action in orderedClauses.
         if (clause.length > 240 || /的(?:同学|学生|团队|队伍|申请人|人员)|或(?:者)?|任选|二选一|仅供|供参考/u.test(clause)) continue
@@ -485,7 +485,10 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
         const end = piece.end + (/^[？?]$/u.test(source[piece.end]) ? 1 : 0)
         const linked = carriedMeetings.get(previous)
         const meeting = linked ?? (carrying?.task === previous ? carrying.event : undefined)
-        const note = withdrawal(items.slice(sentenceAt), text, active, source.slice(sentenceStart, end).trim(), removed, meeting, !!linked)
+        // The form group can distinguish the two hand-ins and their
+        // common prerequisite. Do not remove the last action prematurely.
+        const note = !formSteps.parallelWaiver(previous)
+          && withdrawal(items.slice(sentenceAt), text, active, source.slice(sentenceStart, end).trim(), removed, meeting, !!linked)
         if (meeting && removed.has(meeting)) priorDate = undefined
         if (note) notes.push(note)
       }
@@ -500,7 +503,12 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       priorDate = step.times[0]?.normalizedValue?.slice(0, 10)
       continue
     }
-    const routed = channel && extraDelivery(withoutTimes(body, allTimes), neighbor)
+    const parallel = channel && previous && !actor.reset && !removed.has(previous) && previous.stage === stage
+      && !inline && !provisional && !previousDates.length && !piece.delivery && conditionStart === undefined
+      && !stage?.audience && actor.role !== 'restricted' && !formSteps.isParallel(previous)
+      && lastEnd === piece.start - piece.breakBefore.length && piece.end - lastStart <= 450
+      ? parallelHandIn(previous, text, piece.breakBefore, channel.name, active) : undefined
+    const routed = parallel !== undefined ? parallel : channel && extraDelivery(withoutTimes(body, allTimes), neighbor)
     if (routed === null) {
       notes.push({ field: '提交要求', quote: line, message: '通知要求另交一份，请核对要交的材料和渠道。' })
       conditionStart = undefined
@@ -720,7 +728,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       conditionStart = undefined
       continue
     }
-    const extra = field || routed
+    const extra = field || routed?.inferred
     const parsedAction = field || candidate
     const assignmentName = parsedAction?.inferred && parsedAction.verb === '提交' && active.length === 1
       ? windowSubject(text) : undefined
@@ -757,13 +765,13 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const shared = !meeting && previous?.kind === action.kind && joined && !active.length && previous.times.length === 1
     const eventInterval = action.kind === 'event' && !active.length && !bullet ? interval : undefined
     const selectedTimes = form && form.clock ? [form.clock] : active.length || previousDates.length ? active : header && bullet ? [header.time] : shared ? previous.times : []
-    const start = extra || form ? lastStart : procedureDeadline && procedure ? procedure.start : header && bullet ? header.start : shared || linked || joined && conditional ? lastStart : eventInterval?.start ?? quoteStart
+    const start = extra || form || parallel ? lastStart : procedureDeadline && procedure ? procedure.start : header && bullet ? header.start : shared || linked || joined && conditional ? lastStart : eventInterval?.start ?? quoteStart
     const item: ScopedAction = {
       ...action, quote: source.slice(start, piece.end).trim(), times: eventInterval?.times ?? selectedTimes,
       ...(route.review && canRoute(action) ? { channelReview: line } : {}),
       ...(channel && canRoute(action) ? { channel } : {}),
       ...(availability ? { inferred: true } : {}),
-      ...((ordered || form) && previous && action.kind === 'task' ? { after: { quote: previous.quote, title: previous.title } } : {}),
+      ...(parallel ? { after: previous?.after } : (ordered || form) && previous && action.kind === 'task' ? { after: { quote: previous.quote, title: previous.title } } : {}),
       ...(stage ? { stage } : {}),
       ...(actor.roleQuote || stage?.audience ? { roleQuote: actor.roleQuote ?? stage?.audience } : {}),
       optional: optional || action.kind === 'event' && /^可以?(?:[于在].{0,24}?)?(?:参加|出席)/u.test(text),
@@ -794,7 +802,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       if (!piece.reply && !question && !application && !bound && !listWithDeadline.length && !pendingDelivery && (handoff || artifact.test(action.object))) {
         const carry = (inMeeting || !!piece.checkAttendance) && carriedItems(action)
         const context = extra ? 'submission' : materialContext(action, carry, handoff)
-        item.materials.push(...attachments(action.object, extra || form ? item.quote : quote, false, false, context))
+        item.materials.push(...attachments(action.object, extra || form || parallel ? item.quote : quote, false, false, context))
         // Establish the base name before later labels try to bind by name.
         item.materials = countedMaterials(item, source, documentName)
         bindMediaRequirements(item, source, start, piece.end, notes)
@@ -823,7 +831,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     } else {
       lastStart = start
     }
-    if (form) formSteps.track(item, start, piece.end)
+    if (form || parallel) formSteps.track(item, start, piece.end, parallel ? previous : undefined)
     fields.add(item)
     forms.collect(item, sentenceStart, piece)
     deadlines?.add(piece.start, item)
