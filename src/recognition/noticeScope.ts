@@ -1,7 +1,7 @@
 import { suppliesDeliveryTime, windowSubject, windowTitle } from './deliveryWindow'
 import { canRoute, deliveryAction, deliveryRoute, labeledRoute, type DeliveryChannel } from './deliveryChannel'
 import { stageClauses, type NoticeStage } from './stageClauses'
-import { roleHeading } from './noticeActor'
+import { allMustAttend, roleHeading, selectionSchedule } from './noticeActor'
 import { actorContext } from './actorContext'
 import { orderedAfter, orderedClauses, prerequisite } from './orderedActions'
 import { withdrawal, type WithdrawalNote } from './withdrawn'
@@ -158,6 +158,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   const applyHeading = dailyHeadingScope()
   let resolveActor = actorContext()
   let previousStage: NoticeStage | undefined
+  let unclearAudience: ScopedAction | undefined
   const linkedPieces = linkedClauses(pieces, text => readTimes(text).length > 0)
   for (const piece of correctionClauses(source, linkedPieces, readTimes, withoutTimes)) {
     const stage = staged.at(piece.start)
@@ -192,10 +193,18 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       if (/^(?:只限|仅限|仅|限)/u.test(line) && roleHeading(line) === 'restricted'
         && !/[：:]$/u.test(line) && /^\s*(?:[。！？!?；;\r\n]|$)/u.test(source.slice(piece.end))) {
         previous.conditional = true
+        unclearAudience = undefined
         previous.roleQuote = line
         previous.quote = source.slice(lastStart, piece.end).trim()
         lastEnd = piece.end
         conditionStart = undefined
+        continue
+      }
+      if (previous === unclearAudience && allMustAttend(line)) {
+        previous.conditional = false
+        previous.quote = source.slice(lastStart, piece.end).trim()
+        lastEnd = piece.end
+        unclearAudience = undefined
         continue
       }
       const field = pendingAttribute(line, previous)
@@ -436,6 +445,10 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       ...(stage ? { stage } : {}),
       ...(actor.roleQuote || stage?.audience ? { roleQuote: actor.roleQuote ?? stage?.audience } : {}),
       optional, conditional, materials: [], ...(previousDates.length ? { previousDates } : {}),
+    }
+    if (!conditional && action.kind === 'event' && selectionSchedule(action.title, actor.role)) {
+      item.conditional = true
+      unclearAudience = item
     }
     if (inline) attachAttribute(item, inline)
     if (action.kind === 'task') {

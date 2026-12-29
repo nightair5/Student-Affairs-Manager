@@ -30,14 +30,14 @@ export function isPremise(text: string) {
   const body = text.replace(/^(?:申请人|参赛者|同学们?|学生|候选人|团队|队伍)(?=若|如)/u, '')
     .replace(/^(仅限|只限).{0,24}?(?:同学|学生|团队|队伍|申请人|者)/u, '$1')
   if (/(?:须|还要|需|请(?!人|表|书|材料)|务必|记得|可在|可于|随表附)/u.test(body)) return false
-  if (/^(?:仅限|只限)/u.test(body)) return !/(?:办理|完成|确认|提交|上传|填写|回复).+/u.test(body)
+  if (/^(?:仅限|只限)/u.test(body)) return !/(?:办理|完成|确认|提交|上传|填写|回复|参加|出席).+/u.test(body)
   return /^(?:若|如)|(?:的|后|者|的话)$/u.test(body)
 }
 
 export const optionalPattern = /自愿|可选|选做|按需|任选|二选一|可自行|可自带|有意者|有需要|有就放|不作强制|非必需|非必须/u
 export const revisionPattern = /改至|改为|改到|推迟(?:至|到)|延期(?:至|到)|延长(?:至|到)|提前(?:至|到)|调整(?:为|至|到)|更正(?:为|至)|变更(?:为|至)|现在是/u
 
-const action = /提交|上传|交付|报送|递交|交回|上交|补交|发送|交至|交到|发到|发至|传到|传至|填写|填报|完成|准备|核对|确认|联系|回复|阅读|看完|下载|打印|盖章|签字|领取|整理|撰写|制作|报名(?!表|单|材料|信息|费|资格)|登记(?!表)|申请(?!表|人|书|材料)|确定|形成|弄好|复习|办理|办好|预约|修改|参加|出席|携带|携(?=[\u4e00-\u9fff])|带(?:来|上)?|出示|说明(?=.{1,16}进度)|报告(?=.{1,16}进度)|汇报|签到|缴纳|缴费|交(?!流|换|互|通|易)|传(?=扫|文|材|照|报|原)|定(?=研究|调查)|拿(?=.{1,12}单)/u
+const action = /提交|上传|交付|报送|递交|交回|上交|补交|发送|交至|交到|发到|发至|传到|传至|填写|填报|完成|准备|核对|确认|联系|回复|阅读|看完|下载|打印|盖章|签字|领取|整理|撰写|制作|报名(?!表|单|材料|信息|费|资格|者)|登记(?!表)|申请(?!表|人|书|材料)|确定|形成|弄好|复习|办理|办好|预约|修改|参加|出席|携带|携(?=[\u4e00-\u9fff])|带(?:来|上)?|出示|说明(?=.{1,16}进度)|报告(?=.{1,16}进度)|汇报|签到|缴纳|缴费|交(?!流|换|互|通|易)|传(?=扫|文|材|照|报|原)|定(?=研究|调查)|拿(?=.{1,12}单)/u
 const eventNoun = /答辩|讲座|宣讲(?:会)?|说明会|座谈会|交流会|成果交流|面试|例会|会议|大会|开会|班会|培训|考试|集合|陈述|研讨会|工作坊|加练|演出/u
 const delivery = /^(?:提交|上传|递交|报送|交|交付|发送|上交|补交|传到|传至|交至|交到|发到|发至|传|填写|填报|制作|撰写)$/u
 
@@ -109,7 +109,8 @@ function event(text: string): LocalAction | null {
     .replace(/^(?:原定)?(?:于)?的/u, '')
     .replace(/^.*?(?=参加|出席)/u, '').replace(/^(?:在|到|赴|去|有|开|再|进行|做|还有|暂定)+/u, '')
     .replace(/(?:原定|定|安排|时间|在|于|举行|召开|从|由|的|至|为|现|暂定|延期|调整|更正|改到|改至|改为|[:：\s])+$/u, '')
-  const name = cleaned.match(/^(?:参加|出席).+$/u)?.[0] ?? cleaned.match(new RegExp('^.{0,24}?' + '(?:' + eventNoun.source + ')', 'u'))?.[0]
+  // Adjacent event nouns may form a compound name such as 面试培训.
+  const name = cleaned.match(/^(?:参加|出席).+$/u)?.[0] ?? cleaned.match(new RegExp('^.{0,24}?(?:' + eventNoun.source + '){1,2}', 'u'))?.[0]
   if (!name || /^(?:参加|出席)$/u.test(name)) return null
   return { kind: 'event', verb: '参加', object: name, title: name.slice(0, 100), location: venue }
 }
@@ -169,7 +170,7 @@ export function readAction(value: string, timed: boolean): LocalAction | null {
   if (noun && (timed || /(?:自愿参加|自愿报名|可自愿参加)/u.test(text)) && (!match || noun.index < match.index) && !/前(?:需|请)?准备|材料|文稿|报告(?!厅)|报名|提交|上传|回复|确认|讲稿|文件|名单|通知书|总结|结束后|开始前/u.test(text)) {
     return event(text.replace(/(?:为|可)?自愿(?:参加|报名)/u, ''))
   }
-  if (/报名(?:受理|就关|截止|到|结束|为止)|停止报名|关闭报名|报名$/u.test(text) && !/完成报名/u.test(text)) {
+  if (/报名(?:受理|就关|截止|截至|到|结束|为止)|停止报名|关闭报名|报名$/u.test(text) && !/完成报名/u.test(text)) {
     const name = tidy(text.split(/停止|关闭|报名/u)[0])
     return { kind: 'task', verb: '报名', object: name || '报名', title: name ? '报名' + name : '报名' }
   }
