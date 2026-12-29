@@ -19,7 +19,15 @@ const calendarDate = new RegExp(
   + '|\\d{1,2}\\s*[日号](?!楼|馆|教室|宿舍|线|车|窗口)', 'u',
 )
 const weekdayLabel = /[ \t]*[（(]\s*(?:星期|周)([一二三四五六日天])\s*[)）]/
-const relativeDate = /今天|今日|明天|明日|后天|后日|[今明][早晚]|(?:本|这|下)?(?:周|星期)[一二三四五六日天]|同日|当日|次日|第二天/
+// Consume the whole relative expression. An unsupported longer form must not
+// fall back to a valid suffix (e.g. the last 下周一 in 下下下周一).
+const weekPhrase = /(?:本|这|(?<![上下])[上下]+)[ \t]*(?:个[ \t]*)?(?:周(?:[ \t]*星期)?|星期)/u
+const relativeDate = new RegExp(
+  '今天|今日|明天|明日|(?<!大)大*后天|后日|[今明][早晚]|同日|当日|次日|第二天'
+  + '|(?:' + weekPhrase.source + '|周|星期)[ \\t]*[一二三四五六日天]', 'u',
+)
+const elapsed = /(?:(?:今天起|今日起|未来|今后)[ \t]*)?(?:\d{1,4}|[一二两三四五六七八九十百几]{1,6})[ \t]*(?:天|日|周|个?(?:小时|星期|工作日|自然日))(?:之|以)?(?:后|内)/u
+const openWeek = new RegExp('(?:' + weekPhrase.source + '末?|周末)', 'u')
 const period = /清晨|早晨|早上|上午|中午|下午|傍晚|晚上|夜间|夜里|凌晨/
 const clock = new RegExp(
   '(?:(' + period.source + '|晚)\\s*)?(' + numeral.source + ')\\s*'
@@ -35,8 +43,10 @@ const time = new RegExp(clock.source + '|' + period.source, 'u')
 const timestamp = /T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?|\d{2}:\d{2}:\d{2}/
 const token = new RegExp(
   '(?<!\\d)(?:(?<relative>' + eventRelative.source + ')|(?<vague>' + unspecified.source + ')'
+  + '|(?<elapsed>' + elapsed.source + ')(?:[ \\t]*(?:[的于在][ \\t]*)?(?<elapsedTime>' + time.source + '))?'
   + '|(?<date>' + date.source + ')(?<weekday>' + weekdayLabel.source + ')?'
   + '(?:[ \\t]*(?<time>' + timestamp.source + '|' + time.source + '))?'
+  + '|(?<week>' + openWeek.source + ')(?:[ \\t]*(?<weekTime>' + time.source + '))?'
   + '|(?<clock>' + time.source + '))', 'gu',
 )
 // Read a damaged calendar/clock as one source span before ordinary matching can
@@ -67,6 +77,15 @@ function* timeTokens(text: string) {
     if (match.index >= end) yield match
   }
   yield* stamps.slice(index)
+}
+
+// An expression between a document verb and its object describes the
+// document ("提交上周报告"). A time before the verb still governs the action.
+function describesDocument(text: string, start: number, end: number) {
+  const before = text.slice(Math.max(0, start - 14), start)
+  if (!/(?:提交|上交|递交|报送|上传|下载|核对|打印|复印|整理|出示|准备|携带|带来|带上?|领取|制作|撰写|填写|发送)\s*$/u.test(before)) return false
+  const after = text.slice(end, end + 50).trimStart()
+  return /^(?!前|之前|截止|最迟|完成|参加|提交|上传)[\p{Script=Han}A-Za-z]/u.test(after)
 }
 
 function resemblesIdentifier(text: string, start: number, rawText: string) {
@@ -122,9 +141,11 @@ function resolveDate(rawDate: string, today: string, context?: string, isRangeEn
   if (rawDate.startsWith('今')) return today
   if (rawDate.startsWith('明')) return addDateOnlyDays(today, 1)
   if (rawDate.startsWith('后')) return addDateOnlyDays(today, 2)
-  const weekday = rawDate.match(/^(本|这|下)(?:周|星期)([一二三四五六日天])$/u)
+  if (rawDate === '大后天') return addDateOnlyDays(today, 3)
+  const weekday = rawDate.replace(/[ \t]/gu, '').replace('周星期', '周').match(/^(本|这|下下?)(?:个)?(?:周|星期)([一二三四五六日天])$/u)
   if (weekday) {
-    return addDateOnlyDays(today, weekdayNumber(weekday[2]) - weekdayOf(today) + (weekday[1] === '下' ? 7 : 0))
+    const weeks = weekday[1].startsWith('下') ? weekday[1].length : 0
+    return addDateOnlyDays(today, weekdayNumber(weekday[2]) - weekdayOf(today) + weeks * 7)
   }
   if (relativeDate.test(rawDate) || /[IOl]/u.test(rawDate)) return undefined
   const parts = rawDate.split(/[年月日号/-]/u).map(part => part.trim()).filter(Boolean).map(numberOf)
@@ -159,9 +180,11 @@ export function extractLocalTimes(text: string, referenceTime: Date, timezone: s
     // Most clauses contain no date. Resolve the reference day only on the first mention.
     today ??= instantToWallClock(referenceTime, timezone).toISOString().slice(0, 10)
     const groups = match.groups!
-    const rawDate = groups.date ?? ''
-    const rawTime = groups.time ?? groups.clock ?? ''
+    const rawDate = groups.date ?? groups.week ?? groups.elapsed ?? ''
+    const rawTime = groups.time ?? groups.weekTime ?? groups.elapsedTime ?? groups.clock ?? ''
     const rawText = match[0].trimEnd()
+    if ((groups.week || groups.elapsed || relativeDate.test(rawDate)) && (!rawTime || text[match.index + rawText.length] === '的')
+      && describesDocument(text, match.index, match.index + rawText.length)) continue
     const previous = matches.at(-1)
     const between = text.slice(previous?.end ?? 0, match.index)
     const isRangeEnd = !!previous && /^\s*(?:至|到|[-–—~～])\s*$/u.test(between)
@@ -178,8 +201,12 @@ export function extractLocalTimes(text: string, referenceTime: Date, timezone: s
     const hint = rawDate.endsWith('晚') ? '晚' : isRangeEnd && !rawDate ? lastPeriod : ''
     const clock = clockValue(rawTime, hint)
     lastPeriod = clock?.period ?? ''
-    const relative = !!groups.relative || relativeDate.test(rawDate)
-    context = groups.relative || groups.vague ? undefined : resolveDate(rawDate, today, context, isRangeEnd)
+    // A duration lacks its trigger, and a week lacks its day. Both interrupt
+    // inherited dates, even if the preceding action has a precise start.
+    const unresolved = groups.relative || groups.week || groups.elapsed
+    const relative = !!unresolved || relativeDate.test(rawDate)
+    const denied = relative && /(?:不是|并非|不在|不于|不定于)[ \t]*$/u.test(between)
+    context = unresolved || denied || groups.vague ? undefined : resolveDate(rawDate, today, context, isRangeEnd)
     const weekday = groups.weekday?.match(weekdayLabel)?.[1]
     if (context && weekday && weekdayOf(context) !== weekdayNumber(weekday)) context = undefined
     let normalizedValue: string | null = null

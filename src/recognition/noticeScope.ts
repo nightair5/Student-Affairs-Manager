@@ -252,7 +252,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const allTimes = extractLocalTimes(body, referenceTime, zone, priorDate)
     const route = deliveryRoute(piece.subjectText ?? body.trim(), withoutTimes(piece.subjectText ?? body, allTimes))
     const channel = piece.revisedChannel ?? (route.name ? { name: route.name, quote: line } : undefined)
-    let text = route.text
+    let text = allTimes.length ? route.text.replace(/[（(][）)]/gu, '') : route.text
     text = text.replace(/^(?:报名|提交|申请|答辩)(?:之)?前(?=请|须|应|需|先|务必)/u, '')
     const availability = /^(?:提交|填写|上传).{1,40}后(?:即|就)?可(?:以)?(?:查看|查询).{0,16}(?:进度|结果|状态)$/u.test(text)
     if (availability) text = text.slice(0, text.lastIndexOf('后'))
