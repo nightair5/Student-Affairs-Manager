@@ -328,3 +328,109 @@ describe('明确交件的计划、心得、总结和笔记', () => {
     expect(read(line + '。').materials).toEqual([])
   })
 })
+
+describe('具名交件的括注格式和截止', () => {
+  it.each(['研究计划', '报名表', '复习计划'])('单项保留明确要求及原句证据 %s', name => {
+    const head = '请提交' + name
+    const label = name + '（PDF）截止4月10日'
+    const r = read(head + '，' + label + '。')
+    expect(r.titles).toEqual(['提交' + name])
+    expect(r.ambiguities).toEqual([])
+    expect(r.owned(r.titles[0])).toMatchObject([{ name, formatRequirements: ['PDF'] }])
+    const [file] = r.materials
+    expect(r.timePoints).toMatchObject([{ normalizedValue: '2026-04-10', relatedMaterialTempIds: [file.tempId] }])
+    for (const entity of [file, r.timePoints[0]]) {
+      const quotes = r.evidence.filter(e => entity.evidenceIds.includes(e.id)).map(e => e.quote)
+      expect(quotes).toContain(head)
+      expect(quotes).toContain(label)
+    }
+  })
+
+  it.each([false, true])('按材料本名关联两项格式、日期和证据，调换顺序 %s', reverse => {
+    const labels = ['报名表（PDF）截止4月10日', '成绩单（DOCX）截止4月15日']
+    const r = read('请提交报名表和成绩单，' + (reverse ? [...labels].reverse() : labels).join('，') + '。')
+    expect(r.titles).toEqual(['提交报名表', '提交成绩单'])
+    expect(r.ambiguities).toEqual([])
+    expect(r.materials).toHaveLength(2)
+    expect(r.timePoints).toHaveLength(2)
+    r.titles.forEach((title, i) => {
+      const [file] = r.owned(title)
+      const time = r.timePoints[i]
+      expect(file.formatRequirements).toEqual([i ? 'DOCX' : 'PDF'])
+      expect(time).toMatchObject({ normalizedValue: i ? '2026-04-15' : '2026-04-10', relatedMaterialTempIds: [file.tempId] })
+      for (const entity of [file, time]) {
+        const quotes = r.evidence.filter(e => entity.evidenceIds.includes(e.id)).map(e => e.quote)
+        expect(quotes).toContain(labels[i])
+        expect(quotes).not.toContain(labels[1 - i])
+      }
+    })
+  })
+
+  it.each(['填写报名表', '填报名表', '填好报名表', '填写申请表', '填写登记表'])('表单格式和日期不应推导第二次提交 %s', verb => {
+    const name = verb.slice(-3)
+    const source = '请' + verb + '，' + name + '（PDF）截止4月10日'
+    const result = read(source + '。')
+    expect(result.titles).toEqual(['填写' + name])
+    expect(result.materials).toMatchObject([{ name, selected: true, required: true, formatRequirements: ['PDF'] }])
+    expect(result.timePoints.map(item => item.normalizedValue)).toEqual(['2026-04-10'])
+    expect(result.timePoints[0].relatedMaterialTempIds).toEqual([result.materials[0].tempId])
+    expect(result.evidence.every(e => source.includes(e.quote))).toBe(true)
+  })
+
+  it('并列说明中要求另交的同名表单仍保留独立动作', () => {
+    const result = read('请于4月7日前填写报名表，另于4月10日前提交报名表。')
+    expect(result.titles).toEqual(['填写报名表', '提交报名表'])
+    expect(result.timePoints.map(item => item.normalizedValue)).toEqual(['2026-04-07', '2026-04-10'])
+  })
+
+  it('初次交件也带有相同格式时保留原始任务名称', () => {
+    const r = read('请提交报名表（PDF），报名表（PDF）截止4月10日。')
+    expect(r.titles).toEqual(['提交报名表（PDF）'])
+    expect(r.owned(r.titles[0])).toMatchObject([{ name: '报名表', formatRequirements: ['PDF'] }])
+    expect(r.timePoints.map(t => t.normalizedValue)).toEqual(['2026-04-10'])
+  })
+
+  it('保留相同格式、具名渠道及有时刻的混合组', () => {
+    const r = read('请提交报名表和成绩单，成绩单截止4月12日，报名表(pdf)截止4月10日17点。报名表文件格式为PDF。成绩单提交渠道：学院邮箱。')
+    expect(r.materials).toMatchObject([
+      { name: '报名表', formatRequirements: ['PDF'], submissionChannel: null },
+      { name: '成绩单', formatRequirements: [], submissionChannel: '学院邮箱' },
+    ])
+    expect(r.timePoints.map(t => t.normalizedValue)).toEqual(['2026-04-10T17:00:00+08:00', '2026-04-12'])
+  })
+
+  it.each([
+    '请提交报名表，报名表（DOCX）截止4月10日。报名表格式为PDF。',
+    '报名表格式为PDF。请提交报名表，报名表（DOCX）截止4月10日。',
+    '请提交PDF报名表，报名表（DOCX）截止4月10日。',
+    '请提交报名表（PDF），报名表（DOCX）截止4月10日。',
+    '请提交报名表和成绩单，成绩单（DOCX）截止4月10日，报名表（DOCX）截止4月12日。报名表格式为PDF。',
+  ])('已有格式冲突时不局部改写 %s', source => {
+    const r = read(source)
+    expect(r.titles).toHaveLength(1)
+    expect(r.materials[0]).toMatchObject({ name: '报名表', formatRequirements: ['PDF'] })
+    if (r.materials[1]) expect(r.materials[1].formatRequirements).toEqual([])
+    expect(r.timePoints).toEqual([])
+    expect(r.ambiguities.some(a => a.field === '提交要求')).toBe(true)
+  })
+
+  it.each([
+    '请提交报名表，成绩单（PDF）截止4月10日。',
+    '请提交报名表，报名表提交（PDF）截止4月10日。',
+    '请提交报名表，报名表（草稿）截止4月10日。',
+    '请提交报名表，报名表（PDF或DOCX）截止4月10日。',
+    '请提交报名表，报名表（PDF）截止4月10日？',
+    '请提交报名表，报名表（PDF）截止4月31日。',
+    '请提交报名表，报名表（PDF）截止4月10日。以上时间暂定。',
+    '请提交报名表，报名表（PDF）截止4月10日，报名表（DOCX）截止4月15日。',
+    '请提交报名表和成绩单，报名表（PDF）截止4月10日。',
+    '请提交报名表和成绩单，报名表（PDF）截止4月10日，报名表（DOCX）截止4月15日。',
+    '请提交报名表和成绩单，报名表（PDF）截止4月10日，成绩单（PDF或DOCX）截止4月15日。',
+  ])('缺乏唯一明确对应时保留人工核对 %s', source => {
+    const r = read(source)
+    expect(r.titles).toHaveLength(1)
+    expect(r.materials.every(m => !m.formatRequirements.length)).toBe(true)
+    expect(r.timePoints).toEqual([])
+    expect(r.ambiguities.some(a => a.field === '提交要求')).toBe(true)
+  })
+})

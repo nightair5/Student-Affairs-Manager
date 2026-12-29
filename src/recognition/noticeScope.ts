@@ -5,7 +5,7 @@ import { allMustAttend, roleHeading, selectionSchedule } from './noticeActor'
 import { materialFields } from './materialFields'
 import { deliveryWording } from './deliveryWording'
 import { groupedDeadlines } from './groupedDeadlines'
-import { materialDeadline, unrelatedDeadline, writingDeadline } from './materialDeadline'
+import { formattedFile, materialDeadline, unrelatedDeadline, writingDeadline } from './materialDeadline'
 import { adjacentOptions, materialParts, noticeClause, voluntaryMaterial } from './materialGroups'
 import { deadlineBlocks } from './deadlineBlocks'
 import { actorContext, audienceText } from './actorContext'
@@ -109,7 +109,7 @@ function attachmentList(object: string, quote: string, conditional: boolean, exp
   const choose = differentMaterials || cleaned !== object && parts.length > 1
   return parts.flatMap(part => {
     const format = part.match(/\b(?:PDF|DOCX?|PPTX?|ZIP|JPE?G|PNG)\b|PDF|A[0-5]|竖版|横版/giu) ?? []
-    const name = (writtenTitle(part) ?? part).replace(/^(?:PDF|DOCX?|PPTX?|ZIP|JPE?G|PNG)(?:或(?:PDF|DOCX?|PPTX?|ZIP|JPE?G|PNG))+(?:格式)?的?/iu, '')
+    const name = (writtenTitle(part) ?? formattedFile(part)?.name ?? part).replace(/^(?:PDF|DOCX?|PPTX?|ZIP|JPE?G|PNG)(?:或(?:PDF|DOCX?|PPTX?|ZIP|JPE?G|PNG))+(?:格式)?的?/iu, '')
       .replace(/^(?:[各每]?(?:一份|一张|一个)|盖章后的|签字后的|签字的|好)+/u, '')
       .replace(/(?:各一份|均须提供|都要一份|缺一不可|都要有|为可选材料|可选|不作强制要求|由申请人自愿附上|有就放|是办理所需|一式\d+份|格式|等材料)$/u, '')
       .replace(/(?:PDF|DOCX?|A[0-5]|竖版|横版)/giu, '').replace(/(?:交至|发至|上传至|到系统|至平台|至邮箱|至指定).*/u, '')

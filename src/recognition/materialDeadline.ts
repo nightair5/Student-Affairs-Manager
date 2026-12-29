@@ -27,15 +27,27 @@ function dateLabel(body: string, time: ScopedAction['times'][number]) {
   return (body.slice(0, time.start) + '@' + body.slice(time.end)).replace(/\s+/gu, '')
 }
 
+export function formattedFile(text: string | undefined) {
+  if (!text) return
+  const match = /^(.+?)[（(](PDF|DOCX?|PPTX?|ZIP|JPE?G|PNG)[）)]$/iu.exec(text)
+  if (match) return { name: match[1], extension: match[2].toUpperCase() }
+}
+
+export function formattedDeadline(body: string, time: ScopedAction['times'][number]) {
+  return formattedFile(deadlineSubject(dateLabel(body, time)))
+}
+
 // The verb in 复习计划 is part of the name of the requested document.
 export function writingDeadline(previous: ScopedAction, body: string, times: ScopedAction['times']) {
-  const name = times.length === 1 && deadlineSubject(dateLabel(body, times[0]))
+  if (times.length !== 1) return false
+  const label = deadlineSubject(dateLabel(body, times[0]))
+  const name = formattedFile(label)?.name ?? label
   return !!name && !!writtenTitle(name) && previous.materials.some(m => m.name === name)
 }
 
 export function materialDeadline(
   previous: ScopedAction, body: string, active: ScopedAction['times'],
-  adjacent: boolean, documentName: RegExp,
+  adjacent: boolean, documentName: RegExp, bindFormat = false,
 ): 'same' | 'review' | LocalAction | undefined {
   if (previous.inferred && !previous.reviewWithdrawal || !handoff.test(previous.verb) && previous.verb !== '填写' || !previous.materials.length || !active.length || body.length > 100) return
   const writing = writtenTitle(previous.object)
@@ -43,11 +55,17 @@ export function materialDeadline(
   const [time] = active
   const text = dateLabel(body, time)
   const header = before.exec(text)
-  const name = deadlineSubject(text)
+  const subject = deadlineSubject(text)
+  const name = (bindFormat ? formattedFile(subject)?.name : undefined) ?? subject
     ?? (text === previous.object + '@' ? previous.object : undefined)
     ?? (header && (header[1] || previous.times.length) ? header[2] : undefined)
   const object = name === previous.object + previous.verb ? previous.object : name
-  if (previous.verb === '填写' && object !== previous.object) return
+  if (previous.verb === '填写' && object !== previous.object) {
+    // Defer same-form metadata until all format constraints are available.
+    // It does not imply a second submission after filling the form.
+    if (formattedFile(object)?.name === previous.object) return 'review'
+    return
+  }
   // A named but incomplete label must not fall through to the generic
   // deadline rule: that would date every material on the prior task.
   if (!object && !/截止|期限/u.test(text)) return
