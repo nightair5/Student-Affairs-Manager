@@ -1,7 +1,7 @@
 import type { ParsedSuggestion, Project, SourceType, Task, TaskCategory } from '../types'
 import { flagExistingTasks, reviewRepeats } from './repeatedActions'
 import { createLocalStages } from './localStages'
-import { venueReasons } from './reviewWarnings'
+import { deliveryReason, venueReasons } from './reviewWarnings'
 import { localGraph } from './localGraph'
 import { createSuggestions } from '../lib/parser'
 import { RECOGNITION_MODEL_NAME, RECOGNITION_PROMPT_VERSION } from './prompt'
@@ -135,6 +135,7 @@ export function buildLocalRecognition(input: RecognitionInput): RecognitionResul
     ...(timePoints.some(point => point.needsConfirmation) ? ['存在模糊日期或时间'] : []),
     ...(ambiguities.some(item => item.field === '取消说明') ? ['请核对通知中的取消说明'] : []),
     ...(ambiguities.some(item => item.field === '材料归属') ? ['请核对材料归属'] : []),
+    ...(ambiguities.some(item => item.field === '提交要求') ? [deliveryReason] : []),
     ...venueReasons(ambiguities),
     ...(ambiguities.some(item => item.field === '日程月份') ? ['请核对日程的月份'] : []),
     ...(ambiguities.some(item => item.field === '适用对象') ? ['请核对条件或可选事项'] : []),

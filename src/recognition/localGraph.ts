@@ -51,7 +51,9 @@ export function localGraph(input: RecognitionInput) {
     const isEvent = action.kind === 'event'
     const inferenceLevel = action.optional ? 'optional_suggestion' : action.inferred ? 'strong_inference' : 'explicit'
     const selected = inferenceLevel === 'explicit' && !action.conditional && !audience && !action.reviewWithdrawal
+    const deliveryReview = typeof action.reviewWithdrawal === 'object' && action.reviewWithdrawal
     const evidenceIds = [cite(action.quote)]
+    if (deliveryReview && deliveryReview.deliveryQuote !== action.quote) evidenceIds.push(cite(deliveryReview.deliveryQuote))
     if (action.stage) {
       evidenceIds.push(cite(action.stage.title, 'milestone'))
       if (!isEvent) labels.set(taskId, action.stage.title)
@@ -66,7 +68,7 @@ export function localGraph(input: RecognitionInput) {
       if (!evidenceIds.includes(audienceId)) evidenceIds.push(audienceId)
       if (action === actions[0]) ambiguities.push({ id: 'ambiguity-1', field: '适用对象',
         message: '请核对是否适用：' + audience, options: [], evidenceIds: [audienceId] })
-    } else if (action.conditional || action.optional) {
+    } else if (action.conditional || action.optional && !deliveryReview) {
       ambiguities.push({ id: 'ambiguity-' + (ambiguities.length + 1), field: '适用对象',
         message: '请核对是否适用：' + (roleQuote ? roleQuote + ' · ' + action.title : action.quote).slice(0, 200), options: [], evidenceIds })
     }
@@ -117,7 +119,8 @@ export function localGraph(input: RecognitionInput) {
         tempId, type: isEvent && index === 1 && range ? 'event_end' : deadlineType(action),
         rawText: time.rawText.slice(0, 160), normalizedValue: time.normalizedValue,
         precision: time.precision, isAllDay: time.isAllDay, timezone: input.timezone,
-        needsConfirmation, selected: !needsConfirmation, relatedTaskTempIds: isEvent ? [] : [taskId],
+        needsConfirmation, selected: !needsConfirmation && !deliveryReview,
+        relatedTaskTempIds: isEvent ? [] : [taskId],
         relatedMaterialTempIds: materialTempIds,
         evidenceIds: timeEvidence,
         confidence: needsConfirmation ? 0.4 : 0.9,
@@ -165,7 +168,7 @@ export function localGraph(input: RecognitionInput) {
   const uniqueWithdrawals = new Map(withdrawals.map(note => [note.quote, note]))
   for (const note of uniqueWithdrawals.values()) {
     if (ambiguities.length >= 30) { overflow = true; break }
-    ambiguities.push({ id: 'ambiguity-' + (ambiguities.length + 1), field: '取消说明',
+    ambiguities.push({ id: 'ambiguity-' + (ambiguities.length + 1), field: note.field ?? '取消说明',
       message: note.message, options: [], evidenceIds: [cite(note.quote)] })
   }
   for (const quote of new Set(unresolved)) {

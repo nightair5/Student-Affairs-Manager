@@ -2,6 +2,7 @@ import { assert, describe, it } from 'vitest'
 import { buildLocalRecognition } from './pipeline'
 import type { Task } from '../types'
 import { isRecognitionResult } from './schema'
+import { remainingWarnings } from './reviewWarnings'
 
 function recognize(content: string, tasksOnFile: Task[] = []) {
   const result = buildLocalRecognition({
@@ -147,5 +148,129 @@ describe('immediate and unambiguous withdrawals in one notice', () => {
     assert.deepEqual(r.materials.map(m => m.name), ['申请表'])
     assert.deepEqual(r.timePoints.map(t => t.normalizedValue), ['2026-09-05'])
     assert.equal(r.notes.length, 1)
+  })
+})
+
+describe('a qualification directly following the same deliverable', () => {
+  for (const source of [
+    '请交申请表，申请表可不交。',
+    '请提交登记表, 登记表可以不提交。',
+    '请于明天17点前提交课程报告，课程报告免交。',
+    '请上传照片，照片不必上传。',
+  ]) it('keeps an optional, unselected delivery with both clauses as evidence in ' + source, () => {
+    const r = recognize(source)
+    assert.deepEqual(r.tasks.map(t => [t.inferenceLevel, t.selected]), [['optional_suggestion', false]])
+    assert.deepEqual(r.materials.map(m => [m.required, m.selected]), [[false, false]])
+    assert.equal(r.notes.length, 0)
+    const note = r.ambiguities.find(a => a.field === '提交要求')
+    assert.ok(note && /可自行决定|可不交|免交/u.test(note.message))
+    const ref = r.evidence.find(e => e.quote === source.slice(0, -1))
+    assert.ok(ref && note.evidenceIds.includes(ref.id) && r.tasks[0].evidenceIds.includes(ref.id))
+    assert.ok(r.materials[0].evidenceIds.includes(ref.id))
+    if (source.includes('17点')) {
+      assert.deepEqual(r.timePoints.map(t => [t.rawText, t.selected]), [['明天17点前', false]])
+    }
+  })
+
+  for (const suffix of ['暂缓提交', '暂不交', '暂停提交']) {
+    it('does not apply the original deadline during a pause in ' + suffix, () => {
+      const source = '请于9月1日17点前提交登记表，登记表' + suffix
+      const r = recognize(source)
+      assert.deepEqual(r.tasks.map(t => [t.title, t.selected, t.timePointTempIds]), [['提交登记表', false, []]])
+      assert.deepEqual(r.materials.map(m => [m.name, m.selected]), [['登记表', false]])
+      assert.deepEqual(r.timePoints, [])
+      assert.equal(r.notes.length, 0)
+      const note = r.ambiguities.find(a => a.field === '提交要求')
+      assert.ok(note && /暂缓.*核对/u.test(note.message))
+      assert.ok(r.evidence.some(e => e.quote === source && note.evidenceIds.includes(e.id)))
+    })
+  }
+
+  for (const suffix of ['可不交吗？', '是否免交。', '暂缓提交？', '不再提交吗？']) {
+    it('leaves a question for review in ' + suffix, () => {
+      const r = recognize('请于9月1日提交报告，报告' + suffix)
+      assert.deepEqual(r.tasks.map(t => [t.title, t.selected, t.inferenceLevel]), [['提交报告', false, 'explicit']])
+      assert.deepEqual(r.timePoints.map(t => [t.normalizedValue, t.selected]), [['2026-09-01', false]])
+      assert.ok(r.ambiguities.some(a => a.field === '提交要求' && a.message.includes('询问')))
+      assert.equal(r.notes.length, 0)
+    })
+  }
+
+  for (const suffix of [
+    '，个人报告免交', '，报告复印件免交', '，若已报名报告可不交', '，已交过的同学报告可不交',
+    '，报告下周免交', '，报告可不交纸质版', '，报告暂不上传', '，报告免交证明',
+    '。报告免交', '；报告免交', '，请留意通知，报告免交', '，\n报告免交',
+  ]) it('keeps the original deadline when scope is not identical in ' + JSON.stringify(suffix), () => {
+    const r = recognize('请于9月1日提交报告' + suffix + '。')
+    assert.deepEqual(r.tasks.map(t => [t.title, t.selected]), [['提交报告', true]])
+    assert.deepEqual(r.timePoints.map(t => [t.normalizedValue, t.selected]), [['2026-09-01', true]])
+    assert.ok(!r.ambiguities.some(a => a.field === '提交要求'))
+  })
+
+  for (const source of [
+    '请打印申请表，申请表免交。',
+    '请上传申请表，申请表不再交。',
+    '请交申请表，申请表暂缓上传。',
+    '请交申请表和报告，申请表和报告可不交。',
+    '请提交申请表并上传问卷，问卷免交。',
+  ]) it('never applies an exemption to another action or group in ' + source, () => {
+    const r = recognize(source)
+    assert.equal(r.tasks.length, source.includes('并') ? 2 : 1)
+    assert.ok(r.tasks.every(t => t.selected))
+    assert.ok(!r.ambiguities.some(a => a.field === '提交要求'))
+  })
+
+  it('keeps the existing condition when the original audience is restricted', () => {
+    const r = recognize('如已报名，请交申请表，申请表可不交。')
+    assert.deepEqual(r.tasks.map(t => [t.inferenceLevel, t.selected]), [['explicit', false]])
+    assert.ok(r.ambiguities.some(a => a.field === '适用对象'))
+    assert.ok(!r.ambiguities.some(a => a.field === '提交要求'))
+  })
+
+  it.each(['免交', '可不提交', '暂缓提交', '不再提交'])('材料名与状态之间可以有空格 %s', suffix => {
+    const source = '请于明天17点前提交报告，报告  ' + suffix
+    const r = recognize(source + '。')
+    assert.ok(!r.tasks.some(t => t.selected))
+    assert.ok(!r.materials.some(m => m.selected))
+    assert.ok(!r.timePoints.some(p => p.selected))
+    const note = r.ambiguities.find(a => a.field === (suffix === '不再提交' ? '取消说明' : '提交要求'))
+    assert.ok(note && r.evidence.some(e => e.quote === source && note.evidenceIds.includes(e.id)))
+  })
+
+  it.each(['另附证明', '材料包括照片及证书', '另附身份证或学生证'])('新增材料依据不恢复豁免项的时间 %s', more => {
+    const source = '请于明天17点前提交报告，报告免交'
+    const r = recognize(source + '，' + more + '。')
+    assert.equal(r.timePoints.length, 1)
+    assert.equal(r.timePoints[0].selected, false)
+    assert.ok(!r.ambiguities.some(a => a.field === '适用对象'))
+    assert.ok(!r.materials.some(m => m.selected))
+    assert.ok(r.tasks[0].description?.includes(more))
+    const note = r.ambiguities.find(a => a.field === '提交要求')
+    assert.ok(note && r.evidence.some(e => e.quote === source && note.evidenceIds.includes(e.id)))
+  })
+
+  it.each(['报告暂缓提交', '报告可以不交', '报告免交，另附证明', '报告可以不交吗？'])('仅待核的任务显示原文变更提示 %s', qualification => {
+    const r = recognize('请于9月1日提交报告，' + qualification + '。请于9月2日上传问卷。')
+    const [report, survey] = r.tasks
+    const note = r.ambiguities.find(a => a.field === '提交要求')
+    assert.ok(note && note.evidenceIds.some(id => report.evidenceIds.includes(id)))
+    assert.ok(!note.evidenceIds.some(id => survey.evidenceIds.includes(id)))
+    const warnings = (ids: string[]) => remainingWarnings(r, r.quality.reviewReasons, [], [ids])
+    assert.equal(r.quality.needsHumanReview, true)
+    assert.ok(warnings(report.evidenceIds).some(reason => reason.includes('提交要求')))
+    assert.ok(!warnings(survey.evidenceIds).some(reason => reason.includes('提交要求')))
+  })
+
+  it('distinguishes an explicit withdrawal from an exemption', () => {
+    const r = recognize('请于9月1日提交报告，报告不再提交。')
+    assert.deepEqual([r.tasks, r.materials, r.timePoints], [[], [], []])
+    assert.equal(r.notes.length, 1)
+  })
+
+  it('keeps a separate request after an exemption', () => {
+    const r = recognize('请交申请表，申请表可不交，另于9月1日前上传照片。')
+    assert.deepEqual(r.tasks.map(t => [t.title, t.selected]), [['交申请表', false], ['上传照片', true]])
+    assert.deepEqual(r.materials.map(m => [m.name, m.selected]), [['申请表', false], ['照片', true]])
+    assert.deepEqual(r.timePoints.map(t => [t.normalizedValue, t.selected]), [['2026-09-01', true]])
   })
 })

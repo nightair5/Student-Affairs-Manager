@@ -2,6 +2,7 @@ import type { LocalTimeMatch } from './localTime'
 import type { ScopedAction } from './noticeScope'
 
 export interface WithdrawalNote {
+  field?: '提交要求'
   quote: string
   message: string
 }
@@ -39,6 +40,42 @@ function refersTo(item: ScopedAction, rawTarget: string) {
     || target === item.verb + '要求' || target === '提交要求' && delivered.test(item.verb)
 }
 
+// Compare the raw clauses as well as the parsed object. A later audience
+// restriction or date can have been stripped before the background check.
+function deliveryUpdate(item: ScopedAction, text: string, quote: string, removed: Set<ScopedAction>): WithdrawalNote | undefined {
+  const [material] = item.materials
+  if (item.kind !== 'task' || !delivered.test(item.verb) || item.conditional || item.optional || item.inferred
+    || item.after || item.roleQuote || item.previousDates?.length || item.times.length > 1 || removed.has(item)
+    || item.materials.length !== 1 || material.name !== item.object || material.conditional
+    || !text.startsWith(item.object)) return
+  const clauses = quote.replace(/[？?]$/u, '').split(/[，,]/u)
+  if (clauses.length !== 2 || clauses[0].trim() !== item.quote || clauses[1].replace(/\s+/gu, '') !== text) return
+
+  const update = /^(是否|能否|可否)?(可以?不|免于?|无需|无须|不必|不用|暂不|暂缓|暂停|不再)(提交|交|上交|上传|递交|报送|交付)([吗么])?$/u.exec(text.slice(item.object.length))
+  if (!update) return
+  const [, ask, mode, verb, particle] = update
+  const submit = /^(?:交|提交|上交|递交)$/u
+  if (verb !== item.verb && !(submit.test(verb) && submit.test(item.verb))) return
+
+  const question = ask || particle || /[？?]$/u.test(quote)
+  if (!question && mode === '不再') {
+    removed.add(item)
+    return { quote, message: '“' + item.title + '”的要求已取消。本次建议已移除，已确认的事项保持不变。' }
+  }
+  item.reviewWithdrawal = { deliveryQuote: quote }
+  item.quote = quote
+  material.quote = quote
+  const field = '提交要求'
+  if (question) return { quote, field, message: '通知在询问“' + item.title + '”的要求，请核对后再选择。' }
+  if (mode.startsWith('暂')) {
+    item.times = []
+    return { quote, field, message: '“' + item.title + '”已暂缓，请核对后续安排和截止时间。' }
+  }
+  item.optional = true
+  material.conditional = true
+  return { quote, field, message: '“' + item.title + '”不作强制要求，可自行决定是否提交。' }
+}
+
 /** Called only for a comma-adjacent background clause. This affects the
  * current extraction only, before any task or event ids are allocated. */
 export function withdrawal(
@@ -50,7 +87,10 @@ export function withdrawal(
   const statement = question ? text.replace(/是否(?=(?:已经|已)?(?:取消|作废|撤销))/u, '').replace(/[吗么]$/u, '') : text
   const waived = noLonger.exec(statement)
   const raw = status.exec(statement)?.[1] ?? decision.exec(statement)?.[1]
-  if (!waived && raw === undefined) return
+  if (!waived && raw === undefined) {
+    if (group.length !== 1 || meeting || dates.length) return
+    return deliveryUpdate(group[0], text, quote, removed)
+  }
   const target = raw?.replace(original, '') ?? ''
   const dateChange = !!raw && (timeOnly.test(raw) || !target && original.test(raw) && dates.length > 0)
   const candidates = group.filter(item => {
@@ -70,25 +110,25 @@ export function withdrawal(
     && (sharesCarry || /^(?:本次|该)?(?:会议|开会|班会|例会)$/u.test(target))
   if (!candidates.length || !linked && !candidates.includes(last)) return
   if (question) {
-    for (const candidate of candidates) candidate.reviewWithdrawal = true
+    for (const candidate of candidates) candidate.reviewWithdrawal = 'status'
     return { quote, message: '通知询问是否取消，请核对后再选择。' }
   }
   if (candidates.length > 1) {
-    for (const candidate of candidates) candidate.reviewWithdrawal = true
+    for (const candidate of candidates) candidate.reviewWithdrawal = 'status'
     return { quote, message: '通知提到了取消，但涉及多项安排。请核对取消范围后再选择。' }
   }
   const [item] = candidates
   const title = item.title.replace(/^的/u, '')
   // A range is a single schedule. Several independent dates need a decision.
   if (item.times.length > 1 && !(item.times.length === 2 && item.times[1].isRangeEnd)) {
-    item.reviewWithdrawal = true
+    item.reviewWithdrawal = 'status'
     return { quote, message: '通知涉及多个时间，请核对取消范围后再选择。' }
   }
   if (dateChange) {
     if (!item.times.length) return
     item.times = []
     item.previousDates = []
-    item.reviewWithdrawal = true
+    item.reviewWithdrawal = 'status'
     return { quote, message: '“' + title + '”的原时间已作废，新时间待确认。' }
   }
   removed.add(item)

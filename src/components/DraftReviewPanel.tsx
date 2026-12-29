@@ -2,7 +2,7 @@ import { AlertTriangle, Check, CheckCheck, Clock3, FileText, FolderTree, ListChe
 import { useId, useRef, useState } from 'react'
 import { applyDaySchedule, daySchedule, reviewTimeReasons } from '../recognition/daySchedule'
 import { DayScheduleEditor } from './DayScheduleEditor'
-import { pendingVenueNote, remainingWarnings } from '../recognition/reviewWarnings'
+import { pendingVenueNote, remainingWarnings, reviewDelivery } from '../recognition/reviewWarnings'
 import { reviewAudience } from '../recognition/reviewAudience'
 import { previewTentativeTime } from '../recognition/tentativeTime'
 import { applyReplyDeadline } from '../recognition/replyDeadline'
@@ -178,6 +178,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
       prerequisites={metadata?.dependencyTempIds.map(id => draft.items.find(d => d.suggestion.id === id)?.suggestion.title)
         .filter(Boolean).join('、')}
       condition={reviewAudience(recognition, metadata?.evidenceIds)}
+      delivery={reviewDelivery(recognition, metadata?.evidenceIds)}
       milestones={recognition?.milestones.map((milestone) => ({ id: milestone.tempId, title: milestone.title })) ?? []}
       milestoneTempId={milestoneTempId}
       onMoveTask={onMoveTask}
@@ -375,6 +376,7 @@ interface DraftItemReviewProps extends ReturnType<typeof draftItemActions> {
   onToggleSelected: (selected: boolean) => void
   onFocusEvidence: (quote: string) => void
   condition?: string
+  delivery?: ReturnType<typeof reviewDelivery>
   prerequisites?: string
   inferenceLevel?: InferenceLevel
   milestones: Array<{ id: string; title: string }>
@@ -383,8 +385,9 @@ interface DraftItemReviewProps extends ReturnType<typeof draftItemActions> {
   mergeTargets: Array<{ id: string; title: string }>
 }
 
-function DraftItemReview({ index, item, editing, confirming, onToggleEdit, onUpdate, onConfirm, onReject, onToggleSelected, onFocusEvidence, condition, prerequisites, inferenceLevel, milestones, milestoneTempId, onMoveTask, mergeTargets, onSplitTask, onMergeTask }: DraftItemReviewProps) {
+function DraftItemReview({ index, item, editing, confirming, onToggleEdit, onUpdate, onConfirm, onReject, onToggleSelected, onFocusEvidence, condition, delivery, prerequisites, inferenceLevel, milestones, milestoneTempId, onMoveTask, mergeTargets, onSplitTask, onMergeTask }: DraftItemReviewProps) {
   const suggestion = item.suggestion
+  const deliveryQuote = delivery?.quote
   const [mergeTargetId, setMergeTargetId] = useState('')
   if (item.status !== '待确认') return <article className={`review-item processed ${item.status === '已拒绝' ? 'rejected' : ''}`}>
     <span className="review-number">{index + 1}</span><div><strong>{suggestion.title}</strong><p>{item.status === '已确认' ? '已加入任务中心' : '已移除，不会创建任务'}</p></div>
@@ -397,8 +400,11 @@ function DraftItemReview({ index, item, editing, confirming, onToggleEdit, onUpd
       <div><strong>{suggestion.title}</strong><time><Clock3 size={14} />{deadlineLabel(suggestion.deadline)}</time></div>
       <button className={editing ? 'review-edit active' : 'review-edit'} type="button" onClick={onToggleEdit}><PencilLine size={14} />{editing ? '收起' : '编辑'}</button>
     </header>
-    <div className="review-meta"><span>{suggestion.category}</span><span>{suggestion.priority}优先级</span><span>约 {suggestion.estimatedMinutes} 分钟</span>{suggestion.materials.length > 0 && <span>{suggestion.materials.length} 项材料</span>}{inferenceLevel && <span className={`inference-badge ${inferenceLevel}`}>{inferenceLabels[inferenceLevel]}</span>}{suggestion.confidence === '低' && <em>请重点核对</em>}</div>
+    <div className="review-meta"><span>{suggestion.category}</span><span>{suggestion.priority}优先级</span><span>约 {suggestion.estimatedMinutes} 分钟</span>{suggestion.materials.length > 0 && <span>{suggestion.materials.length} 项材料</span>}{inferenceLevel && <span className={`inference-badge ${inferenceLevel}`}>{delivery && inferenceLevel === 'explicit' ? '提交待核对' : inferenceLabels[inferenceLevel]}</span>}{suggestion.confidence === '低' && <em>请重点核对</em>}</div>
     {condition && <p className="review-next">{condition}</p>}
+    {delivery && <p className="review-next">{delivery.message}
+      {deliveryQuote && <button type="button" className="text-button" onClick={() => onFocusEvidence(deliveryQuote)}>核对提交原文</button>}
+    </p>}
     {prerequisites && <p className="review-next"><span>先完成</span>{prerequisites}</p>}
     <p className="review-next"><span>下一步</span>{suggestion.nextAction}</p>
     {editing && <fieldset className="review-edit-form"><legend>修改这件事</legend><div className="form-grid">

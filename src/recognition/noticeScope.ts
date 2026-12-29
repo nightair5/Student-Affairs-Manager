@@ -45,7 +45,7 @@ export interface ScopedAction extends LocalAction {
   venueNote?: string
   venueConflict?: boolean
   previousDates?: string[]
-  reviewWithdrawal?: boolean
+  reviewWithdrawal?: 'status' | { deliveryQuote: string }
   channel?: DeliveryChannel
   channelReview?: string
   after?: { quote: string; title: string }
@@ -644,7 +644,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   }
   for (const [task, meeting] of carriedMeetings) {
     if (removed.has(meeting)) removed.add(task)
-    if (meeting.reviewWithdrawal) task.reviewWithdrawal = true
+    if (meeting.reviewWithdrawal) task.reviewWithdrawal = meeting.reviewWithdrawal
   }
   const kept = items.filter(item => !removed.has(item))
   deadlines?.bind(kept)
