@@ -37,8 +37,18 @@ const clock = new RegExp(
 // An offset from another event cannot be anchored to the date of the notice itself.
 const eventRelative = /下次[\p{Script=Han}]{0,8}?(?:开始|结束|上课|课|课上)前|(?:(?:讲座|活动|课程|答辩|会议|比赛|面试|考试|培训)?结束|听完|(?:自结果)?发布|公布|收到)(?:后(?:的)?|之时起)(?:(?:次日|第二天)(?:中午|上午|下午|晚上)?前?|\d+\s*(?:小时|天|日)内)/u
 const unspecified = /近期|近日|月底|月末|另行通知|时间待定|(?:时间|日期)(?:尚未确定|目前未知|未定|未知)/
-const date = new RegExp(calendarDate.source + '|' + relativeDate.source, 'u')
 const time = new RegExp(clock.source + '|' + period.source, 'u')
+// Consume a whole month expression before the bare-day branch can use the
+// preceding clause's month. Keep document names such as 本月计划 intact.
+const monthName = /(?:本|这|每|(?<![上下])[上下]+(?:[ \t]+[上下]+){0,2})[ \t]*(?:个[ \t]*)?月/u
+const monthPart = /(?:[上中下]旬|[初中底末]|(?:最后一|第[一二三四五1-5])个?(?:工作日|(?:周|星期)[一二三四五六日天]))/u
+const monthAction = /(?:请|须|应|需)?(?:交|提交|上传|递交|报送|参加|出席|完成|办理|回复|核对|填写|领取)/u
+const monthPhrase = new RegExp(
+  monthName.source + '[ \\t]*' + numeral.source + '[ \\t]*[日号](?!楼|馆|教室|宿舍|线|车|窗口)'
+  + '|(?:' + monthName.source + monthPart.source + '?|(?:' + numeral.source + ')?月' + monthPart.source + ')(?:之?内)?'
+  + '(?=[ \\t]*(?:' + time.source + '|前|' + monthAction.source + '|$))', 'u',
+)
+const date = new RegExp(monthPhrase.source + '|' + calendarDate.source + '|' + relativeDate.source, 'u')
 // Restrict numeric offsets to ISO 'T' timestamps so 09:00-11:00 remains an interval.
 const timestamp = /T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?|\d{2}:\d{2}:\d{2}/
 const token = new RegExp(
@@ -135,7 +145,20 @@ function clockValue(text: string, periodHint: string) {
 const weekdayNumber = (label: string) => '一二三四五六日'.indexOf(label.replace('天', '日')) + 1
 const weekdayOf = (date: string) => new Date(date).getUTCDay() || 7
 
+// Compute the month index first. Moving the 31st into February with
+// Date.setMonth() would roll the intended date into March.
+function resolveMonth(rawDate: string, today: string) {
+  const match = /^(本|这|下下?)个?月(.+)[日号]$/u.exec(rawDate.replace(/[ \t]/gu, ''))
+  if (!match) return
+  const offset = match[1].startsWith('下') ? match[1].length : 0
+  const index = Number(today.slice(5, 7)) - 1 + offset
+  const year = Number(today.slice(0, 4)) + Math.floor(index / 12)
+  const value = year + '-' + pad(index % 12 + 1) + '-' + pad(numberOf(match[2]))
+  return isDateOnly(value) && !/^(?:1900-01-01|1970-01-01|9999-12-31)$/u.test(value) ? value : undefined
+}
+
 function resolveDate(rawDate: string, today: string, context?: string, isRangeEnd = false): string | undefined {
+  if (monthPhrase.test(rawDate)) return resolveMonth(rawDate, today)
   if (!rawDate || /^(同日|当日)$/u.test(rawDate)) return context
   if (/^(次日|第二天)$/u.test(rawDate)) return context && addDateOnlyDays(context, 1)
   if (rawDate.startsWith('今')) return today
@@ -183,7 +206,8 @@ export function extractLocalTimes(text: string, referenceTime: Date, timezone: s
     const rawDate = groups.date ?? groups.week ?? groups.elapsed ?? ''
     const rawTime = groups.time ?? groups.weekTime ?? groups.elapsedTime ?? groups.clock ?? ''
     const rawText = match[0].trimEnd()
-    if ((groups.week || groups.elapsed || relativeDate.test(rawDate)) && (!rawTime || text[match.index + rawText.length] === '的')
+    const relativeDay = relativeDate.test(rawDate) || monthPhrase.test(rawDate)
+    if ((groups.week || groups.elapsed || relativeDay) && (!rawTime || text[match.index + rawText.length] === '的')
       && describesDocument(text, match.index, match.index + rawText.length)) continue
     const previous = matches.at(-1)
     const between = text.slice(previous?.end ?? 0, match.index)
@@ -198,13 +222,14 @@ export function extractLocalTimes(text: string, referenceTime: Date, timezone: s
       continue
     }
     if (/[。！？!?\n]/u.test(between) && !/^(?:同日|当日|次日|第二天)$/u.test(rawDate)) context = undefined
+    if (!rawDate && monthName.test(between)) context = undefined
     const hint = rawDate.endsWith('晚') ? '晚' : isRangeEnd && !rawDate ? lastPeriod : ''
     const clock = clockValue(rawTime, hint)
     lastPeriod = clock?.period ?? ''
     // A duration lacks its trigger, and a week lacks its day. Both interrupt
     // inherited dates, even if the preceding action has a precise start.
     const unresolved = groups.relative || groups.week || groups.elapsed
-    const relative = !!unresolved || relativeDate.test(rawDate)
+    const relative = !!unresolved || relativeDay
     const denied = relative && /(?:不是|并非|不在|不于|不定于)[ \t]*$/u.test(between)
     context = unresolved || denied || groups.vague ? undefined : resolveDate(rawDate, today, context, isRangeEnd)
     const weekday = groups.weekday?.match(weekdayLabel)?.[1]
