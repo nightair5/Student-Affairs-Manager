@@ -14,13 +14,15 @@ interface Clause {
 }
 
 type ReadTimes = (value: string) => LocalTimeMatch[]
-const delayed = /(?:延期|推迟|延后|延迟|提前)(?:了|啦)?$/u
-const withdrawn = /^(?:目前|现已|现|现在|已经|已)?(?:改期|延期|推迟|延后|延迟)(?:了|啦)?$/u
+const delayed = /(?:延期|推迟|延后|延迟|顺延|提前)(?:了|啦)?$/u
+const withdrawn = /^(?:截止(?:日期|时间)?)?(?:目前|现已|现|现在|已经|已)?(?:改期|延期|推迟|延后|延迟|顺延)(?:了|啦)?$/u
 const oldLead = /^(?:原定|原来|之前|此前|原截止时间|原收件日)(?:于|为|是)?[：:]?(?:前)?$/u
 const confirmed = /(?:最终|现已|现)(?:确)?定(?:为|于|在)/u
-const replacement = revisionPattern.source + '|延(?:后|迟)(?:至|到)|' + confirmed.source
+const replacement = revisionPattern.source + '|' + confirmed.source
 const markerPattern = new RegExp(replacement, 'gu')
-const continuation = new RegExp('^(?:目前|现已|现|现在|再次|又|再|后|最终|截止时间|日期|时间)?(?:' + replacement + ')[：:]?(?:之前|前|了)?$', 'u')
+const qualifier = /(?:目前|现已|现|现在|已经|已|再次|又|再|后|最终)?/u.source
+const continuation = new RegExp('^' + qualifier + '(?:(?:截止(?:时间|日期)?|日期|时间)' + qualifier + ')?'
+  + '(?:' + replacement + ')[：:]?(?:之前|前|了)?$', 'u')
 const adjacent = (piece?: Clause) => piece && /^[，,][ \t]*$/u.test(piece.breakBefore)
 
 const meeting = /^(?:线[上下])?(?:开(?:个|班|例)?会|会议|班会|例会|召开会议)$/u
@@ -85,7 +87,7 @@ export function changeAdjacentMeeting(event: ScopedAction, task: ScopedAction | 
     && !continuation.test(part.slice(times[i].end, time.start).replace(/^[，,]\s*/u, '')))) return false
   const change = times.length && continuedMeeting(label, part, { ...times[0], end: times[times.length - 1].end })
   if (!postponed && !change) return false
-  const { current, previousDates } = effectiveDates(part, times)
+  const { current, previousDates } = effectiveDates(part, times, false, event.times[0])
   if (change && change.tentative) {
     event.times = current.map(holdForReview)
   } else {
@@ -134,6 +136,25 @@ function meetingCorrection<T extends Clause>(source: string, first: T, next: T |
   return { ...first, text, end: last.end, meetingLabel, tentative }
 }
 
+// An inline question can finish an already stated obligation without a
+// comma. Separate the speech act from its object, retaining the entire
+// original span for evidence. Only a genuine proposal needs a new clock.
+function inlineProposal<T extends Clause>(source: string, piece: T, readTimes: ReadTimes,
+  withoutTimes: (text: string, times: LocalTimeMatch[]) => string) {
+  const marker = revisionPattern.exec(piece.text)
+  if (!marker || !marker.index || piece.text.length > 450) return
+  const prefix = piece.text.slice(0, marker.index).trimEnd()
+  const denied = unasserted.test(prefix) || /[？?]/u.test(source.charAt(piece.end)) || /吗\s*$/u.test(piece.text)
+  if (!denied && !tentativeChange.test(prefix)) return
+  const [from, to, extra] = readTimes(piece.text)
+  if (!from || !to || extra || from.end > marker.index || to.start < marker.index + marker[0].length
+    || to.isRangeEnd || !/^\s*(?:前|吗)?\s*$/u.test(piece.text.slice(to.end))) return
+  const original = prefix.replace(unasserted, '').replace(tentativeChange, '').trimEnd()
+  const subjectText = withoutTimes(original, [from])
+  if (!readAction(subjectText, true) || isBackground(subjectText)) return
+  return denied ? { ...piece, text: original } : { ...piece, subjectText: original, tentative: true }
+}
+
 /** Only a subjectless confirmation can complete an adjacent tentative date
  * across a full stop. Never search backwards across unrelated statements. */
 export function correctionClauses<T extends Clause>(source: string, pieces: T[], readTimes: ReadTimes,
@@ -143,7 +164,8 @@ export function correctionClauses<T extends Clause>(source: string, pieces: T[],
     if (pieces[i].meetingCarry) { result.push(pieces[i]); continue }
     const proposal = proposedMeeting(source, pieces[i], readTimes)
     if (proposal === 'skip') continue
-    const first: (typeof result)[number] = proposal ?? meetingCorrection(source, pieces[i], pieces[i + 1], readTimes) ?? pieces[i]
+    const first: (typeof result)[number] = proposal ?? meetingCorrection(source, pieces[i], pieces[i + 1], readTimes)
+      ?? inlineProposal(source, pieces[i], readTimes, withoutTimes) ?? pieces[i]
     if (first.end !== pieces[i].end) i++
     const next = pieces[i + 1]
     const postponed = delayed.test(first.text.trim())
@@ -160,7 +182,7 @@ export function correctionClauses<T extends Clause>(source: string, pieces: T[],
     if (!adjacent(next) || isBackground(first.text)) { result.push(first); continue }
     const retiredTime = /^(?:原定时间|原截止时间|原时间)(?:已经|已)?作废$/u.test(next.text.trim())
     const change = retiredTime || postponed || revisionPattern.test(first.text) || revisionPattern.test(next.text)
-      || /延(?:后|迟)/u.test(next.text) || withdrawn.test(next.text.trim())
+      || withdrawn.test(next.text.trim())
     if (!change) { result.push(first); continue }
     const firstTimes = readTimes(first.text)
     const nextTimes = readTimes(next.text)
@@ -180,7 +202,7 @@ export function correctionClauses<T extends Clause>(source: string, pieces: T[],
         : (implicitDeadline(firstText, true) ?? readAction(firstText, true))?.object.replace(/^参加/u, '')
       while (adjacent(pieces[end + 1]) && pieces[end + 1].end - first.start <= 450) {
         const part = pieces[end + 1].text
-        if (subject && meeting.test(subject) && /[？?]/u.test(source.charAt(pieces[end + 1].end))) break
+        if (/[？?]/u.test(source.charAt(pieces[end + 1].end))) break
         const times = end === i ? nextTimes : readTimes(part)
         const label = withoutTimes(part, times)
         const rest = subject && label.startsWith(subject) ? label.slice(subject.length) : label
@@ -207,27 +229,51 @@ export function correctionClauses<T extends Clause>(source: string, pieces: T[],
   return result
 }
 
+/** Compare only what is known on both sides. A date without a clock
+ * cannot decide which of two times on the same day was earlier. */
+function checkRevision(before: LocalTimeMatch | undefined, marker: string, current: LocalTimeMatch[]) {
+  const [after] = current
+  if (!before?.normalizedValue || !after || !/^(?:提前|推迟|延期|延后|顺延|延长|延迟)/u.test(marker)) return current
+  if (!after.normalizedValue && !after.calendarIssue) return current
+  const early = marker.startsWith('提前')
+  if (after.normalizedValue) {
+    const length = before.isAllDay || after.isAllDay ? 10 : 19
+    const a = before.normalizedValue.slice(0, length)
+    const b = after.normalizedValue.slice(0, length)
+    if (early ? b <= a : b >= a) return current
+  }
+  const calendarIssue = '与原文“' + marker + '”的先后顺序不符'
+  return current.map(time => ({ ...time, calendarIssue, normalizedValue: null, isAllDay: false,
+    needsConfirmation: true, precision: 'vague' as const }))
+}
+
 /** Use the last explicit replacement in source order. The new deadline may
  * have moved earlier. An old date survives only as text for the review note. */
-export function effectiveDates(text: string, times: LocalTimeMatch[], cancelled?: boolean) {
+export function effectiveDates(text: string, times: LocalTimeMatch[], cancelled?: boolean, prior?: LocalTimeMatch) {
   let index = 0
+  let before = prior
+  let change = ''
   // A dated event can itself end in a withdrawal, without a second clause.
-  const retired = times.length && delayed.test(text.trim()) && !/(?:不|未|无须|无需|不再|不会|没有|是否|可能|或将|申请|如|若)[^，,。；;]{0,16}(?:延期|延后|延迟|推迟|提前)/u.test(text)
+  const retired = times.length && delayed.test(text.trim()) && !/(?:不|未|无须|无需|不再|不会|没有|是否|可能|或将|申请|如|若)[^，,。；;]{0,16}(?:延期|延后|延迟|推迟|顺延|提前)/u.test(text)
   if (cancelled || retired) index = times.length
   else for (const marker of text.matchAll(markerPattern)) {
     const end = marker.index + marker[0].length
     let next = index
     while (next < times.length && times[next].start < end) next++
-    if (next > 0 && next < times.length && /^[\s：:]*$/u.test(text.slice(end, times[next].start))
-      && !/(?:未|没有|不|并未|不再|格式|名称|题目|标题|命名|文件名)$/u.test(text.slice(0, marker.index))) index = next
+    if ((next > 0 || prior) && next < times.length && /^[\s：:]*$/u.test(text.slice(end, times[next].start))
+      && !/(?:未|没有|不|并未|不再|格式|名称|题目|标题|命名|文件名)$/u.test(text.slice(0, marker.index))) {
+      if (next > 0) before = times[next - (times[next - 1].isRangeEnd ? 2 : 1)]
+      change = marker[0]
+      index = next
+    }
   }
-  return { current: times.slice(index), previousDates: times.slice(0, index).map(t => t.rawText) }
+  return { current: checkRevision(before, change, times.slice(index)), previousDates: times.slice(0, index).map(t => t.rawText) }
 }
 
 export function implicitDeadline(text: string, corrected: boolean): LocalAction | null {
   const label = text.match(/^([^：:，、]{0,28}(?:报告|材料|摘要|论文|作业|方案|稿|作品|表|文档|海报))(.+)$/u)
   if (!label || !/^(?:还是|仍然是|仍是|仍为)(?:前)?$/u.test(label[2])
-    && !(corrected && /^(?:原定于?|原来|原收件日为?|截止(?:时间)?[由从]?|延期|推迟|延后|延迟|提前)(?:了|啦)?$/u.test(label[2]))) return null
+    && !(corrected && /^(?:原定于?|原来|原收件日为?|截止(?:时间)?[由从]?|延期|推迟|延后|延迟|顺延|提前)(?:了|啦)?$/u.test(label[2]))) return null
   const subject = label[1]
   if (!subject || /^(?:提交|请|需|要|上传|由|学校|学院|老师|办理|参加)/u.test(subject)) return null
   return { kind: 'task', verb: '提交', object: subject, title: '提交' + subject, inferred: true }

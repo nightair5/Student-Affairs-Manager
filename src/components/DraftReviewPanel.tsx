@@ -163,6 +163,8 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
   const notes = recognition?.ambiguities.filter(note => note.field === '取消说明' || note.field === '办理材料' || note.field === '材料归属' ||
     note.field === '提交要求' && !handled && !note.evidenceIds.some(id => allTaskEvidence.has(id)) ||
     note.field === '提交渠道' && note.evidenceIds.some(id => channelEvidence.has(id)) ||
+    note.field === '日期核对' && pendingPoints.some(point => point.needsConfirmation
+      && point.evidenceIds.includes(note.evidenceIds[0])) ||
     ['日程月份', '年份', '暂定时间', '时间含义'].includes(note.field) && pendingPoints.some(point => point.needsConfirmation
       && point.evidenceIds.some(id => note.evidenceIds.includes(id))) ||
     note.field === '活动地点' && (recognition.modelName === 'local-rules'
@@ -171,6 +173,12 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
     && (!/^结果/u.test(note.field) || pendingPoints.some(point => point.type === 'result_announcement'
       && !point.normalizedValue && point.evidenceIds.some(id => note.evidenceIds.includes(id))))
     && note.evidenceIds.some(id => pendingEvidence.has(id))) ?? []
+  function reviewNote(note: (typeof notes)[number]) {
+    if (recognition?.modelName !== 'local-rules' || !['原截止时间', '原活动时间'].includes(note.field)) return note.message
+    const points = pendingPoints.filter(point => point.evidenceIds.includes(note.evidenceIds[0]))
+    return points.length && points.every(point => point.normalizedValue && !point.needsConfirmation)
+      ? note.message.replace(/，新时间待确认。$/u, '，已在草稿中补充新时间。') : note.message
+  }
   const informational = !handled && !pendingCount && !!recognition
   const checklist = informational && notes.some(note => note.field === '办理材料')
   const onlyWithdrawn = informational && notes.some(note => note.field === '取消说明')
@@ -240,7 +248,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
         <details className="source-details" open><summary><FileText size={16} />原始通知与定位依据</summary><p>{evidenceIndex >= 0 ? <>{sourceText.slice(0, evidenceIndex)}<mark>{activeEvidence}</mark>{sourceText.slice(evidenceIndex + activeEvidence.length)}</> : sourceText}</p>{activeEvidence && evidenceIndex < 0 && <small>这条依据来自解析结果，但无法在当前保存的原文中精确定位，请人工核对。</small>}</details>
         <section className="review-list recognition-tree" aria-label="项目树待确认事项">
           {notes.map(note => <div key={note.id} className="recognition-conflicts">
-            <p>{note.message}</p>
+            <p>{reviewNote(note)}</p>
             {recognition?.evidence.filter(ref => note.evidenceIds[0] === ref.id && ref.quote).map(ref =>
               <button key={ref.id} className="text-button" type="button" onClick={() => setActiveEvidence(ref.quote)}>核对原文</button>)}
           </div>)}

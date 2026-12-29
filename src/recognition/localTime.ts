@@ -1,5 +1,5 @@
 import { addDateOnlyDays, instantToWallClock, isDateOnly, zonedLocalDateTimeToInstant } from '../lib/timeSemantics'
-import { courseDocumentSuffix, eventNoun } from './localActions'
+import { courseDocumentSuffix, eventNoun, revisionPattern } from './localActions'
 import type { CalendarMonth } from './monthHeading'
 import type { TimePointSuggestionV2 } from './types'
 
@@ -13,6 +13,7 @@ export interface LocalTimeMatch extends Pick<TimePointSuggestionV2,
   calendarEvidence?: string
   monthEvidence?: string
   yearMissing?: boolean
+  calendarIssue?: string
 }
 
 // Keep OCR-confusable digits within the original span but never silently guess their value.
@@ -43,7 +44,8 @@ const clock = new RegExp(
 )
 // An offset from another event cannot be anchored to the date of the notice itself.
 const eventRelative = /下次[\p{Script=Han}]{0,8}?(?:开始|结束|上课|课|课上)前|(?:(?:讲座|活动|课程|答辩|会议|比赛|面试|考试|培训)?结束|听完|(?:自结果)?发布|公布|收到)(?:后(?:的)?|之时起)(?:(?:次日|第二天)(?:中午|上午|下午|晚上)?前?|\d+\s*(?:小时|天|日)内)/u
-const unspecified = /近期|近日|月底|月末|另行通知|时间待定|(?:时间|日期)(?:尚未确定|目前未知|未定|未知)/
+const unspecified = new RegExp('近期|近日|月底|月末|另行通知|时间待定|(?:时间|日期)(?:尚未确定|目前未知|未定|未知)'
+  + '|(?<=(?:' + revisionPattern.source + ')[ \\t]*)(?:待定|未定)', 'u')
 const time = new RegExp(clock.source + '|' + period.source, 'u')
 // Consume a whole month expression before the bare-day branch can use the
 // preceding clause's month. Keep document names such as 本月计划 intact.
@@ -195,6 +197,15 @@ function missingYear(raw: string, today: string, anchor?: string, range = false)
   return month >= 1 && Number(today.slice(5, 7)) - month > 6
 }
 
+// If the same day next month is closer than going backwards this month,
+// there are two plausible readings. Do not select either one automatically.
+function ambiguousMonth(anchor: string, candidate: string) {
+  const difference = Number(anchor.slice(8)) - Number(candidate.slice(8))
+  if (difference <= 0 || anchor.slice(0, 7) !== candidate.slice(0, 7)) return false
+  const days = new Date(Date.UTC(Number(anchor.slice(0, 4)), Number(anchor.slice(5, 7)), 0)).getUTCDate()
+  return difference * 2 >= days
+}
+
 function resolveDate(rawDate: string, today: string, context?: string, isRangeEnd = false): string | undefined {
   if (monthPhrase.test(rawDate)) return resolveMonth(rawDate, today)
   if (!rawDate || /^(同日|当日)$/u.test(rawDate)) return context
@@ -293,7 +304,12 @@ export function extractLocalTimes(text: string, referenceTime: Date, timezone: s
     const calendar = fromHeading ? month.raw + rawDate : rawDate
     const monthEvidence = fromHeading ? month.quote : !rawDate && context ? previous?.monthEvidence : undefined
     const yearMissing = missingYear(calendar, today, isRangeEnd || datedList ? context : undefined, isRangeEnd)
-    context = unresolved || denied || groups.vague || yearMissing ? undefined : resolveDate(calendar, today, fromHeading ? undefined : context, isRangeEnd)
+    const anchor: string | undefined = fromHeading ? undefined : context
+    context = unresolved || denied || groups.vague || yearMissing ? undefined : resolveDate(calendar, today, anchor, isRangeEnd)
+    const calendarIssue = anchor && context && /^\d{1,2}\s*[日号]$/u.test(calendar)
+      && !/(?:提前(?:至|到)|此前|之前|先于)[：:\s]*$/u.test(between) && ambiguousMonth(anchor, context)
+      ? '没有写明月份，按上文月份计算会大幅倒推日期' : undefined
+    if (calendarIssue) context = undefined
     const weekday = groups.weekday?.match(weekdayLabel)?.[1]
     if (context && weekday && weekdayOf(context) !== weekdayNumber(weekday)) context = undefined
     let normalizedValue: string | null = null
@@ -315,6 +331,7 @@ export function extractLocalTimes(text: string, referenceTime: Date, timezone: s
       normalizedValue, precision, isAllDay: precision === 'date_only',
       ...(yearMissing ? { yearMissing } : {}),
       ...(monthEvidence ? { monthEvidence } : {}),
+      ...(calendarIssue ? { calendarIssue } : {}),
       needsConfirmation: normalizedValue === null, hasDate: !!rawDate, hasClock: !!clock, isRangeEnd,
     })
   }

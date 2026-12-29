@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { buildLocalRecognition, recognitionToLegacySuggestions } from '../recognition/pipeline'
 import { setEventDisposition } from '../recognition/eventDisposition'
+import { updateReviewItem } from '../recognition/reviewEdits'
 import { reviewPlanInput } from '../recognition/reviewState'
 import type { ExtractionDraft } from '../types'
 import { DraftReviewPanel } from './DraftReviewPanel'
@@ -48,6 +49,21 @@ function view(content: string, selected: boolean[], timeSelection?: boolean,
   const boxes = timeBox.match(/<input type="checkbox"[^>]*>/gu) ?? []
   return { boxes, html, plan: reviewPlanInput(draft, [], undefined, feedback) }
 }
+
+it('explains a conflicting reschedule until the user supplies a replacement deadline', () => {
+  const text = '请于4月30日16点前提交报告，截止顺延至1日14点。'
+  const first = view(text, [])
+  expect(first.html).toContain('与原文“顺延至”的先后顺序不符')
+  expect(first.html).toContain('新时间待确认')
+  expect(first.plan.error).toContain('截止时间')
+  const fixed = view(text, [], undefined, [], false, draft => {
+    Object.assign(draft, updateReviewItem(draft, draft.items[0].id, { deadline: '2026-05-01T14:00' }))
+  })
+  expect(fixed.html).not.toContain('先后顺序不符')
+  expect(fixed.html).not.toContain('新时间待确认')
+  expect(fixed.html).toContain('原截止时间“4月30日16点”不再生效')
+  expect(fixed.plan.error).toBe('')
+})
 
 describe('event times reflect the pending event decision', () => {
   const text = '入围团队请于5月10日14点至16点参加答辩。'

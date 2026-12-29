@@ -32,6 +32,14 @@ export function dailyHeadingScope() {
 export function timeQuestion(
   time: LocalTimeMatch, title: string, isEvent: boolean, evidenceIds: string[], ambiguities: RecognitionAmbiguity[],
 ) {
+  if (time.calendarIssue) {
+    if (time.isRangeEnd && ambiguities.some(a => a.field === '日期核对' && a.evidenceIds.includes(evidenceIds[0]))) return
+    ambiguities.push({
+      id: 'ambiguity-' + (ambiguities.length + 1), field: '日期核对', options: [], evidenceIds,
+      message: '“' + title + '”的“' + time.rawText + '”' + time.calendarIssue + '，请核对日期和时间。',
+    })
+    return
+  }
   if (time.yearMissing) {
     const id = time.calendarEvidence ? evidenceIds[evidenceIds.length - 1] : evidenceIds[0]
     if (ambiguities.some(a => a.field === '年份' && a.evidenceIds.includes(id))) return
