@@ -1,3 +1,4 @@
+import { canRoute, deliveryAction, deliveryRoute, labeledRoute, type DeliveryChannel } from './deliveryChannel'
 import { orderedAfter, orderedClauses, prerequisite } from './orderedActions'
 import { withdrawal, type WithdrawalNote } from './withdrawn'
 import { dailyHeadingScope, pendingVenue } from './uncertainFacts'
@@ -28,6 +29,8 @@ export interface ScopedAction extends LocalAction {
   venueNote?: string
   previousDates?: string[]
   reviewWithdrawal?: boolean
+  channel?: DeliveryChannel
+  channelReview?: string
   after?: { quote: string; title: string }
   materials: Attachment[]
 }
@@ -167,8 +170,21 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       previous.quote = source.slice(lastStart, piece.end).trim()
       continue
     }
+    const label = labeledRoute(line, previous?.channel)
+    if (label) {
+      if (previous && canRoute(previous) && previous.materials.length
+        && items.length === sentenceAt + 1 && /^[，,]\s*$/u.test(piece.breakBefore) && lastEnd === piece.start - piece.breakBefore.length) {
+        previous.channel = label.name ? { name: label.name, quote: line } : undefined
+        previous.channelReview = label.name ? undefined : line
+        lastEnd = piece.end
+        previous.quote = source.slice(lastStart, piece.end).trim()
+      }
+      continue
+    }
     const allTimes = extractLocalTimes(piece.text, referenceTime, zone, priorDate)
-    let text = withoutTimes(piece.subjectText ?? piece.text, allTimes)
+    const route = deliveryRoute(piece.subjectText ?? line, withoutTimes(piece.subjectText ?? piece.text, allTimes))
+    const channel = piece.revisedChannel ?? (route.name ? { name: route.name, quote: line } : undefined)
+    let text = route.text
     text = text.replace(/^(?:报名|提交|申请|答辩)(?:之)?前(?=请|须|应|需|先|务必)/u, '')
     const availability = /^(?:提交|填写|上传).{1,40}后(?:即|就)?可(?:以)?(?:查看|查询).{0,16}(?:进度|结果|状态)$/u.test(text)
     if (availability) text = text.slice(0, text.lastIndexOf('后'))
@@ -327,7 +343,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
         ? readAction(pendingDelivery[1] + pending.map(m => m.name).join('、'), true)
         : readLinkedAction(text, !!active.length || !!previousDates.length, inMeeting, linked)
     }
-    const action = (active.length === 1 || previousDates.length ? implicitDeadline(text, !!piece.subjectText || !!previousDates.length) : null) ?? resolveAction()
+    const parsedAction = (active.length === 1 || previousDates.length ? implicitDeadline(text, !!piece.subjectText || !!previousDates.length) : null) ?? resolveAction()
+    const action = parsedAction && deliveryAction(parsedAction, channel?.name)
     if (!action) {
       if (active.length === 2 && active[1].isRangeEnd && /^(?:请)?(?:于|在|从)?$/u.test(text)) {
         pendingInterval = { times: active, start: quoteStart }
@@ -361,6 +378,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const start = procedureDeadline && procedure ? procedure.start : header && bullet ? header.start : shared || linked || joined && conditional ? lastStart : eventInterval?.start ?? quoteStart
     const item: ScopedAction = {
       ...action, quote: source.slice(start, piece.end).trim(), times: eventInterval?.times ?? selectedTimes,
+      ...(route.review && canRoute(action) ? { channelReview: line } : {}),
+      ...(channel && canRoute(action) ? { channel } : {}),
       ...(availability ? { inferred: true } : {}),
       ...(ordered && action.kind === 'task' ? { after: { quote: previous.quote, title: previous.title } } : {}),
       optional, conditional, materials: [], ...(previousDates.length ? { previousDates } : {}),
@@ -374,7 +393,9 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       pending = []
       procedure = undefined
       if (!application && !bound && !listWithDeadline.length && !pendingDelivery && (submission.test(action.verb) || artifact.test(action.object))) {
-        item.materials.push(...attachments(action.object, quote, false))
+        // “提交作业” names a deliverable. A reception window alone names a procedure.
+        const assignment = !action.inferred && submission.test(action.verb) && action.object.endsWith('作业')
+        item.materials.push(...attachments(action.object, quote, false, assignment))
       }
     }
     items.push(item)

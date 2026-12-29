@@ -3036,6 +3036,21 @@ details.ignored-events article {
   font-size: 12px;
 }
 
+.material-copy > span,
+.recognition-entity-list label > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.material-copy .material-channel,
+.recognition-entity-list .material-channel {
+  display: block;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
 .material-list select {
   min-height: 38px;
   padding: 7px 28px 7px 10px;

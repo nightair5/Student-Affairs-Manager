@@ -52,6 +52,7 @@ export function flagExistingTasks(result: RecognitionResult, existing: Set<strin
 export function reviewRepeats(result: RecognitionResult) {
   const groups = lists(result)
   const tasks = groups.flat()
+  const byMaterial = new Map(result.materials.map(m => [m.tempId, m.submissionChannel]))
   const inbound = new Set([
     ...tasks.flatMap(t => t.parentTempId ? [...t.dependencyTempIds, t.parentTempId] : t.dependencyTempIds),
     ...result.materials.flatMap(m => m.relatedTaskTempIds),
@@ -74,7 +75,8 @@ export function reviewRepeats(result: RecognitionResult) {
       exact.add(key)
       keep.push(task)
       const dates = task.timePointTempIds.map(id => JSON.stringify(times.get(id) ?? id)).sort()
-      const subject = JSON.stringify([task.actionVerb, task.actionObject, dates, task.parentTempId])
+      const channels = [...new Set(task.materialTempIds.map(id => byMaterial.get(id)).filter(Boolean))].sort()
+      const subject = JSON.stringify([task.actionVerb, task.actionObject, dates, task.parentTempId, channels])
       if (!task.actionVerb || !task.actionObject) continue
       const prior = seen.get(subject) ?? []
       if (prior.length) {

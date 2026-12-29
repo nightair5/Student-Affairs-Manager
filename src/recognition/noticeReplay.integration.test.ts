@@ -33,9 +33,9 @@ async function capture(rawText: string) {
     const draft = reviewDraft(view.drafts.find(d => d.id === handle.draftId)!, canonical, view.recognitionFeedback, view.events)
     return { data, view: { ...view, drafts: view.drafts.map(d => d.id === draft.id ? draft : d) }, draft }
   }
-  async function confirm() {
+  async function confirm(itemId?: string) {
     const { data, view, draft } = await reopen()
-    const { selection, error } = reviewPlanInput(draft, view.events)
+    const { selection, error } = reviewPlanInput(draft, view.events, itemId)
     expect(error).toBe('')
     const plan = buildReviewPlan(data, draft.id, selection!)
     await commitDomainPlan(repo, plan, now)
@@ -51,10 +51,94 @@ async function capture(rawText: string) {
     const materials = final.materials.filter(m => !before.materials.some(old => old.id === m.id))
     expect(final.events).toEqual(before.events)
     expect(final.sourceVersions.some(v => v.rawText === rawText)).toBe(true)
-    return { tasks, times, materials, final }
+    const evidence = final.evidenceRefs.filter(ref => ref.sourceVersionId === handle.sourceVersionId)
+    function materialQuotes(material: typeof materials[number]) {
+      const ids = material.legacyData?.evidenceIds
+      if (!Array.isArray(ids) || !ids.length) throw new Error('Missing material evidence')
+      return ids.map(id => {
+        const quote = evidence.find(ref => ref.legacyData?.recognitionEvidenceId === id)?.quotedText
+        expect(quote).toBeTruthy()
+        expect(rawText).toContain(quote)
+        return quote
+      })
+    }
+    return { tasks, times, materials, final, evidence, materialQuotes }
   }
   return { before, repo, reopen, confirm }
 }
+
+describe('material delivery channels after confirming and reopening a notice', () => {
+  it.each([0, 1])('keeps same-name submissions separate when confirming item %i first', async index => {
+    const routes = [
+      { title: '上传报名表', channel: '学院网站', quote: '请在学院网站上传报名表' },
+      { title: '提交报名表', channel: '学院办公室', quote: '请将报名表交到学院办公室' },
+    ]
+    const { reopen, confirm } = await capture('请在学院网站上传报名表，请将报名表交到学院办公室。')
+    const { draft } = await reopen()
+    expect(draft.items.map(item => item.suggestion.title)).toEqual(routes.map(route => route.title))
+    const first = await confirm(draft.items[index].id)
+    expect(first.tasks).toMatchObject([{ title: routes[index].title }])
+    expect(first.materials).toMatchObject([{
+      name: '报名表', submissionChannel: routes[index].channel, relatedTaskIds: [first.tasks[0].id],
+    }])
+    expect(first.materialQuotes(first.materials[0])).toEqual([routes[index].quote])
+    const pending = (await reopen()).draft
+    expect(pending.status).toBe('部分确认')
+    expect(pending.items[1 - index].status).toBe('待确认')
+    const both = await confirm()
+    expect(both.tasks).toHaveLength(2)
+    expect(both.materials).toHaveLength(2)
+    expect(both.materials).toContainEqual(first.materials[0])
+    for (const route of routes) {
+      const task = both.tasks.find(item => item.title === route.title)!
+      const material = both.materials.find(item => item.relatedTaskIds.includes(task.id))!
+      expect(material).toMatchObject({ name: '报名表', submissionChannel: route.channel, relatedTaskIds: [task.id] })
+      expect(both.materialQuotes(material)).toEqual([route.quote])
+    }
+    expect((await reopen()).draft.status).toBe('已确认')
+  })
+
+  it('keeps the channel and its evidence on an attachment but not the next submission', async () => {
+    const { confirm } = await capture('请在教务系统中提交申请表并附上成绩单。另将授权书交至学院办公室。')
+    const { tasks, materials, materialQuotes } = await confirm()
+    const application = tasks.find(item => item.title === '提交申请表')!
+    const letter = tasks.find(item => item.title === '提交授权书')!
+    expect(tasks).toHaveLength(2)
+    expect(materials).toHaveLength(3)
+    for (const name of ['申请表', '成绩单']) {
+      const material = materials.find(item => item.name === name)!
+      expect(material).toMatchObject({ submissionChannel: '教务系统', relatedTaskIds: [application.id] })
+      expect(materialQuotes(material)).toContain('请在教务系统中提交申请表')
+      if (name === '成绩单') expect(materialQuotes(material)).toContain('附上成绩单')
+    }
+    const authorization = materials.find(item => item.name === '授权书')!
+    expect(authorization).toMatchObject({ submissionChannel: '学院办公室', relatedTaskIds: [letter.id] })
+    expect(materialQuotes(authorization)).toEqual(['另将授权书交至学院办公室'])
+  })
+
+  it('uses the corrected destination and retains both quotes without moving the deadline', async () => {
+    const { confirm } = await capture('请于9月8日17点前将报名表提交至学院邮箱，现改为教务系统。')
+    const { tasks, materials, times, materialQuotes } = await confirm()
+    expect(tasks).toMatchObject([{ title: '提交报名表' }])
+    expect(materials).toMatchObject([{ name: '报名表', submissionChannel: '教务系统', relatedTaskIds: [tasks[0].id] }])
+    expect(times).toMatchObject([{ normalizedValue: '2026-09-08T17:00:00+08:00', taskId: tasks[0].id }])
+    expect(materialQuotes(materials[0])).toEqual(expect.arrayContaining(['请于9月8日17点前将报名表提交至学院邮箱', '现改为教务系统']))
+  })
+
+  it.each([
+    ['请于9月8日17点前提交报名表。', '报名表', '请于9月8日17点前提交报名表'],
+    ['请通过教务系统或学院网站提交申请表。', '申请表', '教务系统或学院网站'],
+    ['请在教务系统提交报名表，提交渠道另行通知。', '报名表', '提交渠道另行通知'],
+  ])('does not fill an absent, ambiguous or deferred route in %s', async (content, name, wording) => {
+    const { reopen, confirm } = await capture(content)
+    const { draft } = await reopen()
+    expect(draft.recognitionResult?.materials).toMatchObject([{ name, submissionChannel: null }])
+    const { materials, evidence, tasks } = await confirm()
+    expect(tasks).toHaveLength(1)
+    expect(materials).toMatchObject([{ name, submissionChannel: null, relatedTaskIds: [tasks[0].id] }])
+    expect(evidence.some(ref => ref.quotedText?.includes(wording) && content.includes(ref.quotedText))).toBe(true)
+  })
+})
 
 describe('reviewing repeated and withdrawn clauses inside an existing workspace', () => {
   it('creates one graph on retry without reviving a withdrawn interval', async () => {

@@ -47,6 +47,7 @@ const materialStatusOptions: Array<{ value: MaterialStatus; label: string }> = [
 
 interface TaskDetailPanelProps {
   task: Task
+  channelsByMaterial?: ReadonlyMap<string, string>
   sources: Source[]
   onClose: () => void
   onComplete: (taskId: string) => void
@@ -57,6 +58,7 @@ interface TaskDetailPanelProps {
 
 export function TaskDetailPanel({
   task,
+  channelsByMaterial,
   sources,
   onClose,
   onComplete,
@@ -373,7 +375,9 @@ export function TaskDetailPanel({
                   >
                     <span className="material-copy">
                       <CheckCircle2 size={17} />
-                      {material.name}
+                      <span>{material.name}
+                        {channelsByMaterial?.has(material.id) && <small className="material-channel">提交至{channelsByMaterial.get(material.id)}</small>}
+                      </span>
                     </span>
                     <label>
                       <span className="sr-only">{material.name}状态</span>

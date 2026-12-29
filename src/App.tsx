@@ -1,8 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { DraftReviewPanel } from './components/DraftReviewPanel'
-import { IntakePanel } from './components/IntakePanel'
 import { OnboardingGuide } from './components/OnboardingGuide'
-import { PageLoadBoundary } from './components/PageLoadBoundary'
+import { PageLoadBoundary, PanelLoadBoundary } from './components/PageLoadBoundary'
 import { Sidebar } from './components/Sidebar'
 import { demoSources, demoTasks } from './data/demo'
 import { DashboardPage } from './pages/DashboardPage'
@@ -46,6 +45,7 @@ import {
 } from './lib/workspace'
 import type { CourseBlock, Event, ExtractionDraft, IntegrationState, KnowledgeSettings, MigrationRecord, PageId, ParsedSuggestion, Project, RecognitionFeedbackRecord, Source, Task, WorkPackage, WorkspaceData } from './types'
 
+const IntakePanel = lazy(() => import('./components/IntakePanel').then(module => ({ default: module.IntakePanel })))
 const TaskDetailPanel = lazy(() => import('./components/TaskDetailPanel').then(module => ({ default: module.TaskDetailPanel })))
 
 const enqueue = createReviewWrites(globalThis.window)
@@ -62,6 +62,8 @@ async function loadReviewWorkspace() {
   const taskRecords = new Map(persisted?.tasks.map(item => [item.id, item]))
   return {
     ...view,
+    channelsByMaterial: new Map(persisted?.materials.flatMap(material =>
+      material.submissionChannel ? [[material.id, material.submissionChannel] as const] : [])),
     tasks: view.tasks.map(task => reviewTask(task, taskRecords.get(task.id))),
     drafts: view.drafts.map(draft => reviewDraft(draft, records.get(draft.id), view.recognitionFeedback, view.events)),
   }
@@ -81,6 +83,7 @@ function App() {
   const [persistence] = useState(() => createReviewPersistence(canonicalWorkspaceRepository, view => workspaceRepository.save(view)))
   const [initialWorkspace] = useState(() => loadWorkspace(demoTasks, demoSources))
   const [currentPage, setCurrentPage] = useState<PageId>('today')
+  const [channelsByMaterial, setChannelsByMaterial] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [tasks, setTasks] = useState<Task[]>(initialWorkspace.tasks)
   const [sources, setSources] = useState<Source[]>(initialWorkspace.sources)
   const [drafts, setDrafts] = useState<ExtractionDraft[]>([])
@@ -127,8 +130,9 @@ function App() {
   const persistEdits = useCallback(() => persistence.save(workspace, { tasks, sources, drafts, projects }),
     [drafts, persistence, projects, sources, tasks, workspace])
 
-  const applyWorkspaceView = useCallback((saved: WorkspaceData) => {
+  const applyWorkspaceView = useCallback((saved: WorkspaceData & { channelsByMaterial?: ReadonlyMap<string, string> }) => {
     persistence.loaded(saved)
+    setChannelsByMaterial(saved.channelsByMaterial ?? new Map())
     setTasks(saved.tasks)
     setSources(saved.sources)
     setDrafts(saved.drafts)
@@ -666,6 +670,7 @@ function App() {
       return
     }
     persistence.loaded()
+    setChannelsByMaterial(new Map())
     setTasks([])
     setSources([])
     setDrafts([])
@@ -807,6 +812,7 @@ function App() {
           }))}
           onReplaceWorkspace={(record, endpoint) => {
             const imported = workspaceRepository.importJson(JSON.stringify(record.workspace))
+            setChannelsByMaterial(new Map())
             setTasks(imported.tasks)
             setSources(imported.sources)
             setDrafts(imported.drafts)
@@ -851,11 +857,13 @@ function App() {
       {notice && !selectedDraft && <div className="app-toast" role="status"><span>{notice.text}</span>{notice.restore && <button type="button" onClick={() => void handleArchiveDrafts(notice.restore ?? [], false)}>撤销</button>}{notice.undo && <button type="button" onClick={() => { notice.undo?.(); setNotice(null) }}>撤销</button>}<button type="button" onClick={() => setNotice(null)} aria-label="关闭提示">×</button></div>}
 
       {intakeOpen && (
-        <IntakePanel
-          onClose={() => setIntakeOpen(false)}
-          onSubmitIntake={handleIntakeInput}
-          smartExtractionStatus={smartExtractionStatus}
-        />
+        <PanelLoadBoundary label="录入面板" onClose={() => setIntakeOpen(false)}>
+          <IntakePanel
+            onClose={() => setIntakeOpen(false)}
+            onSubmitIntake={handleIntakeInput}
+            smartExtractionStatus={smartExtractionStatus}
+          />
+        </PanelLoadBoundary>
       )}
       {selectedDraft && (
         <DraftReviewPanel
@@ -915,25 +923,18 @@ function App() {
         />
       )}
       {selectedTask && (
-        <PageLoadBoundary key={selectedTask.id} onRetry={() => window.location.reload()} failure={retry => (
-          <div className="app-toast" role="alert">
-            <span>任务详情未能载入，请检查网络后重新加载。</span>
-            <button type="button" onClick={retry}>重新加载</button>
-            <button type="button" onClick={() => setSelectedTaskId(null)}>关闭</button>
-          </div>
-        )}>
-          <Suspense fallback={<div className="workspace-status" role="status">正在打开任务详情…</div>}>
-            <TaskDetailPanel
-              task={selectedTask}
-              sources={sources}
-              onClose={() => setSelectedTaskId(null)}
-              onComplete={handleComplete}
-              onUpdate={handleUpdateTask}
-              notificationPermission={notificationPermission}
-              onRequestNotificationPermission={handleRequestNotificationPermission}
-            />
-          </Suspense>
-        </PageLoadBoundary>
+        <PanelLoadBoundary key={selectedTask.id} label="任务详情" onClose={() => setSelectedTaskId(null)}>
+          <TaskDetailPanel
+            task={selectedTask}
+            channelsByMaterial={channelsByMaterial}
+            sources={sources}
+            onClose={() => setSelectedTaskId(null)}
+            onComplete={handleComplete}
+            onUpdate={handleUpdateTask}
+            notificationPermission={notificationPermission}
+            onRequestNotificationPermission={handleRequestNotificationPermission}
+          />
+        </PanelLoadBoundary>
       )}
       {guideOpen && <OnboardingGuide onClose={() => {
         markOnboardingComplete()

@@ -1,3 +1,4 @@
+import { revisedDelivery, type DeliveryChannel } from './deliveryChannel'
 import { isBackground, readAction, revisionPattern, type LocalAction } from './localActions'
 import type { LocalTimeMatch } from './localTime'
 
@@ -21,7 +22,7 @@ const adjacent = (piece?: Clause) => piece && /^[，,][ \t]*$/u.test(piece.break
  * look back past intervening statements or into another sentence. */
 export function correctionClauses<T extends Clause>(source: string, pieces: T[], readTimes: ReadTimes,
   withoutTimes: (text: string, times: LocalTimeMatch[]) => string) {
-  const result: Array<T & { subjectText?: string; withdrawn?: boolean; oldNote?: string }> = []
+  const result: Array<T & { subjectText?: string; revisedChannel?: DeliveryChannel; withdrawn?: boolean; oldNote?: string }> = []
   for (let i = 0; i < pieces.length; i++) {
     const first = pieces[i]
     const next = pieces[i + 1]
@@ -42,6 +43,7 @@ export function correctionClauses<T extends Clause>(source: string, pieces: T[],
     const hasOldClause = (postponed && isOldNote || retiredTime && firstTimes.length) && adjacent(pieces[i + 2])
     let end = hasOldClause ? i + 1 : i
     let cancelled = false
+    let revisedChannel: DeliveryChannel | undefined
     if (postponed || firstTimes.length) {
       const firstText = withoutTimes(first.text, firstTimes)
       const subject = (implicitDeadline(firstText, true) ?? readAction(firstText, true))?.object.replace(/^参加/u, '')
@@ -51,7 +53,12 @@ export function correctionClauses<T extends Clause>(source: string, pieces: T[],
         const label = withoutTimes(part, times)
         const rest = subject && label.startsWith(subject) ? label.slice(subject.length) : label
         if (!times.length && withdrawn.test(rest)) { cancelled = true; end++; break }
-        if (!times.length || !continuation.test(rest)) break
+        if (!times.length) break
+        if (!continuation.test(rest)) {
+          const channel = times.length === 1 && revisedDelivery(first.text, firstText, part, rest)
+          if (!channel) break
+          revisedChannel = channel
+        }
         end++
       }
     }
@@ -60,7 +67,7 @@ export function correctionClauses<T extends Clause>(source: string, pieces: T[],
       continue
     }
     const last = pieces[end]
-    result.push({ ...first, text: source.slice(first.start, last.end), end: last.end, subjectText: first.text, withdrawn: cancelled })
+    result.push({ ...first, text: source.slice(first.start, last.end), end: last.end, subjectText: first.text, revisedChannel, withdrawn: cancelled })
     i = end
   }
   return result

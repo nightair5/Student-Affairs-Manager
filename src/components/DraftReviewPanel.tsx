@@ -119,16 +119,6 @@ export function DraftReviewPanel({ onArchive, onApplyReplyDeadline, feedback, on
     || remainingEvents.some(event => [event.startTimePointTempId, event.endTimePointTempId].includes(point.tempId))) ?? []
   const reasons = recognition?.quality.reviewReasons.filter(reason =>
     recognition.modelName !== 'local-rules' || reason !== '存在模糊日期或时间' || pendingPoints.some(point => point.needsConfirmation)) ?? []
-  const pendingEvidence = new Set([...pendingPoints, ...remainingEvents].flatMap(item => item.evidenceIds))
-  const notes = recognition?.ambiguities.filter(note => note.field === '取消说明' || note.field === '办理材料' ||
-    ['原截止时间', '原活动时间', '日程月份', '活动地点', '会前材料', '结果公布时间', '结果发布时间'].includes(note.field)
-    && (!/^结果/u.test(note.field) || pendingPoints.some(point => point.type === 'result_announcement'
-      && !point.normalizedValue && point.evidenceIds.some(id => note.evidenceIds.includes(id))))
-    && note.evidenceIds.some(id => pendingEvidence.has(id))) ?? []
-  const informational = !handled && !pendingCount && !!recognition
-  const checklist = informational && notes.some(note => note.field === '办理材料')
-  const onlyWithdrawn = informational && notes.some(note => note.field === '取消说明')
-  const emptyTitle = onlyWithdrawn ? '原通知事项已取消' : checklist ? '办理材料说明' : '未识别出明确行动'
   const taskMeta = new Map(recognition
     ? [
         ...recognition.standaloneTasks,
@@ -138,6 +128,18 @@ export function DraftReviewPanel({ onArchive, onApplyReplyDeadline, feedback, on
         ]),
       ].map((task) => [task.tempId, task] as const)
     : [])
+  const channelEvidence = new Set(pending.flatMap(item => taskMeta.get(item.suggestion.id)?.evidenceIds ?? []))
+  const pendingEvidence = new Set([...pendingPoints, ...remainingEvents].flatMap(item => item.evidenceIds))
+  const notes = recognition?.ambiguities.filter(note => note.field === '取消说明' || note.field === '办理材料' ||
+    note.field === '提交渠道' && note.evidenceIds.some(id => channelEvidence.has(id)) ||
+    ['原截止时间', '原活动时间', '日程月份', '活动地点', '会前材料', '结果公布时间', '结果发布时间'].includes(note.field)
+    && (!/^结果/u.test(note.field) || pendingPoints.some(point => point.type === 'result_announcement'
+      && !point.normalizedValue && point.evidenceIds.some(id => note.evidenceIds.includes(id))))
+    && note.evidenceIds.some(id => pendingEvidence.has(id))) ?? []
+  const informational = !handled && !pendingCount && !!recognition
+  const checklist = informational && notes.some(note => note.field === '办理材料')
+  const onlyWithdrawn = informational && notes.some(note => note.field === '取消说明')
+  const emptyTitle = onlyWithdrawn ? '原通知事项已取消' : checklist ? '办理材料说明' : '未识别出明确行动'
   const groupedItemIds = new Set<string>()
   const renderItem = (item: DraftItem, index: number, milestoneTempId?: string) => {
     groupedItemIds.add(item.suggestion.id)
@@ -220,6 +222,8 @@ export function DraftReviewPanel({ onArchive, onApplyReplyDeadline, feedback, on
             <h3>材料</h3>
             {pendingMaterials.map(material => {
               const evidence = recognition.evidence.find(entry => material.evidenceIds.includes(entry.id))
+              const checkChannel = material.submissionChannel && !recognition.evidence.some(entry =>
+                material.evidenceIds.includes(entry.id) && entry.quote.replace(/\s/gu, '').includes(material.name.replace(/\s/gu, '')))
               const enabled = material.relatedTaskTempIds.some(id => selectedPending.some(item => item.suggestion.id === id))
               const group = groups.find(options => options.some(option => option.tempId === material.tempId))
               const constraints = [
@@ -228,6 +232,9 @@ export function DraftReviewPanel({ onArchive, onApplyReplyDeadline, feedback, on
               return <label key={material.tempId}>
                 <input type={group ? 'radio' : 'checkbox'} name={group && 'choice-' + group[0].tempId} disabled={!enabled} checked={enabled && material.selected !== false} onChange={event => onToggleRecognitionEntity('material', material.tempId, event.target.checked)} />
                 <span><strong>{material.name}{group ? ' · 选一项' : !material.required && ' · 按需勾选'}</strong>
+                  {material.submissionChannel && <small className="material-channel">
+                    提交至{material.submissionChannel}{checkChannel && '，请核对材料名称和去向'}
+                  </small>}
                   <small>{!enabled ? '请先勾选对应任务' : !material.required && evidence ? evidence.quote : constraints || (evidence ? '具体要求请回看原文' : '手动补充')}</small>
                 </span>
               </label>

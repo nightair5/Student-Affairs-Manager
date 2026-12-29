@@ -1,4 +1,4 @@
-import { Component, type ReactNode } from 'react'
+import { Component, Suspense, type ReactNode } from 'react'
 import { AlertTriangle, RefreshCw } from 'lucide-react'
 
 interface PageLoadBoundaryProps {
@@ -36,4 +36,24 @@ export class PageLoadBoundary extends Component<PageLoadBoundaryProps, PageLoadB
       </main>
     )
   }
+}
+
+export function PanelLoadBoundary({ children, label, onClose }: {
+  children: ReactNode
+  label: string
+  onClose: () => void
+}) {
+  return (
+    <PageLoadBoundary onRetry={() => window.location.reload()} failure={retry => (
+      <div className="app-toast" role="alert">
+        <span>{label}未能载入，请检查网络后重新加载。</span>
+        <button type="button" onClick={retry}>重新加载</button>
+        <button type="button" onClick={onClose}>关闭</button>
+      </div>
+    )}>
+      <Suspense fallback={<div className="workspace-status" role="status">正在打开{label}…</div>}>
+        {children}
+      </Suspense>
+    </PageLoadBoundary>
+  )
 }

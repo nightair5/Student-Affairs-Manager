@@ -64,10 +64,15 @@ export function localGraph(input: RecognitionInput) {
       ambiguities.push({ id: 'ambiguity-' + (ambiguities.length + 1), field, options: [], evidenceIds,
         message: '“' + action.title + '”的时间已更正，' + field + '“' + action.previousDates.join('、').slice(0, 180) + '”不再生效，' + current + '。' })
     }
+    if (action.channelReview) ambiguities.push({
+      id: 'ambiguity-' + (ambiguities.length + 1), field: '提交渠道', options: [],
+      message: '“' + action.title + '”的提交渠道有多个选项或尚未明确，请核对原文。', evidenceIds: [...new Set([cite(action.channelReview), ...evidenceIds])],
+    })
+    const channel = action.channel && action.channel.quote.slice(0, 500).includes(action.channel.name) ? action.channel : undefined
     const itemMaterials = action.materials.slice(0, Math.min(20, 60 - materials.length)).map((item, index) => ({
       tempId: 'material-' + (materials.length + index + 1), name: item.name, required: !item.conditional,
-      formatRequirements: [...new Set(item.format)].slice(0, 10), namingRequirements: item.naming ?? [], quantity: null, submissionChannel: null,
-      relatedTaskTempIds: [taskId], evidenceIds: [cite(item.quote)], confidence: 0.8, selected: selected && !item.conditional,
+      formatRequirements: [...new Set(item.format)].slice(0, 10), namingRequirements: item.naming ?? [], quantity: null, submissionChannel: channel?.name ?? null,
+      relatedTaskTempIds: [taskId], evidenceIds: [...new Set([cite(item.quote), ...(channel ? [cite(channel.quote)] : [])])], confidence: 0.8, selected: selected && !item.conditional,
     }))
     if (itemMaterials.length < action.materials.length) overflow = true
     materials.push(...itemMaterials)
