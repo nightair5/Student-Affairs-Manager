@@ -1,3 +1,4 @@
+import { suppliesDeliveryTime, windowSubject, windowTitle } from './deliveryWindow'
 import { canRoute, deliveryAction, deliveryRoute, labeledRoute, type DeliveryChannel } from './deliveryChannel'
 import { orderedAfter, orderedClauses, prerequisite } from './orderedActions'
 import { withdrawal, type WithdrawalNote } from './withdrawn'
@@ -66,7 +67,8 @@ function resolveDeliveryLabel(action: ScopedAction, text: string, list: Attachme
     || action.materials[0].format.length || action.materials[0].conditional
     || !/^(?:提交|上传|交付|报送|递交|交|上交)$/u.test(action.verb) || list.some(item => item.conditional)) return
   const label = action.object.replace(/^(?:通知|提示|提醒|说明)[：:]/u, '')
-  const delivery = action.inferred && label.endsWith('交付') && /^交付(?:内容|物|件)/u.test(text)
+  const delivery = action.inferred && (label.endsWith('交付') || /交付(?:期限|截止)/u.test(action.quote))
+    && /^交付(?:内容|物|件)/u.test(text)
   const category = label.match(/^(.+)材料$/u)?.[1]
   if (!delivery && !(category && list.some(item => item.name.startsWith(category)))) return
   const object = text.match(/^(?:交付(?:内容|物|件))?(?:包括|包含|含|为|是)[：:]?(.+)$/u)?.[1]
@@ -344,7 +346,11 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
         : readLinkedAction(text, !!active.length || !!previousDates.length, inMeeting, linked)
     }
     const parsedAction = (active.length === 1 || previousDates.length ? implicitDeadline(text, !!piece.subjectText || !!previousDates.length) : null) ?? resolveAction()
-    const action = parsedAction && deliveryAction(parsedAction, channel?.name)
+    const assignmentName = parsedAction?.inferred && parsedAction.verb === '提交' && active.length === 1
+      ? windowSubject(text) : undefined
+    const action = assignmentName && parsedAction
+      ? { ...parsedAction, title: parsedAction.verb + assignmentName, object: assignmentName }
+      : parsedAction && deliveryAction(parsedAction, channel?.name)
     if (!action) {
       if (active.length === 2 && active[1].isRangeEnd && /^(?:请)?(?:于|在|从)?$/u.test(text)) {
         pendingInterval = { times: active, start: quoteStart }
@@ -398,9 +404,19 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
         item.materials.push(...attachments(action.object, quote, false, assignment))
       }
     }
+    const inheritsWindow = previous && !removed.has(previous) && lastEnd === piece.start - piece.breakBefore.length
+      && /^[，,]\s*$/u.test(piece.breakBefore) && piece.end - lastStart <= 450
+      && suppliesDeliveryTime(previous, item, text)
+    if (inheritsWindow) {
+      item.times = previous.times
+      item.title = windowTitle(previous.object, item)
+      item.quote = source.slice(lastStart, piece.end).trim()
+      items.pop()
+    } else {
+      lastStart = start
+    }
     items.push(item)
     conditionStart = undefined
-    lastStart = start
     lastEnd = piece.end
   }
   return bindEventContext(source, items.filter(item => !removed.has(item)), readTimes)

@@ -67,6 +67,20 @@ async function capture(rawText: string) {
   return { before, repo, reopen, confirm }
 }
 
+it('saves one stated delivery with the time from the heading and both concrete materials', async () => {
+  const raw = '实验作业的受理截止时刻为9月11日18点，请通过教学平台上传源代码和说明文档。'
+  const { confirm, reopen } = await capture(raw)
+  const { draft } = await reopen()
+  expect(draft.items).toHaveLength(1)
+  const { tasks, times, materials, evidence } = await confirm()
+  expect(tasks).toMatchObject([{ title: '上传源代码和说明文档' }])
+  expect(times).toMatchObject([{ normalizedValue: '2026-09-11T18:00:00+08:00', taskId: tasks[0].id }])
+  expect(materials).toMatchObject(['源代码', '说明文档'].map(name => ({
+    name, submissionChannel: '教学平台', relatedTaskIds: [tasks[0].id],
+  })))
+  expect(evidence.some(ref => ref.quotedText === raw.slice(0, -1))).toBe(true)
+})
+
 describe('material delivery channels after confirming and reopening a notice', () => {
   it.each([0, 1])('keeps same-name submissions separate when confirming item %i first', async index => {
     const routes = [
