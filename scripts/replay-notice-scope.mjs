@@ -1,43 +1,13 @@
 // Run from the repository root with npx --no-install vite-node scripts/replay-notice-scope.mjs
 // Synthetic local regressions only. No connection to a provider, workspace or evaluation dataset.
 import assert from 'node:assert/strict'
-import { buildLocalRecognition } from '../src/recognition/pipeline.ts'
-import { tasksOf } from '../src/recognition/reviewFacts.ts'
+import { product, quoted, replay } from './notice-replay-utils.mjs'
 
 const verbs = ['交', '提交', '上交', '上传']
 const forms = ['报名表', '成绩单', '调研报告', '申请书', '登记表', '作品集']
 const joins = ['和', '、', '及']
 const orders = [false, true]
-const sizes = new Map()
-const failures = []
-let total = 0
-
-function check(section, source, verify) {
-  sizes.set(section, (sizes.get(section) ?? 0) + 1)
-  total++
-  try {
-    const result = buildLocalRecognition({
-      sourceType: 'text', sourceTitle: '匿名通知', content: source, projects: [], tasks: [],
-      referenceTime: new Date('2026-03-08T00:00:00Z'), timezone: 'Asia/Shanghai',
-    })
-    assert.ok(result.evidence.every(ref => source.includes(ref.quote)), '引文与原文不符')
-    verify({ ...result, tasks: tasksOf(result) })
-  } catch (error) {
-    failures.push({ section, source, error: String(error.message).slice(0, 250) })
-  }
-}
-
-// Only count a scenario as passing when its own assertions and source checks all pass.
-function* product(first, ...rest) {
-  for (const value of first) {
-    if (!rest.length) yield [value]
-    else for (const tail of product(...rest)) yield [value, ...tail]
-  }
-}
-
-function quoted(result, row, text) {
-  return result.evidence.some(e => row.evidenceIds.includes(e.id) && e.quote.includes(text))
-}
+const { check, report } = replay()
 
 function handoff(result, title, name, value, selected = true, timeSelected = selected) {
   const task = result.tasks.find(t => t.title === title)
@@ -280,12 +250,4 @@ for (const [verb, a, formats, [left, right], style, mode] of product(
   })
 }
 
-for (const [section, count] of sizes) {
-  const failed = failures.filter(row => row.section === section)
-  console.log(section, count - failed.length, '/', count)
-  for (const sample of failed.slice(0, 3)) console.error(JSON.stringify(sample))
-}
-console.log('合成组合通过', total - failures.length, '/', total)
-assert.deepEqual([...sizes.values()], [2304, 1584, 1600, 2880, 840, 1800, 2160, 1296, 288, 864])
-assert.equal(total, 15616)
-if (failures.length) process.exitCode = 1
+report([2304, 1584, 1600, 2880, 840, 1800, 2160, 1296, 288, 864], 15616)
