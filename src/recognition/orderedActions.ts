@@ -9,6 +9,14 @@ import { noticeActor, roleHeading } from './noticeActor'
 
 type Clause = { text: string; start: number; end: number; breakBefore: string }
 
+// Year ambiguity affects scheduling, not which document an explicit
+// action refers to. Both clauses must still have their own calendar date.
+function pendingYearPair(a?: ScopedAction['times'][number], b?: ScopedAction['times'][number]) {
+  return !!a?.hasDate && !!b?.hasDate && !!(a.yearMissing || b.yearMissing)
+    && [a, b].every(t => !t.proposed && !t.calendarIssue && !t.isRangeEnd
+      && (t.yearMissing || !t.needsConfirmation && !!t.normalizedValue))
+}
+
 // A bare second clock can borrow the date only when the two clock times
 // establish a clear order. Never move a reversed clock to tomorrow silently.
 function handoffClock(first: LocalTimeMatch | undefined, later: LocalTimeMatch | undefined, text: string) {
@@ -57,6 +65,7 @@ export function earlierForms(source: string, readTimes: (s: string) => LocalTime
     const [first] = times
     if (times.length !== 1) return [item]
     const left = (head.slice(0, first.start) + '@' + head.slice(first.end)).replace(/\s+/gu, '')
+    const pendingYear = pendingYearPair(first, later)
     const clock = handoffClock(first, later, clause)
     const right = clause.replace(clock?.rawText ?? later.rawText, '@').replace(/\s+/gu, '')
     const quote = source.slice(start, end).trim()
@@ -75,9 +84,10 @@ export function earlierForms(source: string, readTimes: (s: string) => LocalTime
     if (!ending || !/^(?:请(?:大家)?|务必|必须|须|应|需|先)*(?:于|在)?@(?:之?前)?(?:先)?$/u.test(left.slice(0, ending.index))
       || label === right || !(label === target || item.channel && (label === target + '至' + item.channel.name || label === target + '到' + item.channel.name))
       || !/^\s*(?:[。！!；;\r\n]|$)/u.test(source.slice(cursor, cursor + 12)) || items.length + added >= 20
-      || !first.hasDate || !later.hasDate && !clock || first.needsConfirmation || later.needsConfirmation || later.proposed
-      || !first.normalizedValue || !later.normalizedValue || !clock && first.normalizedValue >= later.normalizedValue
-      || first.normalizedValue.slice(0, 10) === later.normalizedValue.slice(0, 10) && (!first.hasClock || !later.hasClock)) return [item]
+      || !first.hasDate || !later.hasDate && !clock || later.proposed) return [item]
+    if (!pendingYear && (first.needsConfirmation || later.needsConfirmation || !first.normalizedValue || !later.normalizedValue
+      || !clock && first.normalizedValue >= later.normalizedValue
+      || first.normalizedValue.slice(0, 10) === later.normalizedValue.slice(0, 10) && (!first.hasClock || !later.hasClock))) return [item]
     const rawText = first.rawText + (head.slice(first.end).match(/^\s*(?:之前|前)/u)?.[0] ?? '')
     const verb = fillVerb(ending[0])
     const title = verb + name
@@ -123,7 +133,8 @@ export function formHandoff(first: ScopedAction, text: string, join: string, tim
     ? text.slice(0, -destination.length - 1) : text
   const [a] = first.times
   const [b] = times
-  if (a?.needsConfirmation || b?.needsConfirmation || a?.proposed || b?.proposed) return
+  const pendingYear = pendingYearPair(a, b)
+  if (!pendingYear && (a?.needsConfirmation || b?.needsConfirmation || a?.proposed || b?.proposed)) return
   const clock = handoffClock(a, b, body)
   const predicate = tail.replace(/^并(?:且|同时)?/u, '').replace(stepPrefix, '')
   const statement = clock?.rawText.startsWith('当天') ? predicate.replace(/^当天(?:之?前)?/u, '') : predicate
@@ -133,10 +144,10 @@ export function formHandoff(first: ScopedAction, text: string, join: string, tim
   const verb = match?.[1] ?? '打印'
   // Printing cannot share a delivery predicate or a guessed time. Its
   // deadline must be later than filling and earlier than the hand-in.
-  if ((print || printed) && (!a?.normalizedValue || !b?.normalizedValue || a.normalizedValue >= b.normalizedValue
+  if (!pendingYear && (print || printed) && (!a?.normalizedValue || !b?.normalizedValue || a.normalizedValue >= b.normalizedValue
     || a.normalizedValue.slice(0, 10) === b.normalizedValue.slice(0, 10) && (!a.hasClock || !b.hasClock))) return
   const shared = !b ? !a || join.startsWith('并') : !clock && !!a?.normalizedValue && a.normalizedValue === b.normalizedValue
-  if (b && !clock && (!b.normalizedValue || a?.normalizedValue && b.normalizedValue < a.normalizedValue)) return
+  if (!pendingYear && b && !clock && (!b.normalizedValue || a?.normalizedValue && b.normalizedValue < a.normalizedValue)) return
   const action: LocalAction = { kind: 'task', verb, object: first.object, title: verb + first.object }
   return { action, shared, clock }
 }
