@@ -78,6 +78,11 @@ export function TaskDetailPanel({
     task.sourceIds.includes(source.id),
   )
 
+  const description = task.description.trim()
+  const isExcerpt = description && linkedSources.some(source =>
+    (source.rawText ?? source.content ?? source.contentPreview).includes(description),
+  )
+
   useDialogFocusTrap(panelRef, onClose)
 
   const handleSave = (event: FormEvent) => {
@@ -357,8 +362,11 @@ export function TaskDetailPanel({
           <section className="detail-section next-step-section">
             <span>下一步动作</span>
             <h3>{task.nextAction}</h3>
-            <p>{task.description}</p>
           </section>
+          {description && <section className="task-description">
+            <h3>{isExcerpt ? '原文摘录' : '任务说明'}</h3>
+            {isExcerpt ? <blockquote>{description}</blockquote> : <p>{description}</p>}
+          </section>}
 
           <section className="detail-section">
             <div className="detail-section-title">
@@ -527,7 +535,9 @@ export function TaskDetailPanel({
                 </div>
               ))
             ) : (
-              <p className="muted-copy">这是手动创建的任务，没有关联来源。</p>
+              <p className="muted-copy">
+                {task.sourceIds.length ? '暂时找不到关联的来源。' : '这是手动创建的任务，没有关联来源。'}
+              </p>
             )}
           </section>
 

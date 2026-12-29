@@ -3013,7 +3013,7 @@ details.ignored-events article {
 
 .next-step-section > span {
   color: var(--green);
-  font-size: 9px;
+  font-size: 13px;
   font-weight: 700;
 }
 
@@ -3022,11 +3022,28 @@ details.ignored-events article {
   font-size: 17px;
 }
 
-.next-step-section p {
+.task-description {
+  margin-top: 16px;
+  overflow-wrap: anywhere;
+}
+
+.task-description h3 {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+
+.task-description p,
+.task-description blockquote {
   margin: 0;
   color: var(--ink-soft);
-  font-size: 10px;
-  line-height: 1.75;
+  font-size: 14px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
+
+.task-description blockquote {
+  border-left: 2px solid var(--line);
+  padding-left: 12px;
 }
 
 .detail-section-title {
