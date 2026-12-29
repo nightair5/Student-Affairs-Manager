@@ -64,6 +64,31 @@ function HistoryChange({ entry }: { entry: Task['history'][number] }) {
   </>
 }
 
+function DeadlineFields({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const local = !value || isDateOnly(value) ? value : toDateTimeLocalValue(new Date(value))
+  const [day, clock = ''] = local.split('T')
+  return <>
+    <label className="field">
+      <span>截止日期（选填）</span>
+      <input type="date" value={day} onChange={event => {
+        const date = event.target.value
+        onChange(date && clock ? date + 'T' + clock : date)
+      }} />
+    </label>
+    <label className="field">
+      <span>截止时刻（选填）</span>
+      <input type="time" value={clock} disabled={!day} onChange={event => {
+        const time = event.target.value
+        onChange(time ? day + 'T' + time : day)
+      }} />
+    </label>
+    <div className="field span-2">
+      <small>只填日期时不指定具体时刻。这里仅修改本任务，材料的原期限和提醒时间不变。</small>
+      {day && <button className="text-button" type="button" onClick={() => onChange('')}>清除本任务的截止时间</button>}
+    </div>
+  </>
+}
+
 interface TaskDetailPanelProps {
   task: Task
   stageTitle?: string
@@ -229,7 +254,10 @@ export function TaskDetailPanel({
             <button
               className={editing ? 'detail-edit-button active' : 'detail-edit-button'}
               type="button"
-              onClick={() => setEditing((value) => !value)}
+              onClick={() => {
+                setDraft(task)
+                setEditing(value => !value)
+              }}
             >
               <Edit3 size={16} />
               {editing ? '取消编辑' : '编辑'}
@@ -291,17 +319,7 @@ export function TaskDetailPanel({
                     ))}
                   </select>
                 </label>
-                <label className="field">
-                  <span>截止时间{isDateOnly(draft.deadline) && '（原文仅注明日期）'}</span>
-                  <input
-                    type={isDateOnly(draft.deadline) ? 'date' : 'datetime-local'}
-                    value={isDateOnly(draft.deadline) || !draft.deadline ? draft.deadline : toDateTimeLocalValue(new Date(draft.deadline))}
-                    onChange={(event) =>
-                      setDraft({ ...draft, deadline: event.target.value })
-                    }
-                    required={Boolean(task.deadline)}
-                  />
-                </label>
+                <DeadlineFields value={draft.deadline} onChange={deadline => setDraft({ ...draft, deadline })} />
                 <label className="field">
                   <span>优先级</span>
                   <select

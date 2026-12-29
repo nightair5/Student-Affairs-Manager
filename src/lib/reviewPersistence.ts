@@ -1,5 +1,6 @@
 import { mergeLegacyViewIntoWorkspaceV8 } from '../domain/v2/legacyView'
 import type { CanonicalWorkspaceRepository } from '../domain/v2/repository'
+import { updatedTimePoints } from './reviewDeadlines'
 import { appendTaskEdits } from './taskEditHistory'
 import type { WorkspaceData } from '../types'
 
@@ -74,6 +75,7 @@ export function createReviewPersistence(
           const updates = new Map(merged.materials.map(item => [item.id, item]))
           return {
             ...merged, sourceVersions: current.sourceVersions,
+            timePoints: updatedTimePoints(current, previous.rows.tasks, rows.tasks),
             historyRecords: tasks.length ? appendTaskEdits(current, previous.rows.tasks, rows.tasks) : current.historyRecords,
             materials: current.materials.map(item => children.materials.has(item.id) ? updates.get(item.id) ?? item : item),
           }

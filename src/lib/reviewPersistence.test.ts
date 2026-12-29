@@ -3,6 +3,7 @@ import { createGoldenWorkspaceV8 } from '../domain/v2/fixtures'
 import { workspaceV8ToLegacyView } from '../domain/v2/legacyView'
 import { CanonicalWorkspaceRepository, MemoryWorkspaceRecordStore } from '../domain/v2/repository'
 import type { WorkspaceData } from '../types'
+import { withReviewDeadlines } from './reviewDeadlines'
 import { createReviewPersistence } from './reviewPersistence'
 import { withMaterialEdits } from './taskEditHistory'
 import { snoozeUntilTomorrow, updateTaskWithHistory } from './taskUpdates'
@@ -206,4 +207,36 @@ it('reads back an unpinned task and both sides of a snooze after reload', async 
   const cleared = await save(updateTaskWithHistory(undo, { pinnedUntil: undefined }))
   expect(cleared.pinnedUntil).toBeUndefined()
   expect(cleared.history.slice(original.history.length)).toHaveLength(6)
+})
+
+describe('confirmed task date changes through review persistence', () => {
+  it.each(['task-1', 'task-1-sub', 'task-4'])('adds, clears and restores a deadline on %s without changing another owner', async id => {
+    const { rows, before, writer, repository } = await setup()
+    before.timePoints[0].relatedTaskIds.push('task-1-sub')
+    before.materials[0].relatedTaskIds.push('task-1-sub')
+    await repository.save(before)
+    let current = workspaceV8ToLegacyView(before)
+    current.tasks = withReviewDeadlines(current.tasks, before.timePoints)
+    const original = current.tasks
+    writer.loaded(current)
+    for (const [i, deadline] of ['2027-01-30T14:30', '', '2027-02-01', '2027-02-01T10:15'].entries()) {
+      const tasks = current.tasks.map(t => t.id !== id ? t : updateTaskWithHistory(t, { deadline }, editedAt))
+      const edited = { ...current, tasks }
+      await writer.save(render(edited), edited)
+      await writer.save(render(edited), edited)
+      const saved = (await repository.load())!
+      current = workspaceV8ToLegacyView(saved)
+      current.tasks = withReviewDeadlines(current.tasks, saved.timePoints)
+      const task = current.tasks.find(t => t.id === id)!
+      expect(task.deadline).toBe(deadline)
+      expect(task.history).toHaveLength(rows.tasks.find(t => t.id === id)!.history.length + i + 1)
+      expect(current.tasks.filter(t => t.id !== id).map(t => t.deadline))
+        .toEqual(original.filter(t => t.id !== id).map(t => t.deadline))
+      expect(saved.materials).toEqual(before.materials)
+      expect(saved.timePoints.find(p => p.id === before.timePoints[0].id)).toEqual(before.timePoints[0])
+      expect(saved.timePoints.filter(p => p.legacyData?.reviewDeadlineFor === id)).toHaveLength(1)
+      expect(saved.reminderRecords).toEqual(before.reminderRecords)
+      writer.loaded(current)
+    }
+  })
 })

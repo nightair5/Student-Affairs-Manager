@@ -11,6 +11,7 @@ import {
   type BrowserNotificationPermission,
 } from './lib/notifications'
 import { openWorkspace } from './lib/openWorkspace'
+import { withReviewDeadlines } from './lib/reviewDeadlines'
 import { withMaterialEdits } from './lib/taskEditHistory'
 import { snoozeUntilTomorrow, updateTaskWithHistory } from './lib/taskUpdates'
 import { createIntakeResult, type IntakeInput } from './lib/intake'
@@ -58,12 +59,13 @@ async function loadReviewWorkspace() {
   const persisted = await canonicalWorkspaceRepository.load()
   const records = new Map(persisted?.extractionDrafts.map(item => [item.id, item]))
   const taskRecords = new Map(persisted?.tasks.map(item => [item.id, item]))
+  const tasks = persisted ? withReviewDeadlines(view.tasks, persisted.timePoints) : view.tasks
   return {
     ...view,
     ...confirmedContext(persisted),
     channelsByMaterial: new Map(persisted?.materials.flatMap(material =>
       material.submissionChannel ? [[material.id, material.submissionChannel] as const] : [])),
-    tasks: withMaterialEdits(view.tasks, persisted?.historyRecords).map(task => reviewTask(task, taskRecords.get(task.id))),
+    tasks: withMaterialEdits(tasks, persisted?.historyRecords).map(task => reviewTask(task, taskRecords.get(task.id))),
     drafts: view.drafts.map(draft => reviewDraft(draft, records.get(draft.id), view.recognitionFeedback, view.events)),
   }
 }
