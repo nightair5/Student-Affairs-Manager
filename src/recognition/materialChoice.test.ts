@@ -90,3 +90,67 @@ describe('an audience or a choice qualifies only the corresponding action or mat
     expect(open('已报名的同学。请于4月8日前上传授权书。').tasks[0].selected).toBe(true)
   })
 })
+
+describe('必交材料与单独的任选组', () => {
+  it.each([
+    ['请交申请表，另附身份证或学生证复印件（二选一）', '申请表', '身份证', '学生证复印件'],
+    ['请提交申请书和（成绩单或奖状，二选一）', '申请书', '成绩单', '奖状'],
+    ['请提交申请书及（成绩单、获奖证明任选其一）', '申请书', '成绩单', '获奖证明'],
+    ['请提交（身份证或学生证，二选一）和报名表', '报名表', '身份证', '学生证'],
+    ['请提交（身份证或学生证）和报名表', '报名表', '身份证', '学生证'],
+    ['报名表必交，推荐信和证书任选其一', '报名表', '推荐信', '证书'],
+    ['报名表必须交，推荐信和证书任选其一', '报名表', '推荐信', '证书'],
+    ['请提交报名表，材料包括推荐信和证书任选其一', '报名表', '推荐信', '证书'],
+    ['请提交报名表，推荐信和证书 ，任选其一', '报名表', '推荐信', '证书'],
+    ['请提交报名表，讲义或截图任选其一', '报名表', '讲义', '截图'],
+    ['请提交报名表，材料包括讲义或截图任选其一', '报名表', '讲义', '截图'],
+    ['请提交报名表，另附讲义或截图（二选一）', '报名表', '讲义', '截图'],
+    ['请提交报名表，推荐信和证书，任选其一', '报名表', '推荐信', '证书'],
+    ['请提交报名表，推荐信或护照，任选其一', '报名表', '推荐信', '护照'],
+    ['请提交报名表，另附推荐信或奖状（二选一）', '报名表', '推荐信', '奖状'],
+  ])('换选后保留独立必交件 %s', (body, fixed, left, right) => {
+    const { result, tasks, draft, save } = open(body + '。')
+    expect(tasks).toHaveLength(1)
+    expect(tasks[0].selected).toBe(true)
+    if (body.startsWith('报名表必')) expect(tasks[0].title).toBe('交报名表')
+    expect(result.materials).toHaveLength(3)
+    expect(result.materials.filter(m => m.required || m.selected).map(m => m.name)).toEqual([fixed])
+    const choices = result.materials.filter(m => !m.required)
+    expect(choices.map(m => m.name)).toEqual([left, right])
+    expect(result.ambiguities.filter(a => a.field === '材料选择').map(a => a.options)).toEqual([[left, right]])
+    expect(reviewPlanInput(draft, []).error).toMatch(/选一/u)
+    const first = toggleReviewMaterial(draft, choices[0].tempId, true)
+    const second = toggleReviewMaterial(first, choices[1].tempId, true)
+    expect(save(second).tasks[0].materials.map(m => m.name).sort()).toEqual([fixed, right].sort())
+  })
+
+  it('两组选项各自保留原始依据，缺任一组均要提示', () => {
+    const groups = ['（成绩单或奖状，二选一）', '(身份证 或 学生证, 二选一)']
+    const { draft, result, tasks, save } = open('请于明天17点前提交申请书和' + groups.join('和') + '。')
+    expect(tasks).toHaveLength(1)
+    expect(result.timePoints.map(item => item.normalizedValue)).toEqual(['2026-03-09T17:00:00+08:00'])
+    const choices = result.ambiguities.filter(a => a.field === '材料选择')
+    expect(choices.map(a => a.options)).toEqual([['成绩单', '奖状'], ['身份证', '学生证']])
+    expect(choices.map(a => result.evidence.find(e => a.evidenceIds.includes(e.id))?.quote)).toEqual(groups)
+    const one = toggleReviewMaterial(draft, result.materials[1].tempId, true)
+    expect(reviewPlanInput(one, []).error).toMatch(/选一/u)
+    const both = toggleReviewMaterial(one, result.materials[4].tempId, true)
+    expect(save(both).tasks[0].materials.map(m => m.name)).toEqual(['申请书', '成绩单', '学生证'])
+  })
+
+  it.each(['自愿另附', '可选附上', '如已入围，另附', '可选', '自愿提供'])('附加条件独立于必交的报名表 %s', prefix => {
+    const { draft, save, result } = open('请提交报名表，' + prefix + '推荐信或证书（二选一）。')
+    expect(result.materials.map(m => m.name)).toEqual(['报名表', '推荐信', '证书'])
+    expect(save(draft).tasks[0].materials.map(m => m.name)).toEqual(['报名表'])
+  })
+
+  it.each(['无需提交申请书和（成绩单或奖状，二选一）。', '学院统一提交申请书和（成绩单或奖状，二选一）。', '推荐信和证书任选其一。'])('不凭材料名新增学生任务 %s', body => {
+    expect(open(body).tasks).toEqual([])
+  })
+
+  it('不把格式、备注和跨段的选项混入报名表', () => {
+    const { result } = open('请提交PDF或DOC格式的报名表。\n\n推荐信和证书任选其一。')
+    expect(result.materials).toMatchObject([{ name: '报名表', required: true, formatRequirements: ['PDF', 'DOC'] }])
+    expect(result.ambiguities.filter(a => a.field === '材料选择')).toEqual([])
+  })
+})

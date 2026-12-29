@@ -1,5 +1,6 @@
 import { canRoute, labeledRoute } from './deliveryChannel'
 import { conditionPattern, optionalPattern } from './localActions'
+import { voluntaryMaterial } from './materialGroups'
 import type { ScopedAction } from './noticeScope'
 
 type Attachment = ScopedAction['materials'][number]
@@ -62,7 +63,7 @@ export function materialFields(make: MakeAttachments, unresolved: string[]) {
       const owner = matches[0]
       const files = owner.materials.filter(m => m.name === subject)
       if (kind === 'list') {
-        const optional = optionalPattern.test(value.replace(/二选一|三选一|任选其一|任选一项|任选一种/gu, ''))
+        const optional = voluntaryMaterial(value)
         const extra = make(value, quote, field.conditional || optional, true)
         if (!extra.length) unresolved.push(quote)
         else owner.materials.push(...extra)

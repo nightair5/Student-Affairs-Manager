@@ -3,6 +3,7 @@ import { canRoute, deliveryAction, deliveryRoute, labeledRoute, type DeliveryCha
 import { stageClauses, type NoticeStage } from './stageClauses'
 import { allMustAttend, roleHeading, selectionSchedule } from './noticeActor'
 import { materialFields } from './materialFields'
+import { adjacentOptions, materialParts, noticeClause, voluntaryMaterial } from './materialGroups'
 import { deadlineBlocks } from './deadlineBlocks'
 import { actorContext, audienceText } from './actorContext'
 import { meetingTiming } from './afterMeeting'
@@ -12,7 +13,7 @@ import { dailyHeadingScope } from './uncertainFacts'
 import { attachAttribute, holdForReview, inlineAttribute, pendingAttribute, pendingEvent, tentativeClock } from './timingNotes'
 import { changeAdjacentMeeting, correctionClauses, effectiveDates, implicitDeadline, linkedMeeting } from './dateCorrection'
 import { carriedItems, choiceSuffix, linkedClauses, readLinkedAction } from './linkedActions'
-import { courseDocumentSuffix, completedStatement, scopedSubmission, submissionAudience, candidateAudience, conditionPattern, isPremise, isBackground, optionalPattern, readAction, type LocalAction } from './localActions'
+import { courseDocumentSuffix, completedStatement, scopedSubmission, submissionAudience, candidateAudience, conditionPattern, isPremise, isBackground, readAction, type LocalAction } from './localActions'
 import { applicationAt } from './applicationScope'
 import { detachedDeadline, extractLocalTimes, type LocalTimeMatch } from './localTime'
 import { bindFormatObjects } from './scopeObject'
@@ -66,11 +67,16 @@ function attachments(object: string, quote: string, conditional: boolean, explic
   const recognized = (name: string) => {
     if (context === 'carry') return true
     if (name.endsWith('信息')) return false
-    if (artifact.test(name.replace(/信息/gu, ''))) return true
-    if (context !== 'submission' || name.includes('或') || !courseDocument.test(name)) return false
+    if (artifact.test(name.replace(/信息/gu, '')) || /(?:奖状|护照)$/u.test(name)) return true
+    if (!explicitList && context !== 'submission' || name.includes('或') || !courseDocument.test(name)) return false
     const join = name.indexOf('并')
     return join < 0 || !readAction(name.slice(join + 1), false)
   }
+  return materialParts(object, quote, recognized).flatMap(part =>
+    attachmentList(part.value, part.quote, conditional, explicitList, recognized))
+}
+
+function attachmentList(object: string, quote: string, conditional: boolean, explicitList: boolean, recognized: (name: string) => boolean): Attachment[] {
   const cleaned = object.replace(choiceSuffix, '')
   const alternatives = cleaned.split(/或者|或/u)
   const differentMaterials = alternatives.length > 1 && alternatives.every(recognized)
@@ -117,14 +123,14 @@ function materialList(text: string, quote: string): Attachment[] {
   const list = listIntro.exec(text)?.[1] ?? text.match(/^附件[^：:]{0,20}[：:](.+)$/u)?.[1]
   const names = list || (/(?:、|各一份|可选|自愿附上|均须提供|不作强制|缺一不可|都要有)/u.test(text) ? text : '')
   if (!names || /^(?:藏在|见附件|须|应|需|先|不|备齐|为$)/u.test(names)) return []
-  return attachments(names, quote, optionalPattern.test(text), !!list)
+  return attachments(names, quote, voluntaryMaterial(text), !!list)
 }
 
 function clauses(source: string, readTimes: (text: string) => LocalTimeMatch[]) {
   // Retain original positions: reconstructing punctuation invalidates verbatim evidence.
   const pieces: Array<{ start: number; end: number; text: string; breakBefore: string }> = []
   let previous = 0
-  for (const match of source.matchAll(/[^，,；;。！!？?\r\n]+/gu)) {
+  for (const match of source.matchAll(noticeClause)) {
     const start = match.index
     const clause = match[0]
     let cursor = 0
@@ -453,7 +459,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const linked = !!piece.linked && lastEnd === piece.start - piece.breakBefore.length
     const joined = !actor.reset && (linked || /并/u.test(piece.breakBefore))
     const permission = (piece.checkAttendance || previous?.kind === 'event' && !hardBreak) && optionalCarry((linked ? piece.breakBefore : '') + line)
-    const optional = permission || optionalPattern.test(quote.replace(/二选一|三选一|任选其一|任选一项|任选一种/gu, '')) || !!((joined || ordered) && previous?.optional)
+    const optional = permission || voluntaryMaterial(quote) || !!((joined || ordered) && previous?.optional)
     const conditional = !!stage?.audience || !!meeting?.restricted || actor.role === 'restricted' || addressed || !!piece.response || !!piece.checkAttendance || conditionStart !== undefined || conditionPattern.test(text) || !!((joined || ordered) && previous?.conditional)
     // A final parenthesis on a joined attachment qualifies the preceding
     // action. A separately timed upload must keep its own action and deadline.
@@ -466,11 +472,26 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     }
     const attached = adjunct.exec(text)
     if (attached && !times.length && previous?.kind === 'task' && !/提交|上传|报送/u.test(text.slice(0, attached.index))) {
-      const scoped = conditionStart !== undefined || conditionPattern.test(text) || optionalPattern.test(text)
+      const scoped = conditionStart !== undefined || conditionPattern.test(text) || voluntaryMaterial(text)
       previous.materials.push(...attachments(attached[1], quote, scoped, true))
       previous.quote = source.slice(lastStart, piece.end).trim()
       conditionStart = undefined
       continue
+    }
+    // A bare list can qualify an adjacent submission. Never carry it into
+    // another sentence, or infer a new action from material names alone.
+    if (!times.length && previous?.kind === 'task' && !hardBreak && /^[，,]$/u.test(piece.breakBefore)
+      && lastEnd === piece.start - piece.breakBefore.length && (submission.test(previous.verb) || canRoute(previous))
+      && !listIntro.test(text) && !conditionPattern.test(text) && conditionStart === undefined) {
+      const options = adjacentOptions(text, source, quoteStart, piece.end)
+      if (options && !readAction(text, false)) {
+        const group = attachments(options.value, options.quote, options.optional, false, 'submission')
+        if (group.length > 1 && group.every(m => m.choice || options.optional)) {
+          previous.materials.push(...group)
+          previous.quote = source.slice(lastStart, piece.end).trim()
+          continue
+        }
+      }
     }
     // A requirement about a previously named form belongs to that form even
     // when an intervening meeting or preparation step is closer in the text.
