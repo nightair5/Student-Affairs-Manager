@@ -3,7 +3,7 @@ import type { ScopedAction } from './noticeScope'
 import { singleDelivery } from './deliveryEmphasis'
 
 const label = /^(?:提交|递交|报送|上传)(?:渠道|地点|方式|地址|平台)(?:(?:现已|现|已)?(?:改为|变更为|调整为)|为|是|[：:]|另行通知|待定)/u
-const submits = /^(?:递交|提交|交|上传|交付|发送|上交|补交|报送|交至|交到|发至|发到|传到|传至)$/u
+const submits = /^(?:递交|提交|交|上传|交付|交回|发送|上交|补交|报送|交至|交到|发至|发到|传到|传至)$/u
 // An object after the verb distinguishes “交报告到…” from “把报告交到…”.
 // The first 交 in 交接单、交通卡 etc. is part of the name.
 const routeVerb = /(?:提交|上传|递交|发送|报送|上交|补交|交付|交(?!接|通|流|易|互|换|到|至))/u

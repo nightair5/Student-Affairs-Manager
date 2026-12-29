@@ -40,7 +40,11 @@ export function isPremise(text: string) {
 export const optionalPattern = /自愿|可选|选做|按需|任选|二选一|可自行|可自带|有意者|有需要|有就放|不作强制|非必需|非必须/u
 export const revisionPattern = /改(?:期)?(?:至|为|到)|(?:推迟|延期|延长|顺延|延后|延迟|提前)(?:至|到)|调整(?:为|至|到)|更正(?:为|至)|变更(?:为|至)|现在是/u
 
-const action = /提交|上传|交付|报送|递交|交回|上交|补交|发送|交至|交到|发到|发至|传到|传至|填写|填报|完成|准备|核对|确认|联系|回复|阅读|看完|下载|打印|盖章|签字|领取|整理|撰写|制作|报名(?!表|单|材料|信息|费|资格|者)|登记(?!表)|申请(?!表|人|书|材料)|确定|形成|弄好|复习|办理|办好|预约|修改|参加|出席|携带|携(?=[\u4e00-\u9fff])|带(?:来|上)?|出示|说明(?=.{1,16}进度)|报告(?=.{1,16}进度)|汇报|签到|缴纳|缴费|交接(?!收|单|表)|交(?!流|换|互|通|易)|传(?=扫|文|材|照|报|原)|定(?=研究|调查)|拿(?=.{1,12}单)/u
+// Prefer full delivery verbs, except where 回 or 付 starts the document
+// (交回执、交回访记录、交付款凭证). Share the split across action,
+// audience and joint-predicate parsing so all three keep the same object.
+const sendWord = /提交|上传|上交|递交|报送|补交|交付(?!款)|交回(?!执(?!勤|照|行)|访(?:记录|报告|表|单|问卷)|函)|交(?!换|流|接(?!收)|通|互|易)/u.source
+const action = new RegExp('交至|交到|' + sendWord + '|' + /发送|发到|发至|传到|传至|填写|填报|完成|准备|核对|确认|联系|回复|阅读|看完|下载|打印|盖章|签字|领取|整理|撰写|制作|报名(?!表|单|材料|信息|费|资格|者)|登记(?!表)|申请(?!表|人|书|材料)|确定|形成|弄好|复习|办理|办好|预约|修改|参加|出席|携带|携(?=[\u4e00-\u9fff])|带(?:来|上)?|出示|说明(?=.{1,16}进度)|报告(?=.{1,16}进度)|汇报|签到|缴纳|缴费|交接(?!收|单|表)|传(?=扫|文|材|照|报|原)|定(?=研究|调查)|拿(?=.{1,12}单)/u.source, 'u')
 // The same deliverable may be both a material and the object of a date modifier.
 const written = /(?:计划|心得(?:体会)?|总结|笔记)/u
 export const courseDocumentSuffix = new RegExp('(?:作业|讲义|截图|纪要|课件|' + written.source + ')', 'u')
@@ -56,7 +60,10 @@ export function writtenTitle(part: string) {
   return writtenWork.test(name) ? name : undefined
 }
 export const eventNoun = /答辩|讲座|宣讲(?:会)?|说明会|座谈会|交流会|成果交流|面试|例会|会议|大会|开会|班会|培训|考试|集合|陈述|研讨会|工作坊|加练|演出/u
-const delivery = /^(?:提交|上传|递交|报送|交|交付|发送|上交|补交|传到|传至|交至|交到|发到|发至|传|填写|填报|制作|撰写)$/u
+const delivery = /^(?:提交|上传|递交|报送|交|交付|交回|发送|上交|补交|传到|传至|交至|交到|发到|发至|传|填写|填报|制作|撰写)$/u
+
+const audience = new RegExp('^(?:已报名(?:但|且|而))?(?:截至|截止至|之前|前)?((?:还|尚)?(?:未|没(?:有)?)|已(?:经)?|不|免于?)'
+  + '(?:选交|填写|完成|' + sendWord + ')(.{0,32}?)(的(?:同学|学生|团队|队伍|申请人|人员|人)|者)(.*)$', 'u')
 
 /** The status of a hand-in describes the audience. A request can follow
  * immediately or after a comma, and may refer to a different document. */
@@ -65,7 +72,7 @@ export function submissionAudience(text: string) {
   if (application && !/^(?:名单|信息|总数|数量|数|的)/u.test(application[2])) {
     return { object: '', boundary: application[1], request: application[2].replace(/^可以(?=参加|出席)/u, '') }
   }
-  const match = /^(?:已报名(?:但|且|而))?(?:截至|截止至|之前|前)?((?:还|尚)?(?:未|没(?:有)?)|已(?:经)?|不|免于?)(?:提交|上交|上传|补交|选交|交(?!换|流|接|通)|填写|完成)(.{0,32}?)(的(?:同学|学生|团队|队伍|申请人|人员|人)|者)(.*)$/u.exec(text)
+  const match = audience.exec(text)
   if (!match || /^(?:名单|信息|总数|数量|数|的)/u.test(match[4])) return
   return { object: match[1].startsWith('已') ? '' : match[2], boundary: match[3], request: match[4] }
 }
@@ -86,7 +93,7 @@ export function completedStatement(text: string) {
 }
 
 export function scopedSubmission(request: string, object: string) {
-  const verb = tidy(request.replace(/再次/u, '重新')).match(/^(?:尽快|及时|立即|重新|再(?:次)?)*(补交|提交|上交|上传|交)$/u)?.[1]
+  const verb = tidy(request.replace(/再次/u, '重新')).match(/^(?:尽快|及时|立即|重新|再(?:次)?)*(补交|提交|上交|上传|交回|交付|交)$/u)?.[1]
   if (!verb) return request
   // Only an unambiguous noun can supply the omitted object of “请补交”.
   if (!object || /[、或和与及：:]|以及|还有|并|等$|^(?:过|到|至|给)|那份|指定|其他/u.test(object) || action.test(object)) return ''
@@ -96,14 +103,13 @@ export function scopedSubmission(request: string, object: string) {
 // Use the same verbs for a shared predicate and for two separately timed
 // steps. Avoid treating the beginning of 交流 or 交接 as a hand-in.
 const fillWord = /填写好?|填好|填报/u.source
-const sendWord = /提交|上传|上交|递交|报送|交(?!换|流|接|通|互|易)/u.source
 const formDelivery = new RegExp('(' + fillWord + ')并(?:且|同时)?(' + sendWord + ')', 'u')
 export const endingFill = new RegExp('(?:' + fillWord + ')$', 'u')
 export const startingDelivery = new RegExp('^(' + sendWord + ')(.*)$', 'u')
 export function fillVerb(word: string) {
   return word === '填报' ? word : '填写'
 }
-const handIn = new RegExp(formDelivery.source + '|提交|上传|上交|补交|递交|报送|交(?!换|流|接|通|互|易)', 'u')
+const handIn = new RegExp(formDelivery.source + '|' + sendWord, 'u')
 export function sharesForm(left: string, right: string) {
   const head = left.trimEnd().slice(-3)
   const match = formDelivery.exec(head + '并' + right.trimStart().slice(0, 3))
@@ -304,7 +310,7 @@ export function readAction(value: string, timed: boolean): LocalAction | null {
   }
   const purpose = text.match(/(?:时|需|须|应)(出示|携带|提交|上传)(.+)$/u)
   if (purpose) return task(purpose[1], purpose[2])
-  const reordered = text.match(/^(?:.*?(?:把|将))?(.{1,45}?)(?:务必|必|须|应|需|记得|还要|另|要|均须|要在|仍在|于|在|前)*(提交|上传|报送|交付|上交|递交|交|阅读|看完|确定|携带|带来|带上|领取|准备|办理|办结|确认)(?:好|填写)?$/u)
+  const reordered = text.match(/^(?:.*?(?:把|将))?(.{1,45}?)(?:务必|必|须|应|需|记得|还要|另|要|均须|要在|仍在|于|在|前)*(提交|上传|报送|交付|交回|补交|上交|递交|交|阅读|看完|确定|携带|带来|带上|领取|准备|办理|办结|确认)(?:好|填写)?$/u)
   if (reordered && !/^(?:提交|上传|回复|确认|参加|办理|完成)/u.test(text)) {
     const object = tidy(reordered[1]).replace(/(?:(?<!申)请|仍在|要在|应在|须在|须于|应于|最晚|同日|当日|原定|期限|截止|到|先)+$/u, '')
     if (object && !/^(?:到|先|并|请|在|后|另外|截止|需|要|于|办理|日前)$/u.test(object)) return task(reordered[2], object)
@@ -343,7 +349,7 @@ export function readAction(value: string, timed: boolean): LocalAction | null {
   const before = tidy(/^(?:交至|交到)$/u.test(verb)
     ? subject.replace(/(?:(?<!申)请|务必|必|须|应|需|还要|另|要|于|在|前)+$/u, '') : subject)
   const tail = text.slice(match.index + verb.length)
-  const after = (delivery.test(verb) || /^(?:携带|携|带来|带上|带|出示|打印|交回)$/u.test(verb) ? tail.trim() : tidy(tail)).replace(/^(?:一下|好)/u, '')
+  const after = (delivery.test(verb) || /^(?:携带|携|带来|带上|带|出示|打印)$/u.test(verb) ? tail.trim() : tidy(tail)).replace(/^(?:一下|好)/u, '')
   if (before && /^(?:提交|上传|发送|交付)$/u.test(verb) && /^(?:到|至|给)/u.test(after)) {
     return task(verb, before.replace(/^(?:把|将)/u, ''))
   }
