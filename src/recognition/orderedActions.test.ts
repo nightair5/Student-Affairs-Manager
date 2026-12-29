@@ -116,3 +116,140 @@ describe('ordered instructions and prerequisite results', () => {
     expect(r.tasks.every(t => !t.dependencyTempIds.length)).toBe(true)
   })
 })
+
+describe('表单共用谓语的写法和修饰范围', () => {
+  for (const [word, normalized] of [['填好', '填写'], ['填写好', '填写'], ['填报', '填报'], ['填写', '填写']]) {
+    it.each(['提交', '上传', '上交', '交', '递交', '报送'])('保留期限、否定与提问 ' + word + '并%s', verb => {
+      const phrase = word + '并' + verb + '登记表'
+      const r = parse('请于4月7日17点前' + phrase + '。')
+      expect(r.tasks).toMatchObject([{ title: normalized + '并' + verb + '登记表', selected: true }])
+      expect(r.materials).toMatchObject([{ name: '登记表', selected: true }])
+      expect(r.timePoints).toMatchObject([{ normalizedValue: '2026-04-07T17:00:00+08:00', selected: true }])
+      for (const lead of ['无需', '已', '请勿', '班长负责', '可自愿', '不允许', '是否需要']) {
+        const denied = parse(lead + phrase + '。')
+        expect(denied.tasks.some(t => t.selected), lead).toBe(false)
+        expect(denied.materials.some(m => m.selected), lead).toBe(false)
+      }
+    })
+  }
+  it.each(['并于', '并在', '，并于', '，并在'])('夹在逗号和日期之间的连接词不阻断交件 %s', join => {
+    const r = parse('请于4月7日前填写报名表' + join + '4月20日17点前提交。')
+    expect(r.titles).toEqual(['填写报名表', '提交报名表'])
+    expect(r.tasks[1].dependencyTempIds).toEqual([r.tasks[0].tempId])
+    expect(r.timePoints.map(t => t.normalizedValue)).toEqual(['2026-04-07', '2026-04-20T17:00:00+08:00'])
+  })
+  it.each(['报名表必须在4月7日前填写并提交', '登记表请于4月7日前填写并提交'])('同一句的表单也可以前置 %s', text => {
+    const r = parse(text + '。')
+    expect(r.titles).toEqual(['填写并提交' + text.slice(0, 3)])
+    expect(r.materials.map(m => m.name)).toEqual([text.slice(0, 3)])
+    expect(r.timePoints.map(t => t.normalizedValue)).toEqual(['2026-04-07'])
+  })
+})
+
+describe('填写与交件共用一个明确表单', () => {
+  for (const verb of ['提交', '上传']) {
+    const combined = '填写并' + verb
+    it.each([
+      '请于4月7日前填写并' + verb + '报名表',
+      '请于4月7日前填写报名表并' + verb,
+      '请于4月7日前填写报名表并' + verb + '报名表',
+      '请于4月7日前填写报名表，4月7日前' + verb,
+    ])('同一个截止保留两项操作、表单及原文 %s', text => {
+      const r = parse(text + '。')
+      expect(r.tasks).toMatchObject([{ title: combined + '报名表', actionVerb: combined, actionObject: '报名表',
+        description: text, selected: true, inferenceLevel: 'explicit' }])
+      const [task] = r.tasks
+      expect(r.materials).toMatchObject([{ name: '报名表', relatedTaskTempIds: [task.tempId], selected: true }])
+      expect(r.timePoints).toMatchObject([{ normalizedValue: '2026-04-07', rawText: '4月7日前',
+        relatedTaskTempIds: [task.tempId], relatedMaterialTempIds: [r.materials[0].tempId] }])
+      for (const entity of [task, r.materials[0], r.timePoints[0]]) {
+        expect(r.evidence.filter(e => entity.evidenceIds.includes(e.id)).map(e => e.quote)).toContain(text)
+      }
+    })
+    it.each(['无需', '请勿', '不必', '班长负责', '已', '可不', '不允许'])('不把被否定、已办或他人负责的动作截为独立交件 %s' + combined, prefix => {
+      const r = parse(prefix + combined + '报名表。')
+      expect(r.tasks).toEqual([])
+      expect(r.materials).toEqual([])
+      expect(r.timePoints).toEqual([])
+    })
+    it.each(['可自愿', '如入选，请于4月7日前'])('保留可选或条件，不预选 %s' + combined, prefix => {
+      const r = parse(prefix + combined + '报名表。')
+      expect(r.tasks).toMatchObject([{ title: combined + '报名表', selected: false }])
+      expect(r.materials).toMatchObject([{ name: '报名表', selected: false }])
+    })
+    it.each(['，', '并于', '并', '，再于', '后于'])('另有截止则分两步 %s' + verb, join => {
+      const head = '请于4月7日前填写报名表'
+      const text = head + join + '4月20日前' + verb
+      const r = parse(text + '。')
+      expect(r.titles).toEqual(['填写报名表', verb + '报名表'])
+      const [fill, send] = r.tasks
+      expect(fill.description).toBe(head)
+      expect(send.description).toBe(text)
+      expect(send.dependencyTempIds).toEqual([fill.tempId])
+      expect(r.timePoints).toHaveLength(2)
+      r.tasks.forEach((task, i) => {
+        expect(task).toMatchObject({ selected: true, actionObject: '报名表', inferenceLevel: 'explicit' })
+        expect(r.timePoints[i]).toMatchObject({ normalizedValue: i ? '2026-04-20' : '2026-04-07',
+          relatedTaskTempIds: [task.tempId], relatedMaterialTempIds: task.materialTempIds })
+        expect(r.materials.filter(m => task.materialTempIds.includes(m.tempId))).toMatchObject([
+          { name: '报名表', relatedTaskTempIds: [task.tempId] },
+        ])
+        expect(r.evidence.filter(e => r.timePoints[i].evidenceIds.includes(e.id)).map(e => e.quote)).toContain(task.description)
+      })
+    })
+  }
+  it.each(['请填写并提交申请表至教学平台', '请填写申请表并提交至教学平台'])('保留同句交件渠道 %s', line => {
+    const r = parse(line + '。')
+    expect(r.titles).toEqual(['填写并提交申请表'])
+    expect(r.materials).toMatchObject([{ name: '申请表', submissionChannel: '教学平台' }])
+    expect(r.timePoints).toEqual([])
+  })
+  it.each(['请填写并提交申请表', '请填写申请表并提交'])('后置格式标注仍能定位组合交件 %s', line => {
+    const r = parse(line + '，申请表（PDF）截止4月10日。')
+    expect(r.titles).toEqual(['填写并提交申请表'])
+    expect(r.materials).toMatchObject([{ name: '申请表', formatRequirements: ['PDF'] }])
+    expect(r.timePoints.map(t => t.normalizedValue)).toEqual(['2026-04-10'])
+  })
+  it.each(['请填写并提交', '请于4月7日前填写并提交至教学平台', '填写并提交申请表由学院负责'])('没有对象不把平台当成表单 %s', line => {
+    expect(parse(line + '。').tasks).toEqual([])
+  })
+  it('双重否定保留原本的义务', () => {
+    const r = parse('不得不填写并提交申请表。')
+    expect(r.tasks).toMatchObject([{ title: '填写并提交申请表', selected: true }])
+  })
+  it('先填写、后提交且只有填写日期时不移动原截止', () => {
+    const r = parse('请于4月7日前填写报名表后提交。')
+    expect(r.titles).toEqual(['填写报名表', '提交报名表'])
+    expect(r.tasks[1].timePointTempIds).toEqual([])
+    expect(r.timePoints.map(t => t.relatedTaskTempIds)).toEqual([[r.tasks[0].tempId]])
+  })
+  it('交件地点只给实际提交的一步', () => {
+    const r = parse('请于4月7日前填写报名表，4月20日前提交至教学平台。')
+    expect(r.titles).toEqual(['填写报名表', '提交报名表'])
+    expect(r.materials.map(m => m.submissionChannel)).toEqual([null, '教学平台'])
+  })
+  it('组合动作保留更正后的单一截止', () => {
+    const r = parse('请于4月7日前填写并提交报名表，截止顺延一天。')
+    expect(r.titles).toEqual(['填写并提交报名表'])
+    expect(r.timePoints.map(t => t.normalizedValue)).toEqual(['2026-04-08'])
+  })
+  it('单独写在提交前的日期不分给填写', () => {
+    const r = parse('请填写登记表，4月10日17点前提交。')
+    expect(r.titles).toEqual(['填写登记表', '提交登记表'])
+    expect(r.tasks[0].timePointTempIds).toEqual([])
+    expect(r.timePoints).toMatchObject([{ normalizedValue: '2026-04-10T17:00:00+08:00', relatedTaskTempIds: [r.tasks[1].tempId] }])
+  })
+  it.each(['请填写报名表。', '请于4月7日前填写报名表，4月20日前不必提交。', '请填写报名表，请勿上传。'])('不从填写推断交件 %s', line => {
+    expect(parse(line).titles).toEqual(['填写报名表'])
+  })
+  it('另一项有自己的对象时不借表单', () => {
+    const r = parse('请于4月7日前填写报名表并提交成绩单。')
+    expect(r.titles).toEqual(['填写报名表', '提交成绩单'])
+    expect(r.materials.map(m => m.name)).toEqual(['报名表', '成绩单'])
+  })
+  it.each(['请填写报名表和申请表，4月20日前提交。', '请填写报名表。4月20日前提交。', '请填写报名表，若通过审核再提交。',
+    '请确认是否填写并提交报名表。', '请于4月7日前填写并提交报名表？'])('不跨对象、句子或条件外推 %s', text => {
+    const r = parse(text)
+    expect(r.tasks.filter(t => t.selected && /^(?:填写并)?(?:提交|上传)/u.test(t.actionVerb))).toEqual([])
+  })
+})

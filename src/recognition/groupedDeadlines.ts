@@ -39,7 +39,10 @@ function requestedFiles(item: ScopedAction) {
   const date = item.times[0]?.rawText
   const abbreviatedForm = item.verb === '填写' && !date && /^(?:填|填好)$/u.test(body.slice(0, -item.object.length))
     && body.endsWith(item.object)
-  if (!abbreviatedForm && (date ? body.replace(/^(?:于|在)/u, '') : body) !== compact(date ?? '') + item.verb + item.object) return false
+  const requestText = date ? body.replace(/^(?:于|在)/u, '') : body
+  const prefix = compact(date ?? '')
+  if (!abbreviatedForm && requestText !== prefix + (item.combinedVerb ?? item.verb) + item.object
+    && !(item.combinedVerb && requestText === prefix + '填写' + item.object + '并' + item.verb)) return false
   const parts = splitMaterials(item.object).map(materialName)
   return parts.length === item.materials.length
     && (parts.length === 1 || parts.length === 2 && item.materials[0].name !== item.materials[1].name)
@@ -132,7 +135,7 @@ export function groupedDeadlines(source: string, documentName: RegExp, notes: Wi
     const split: ScopedAction[] = []
     const used = new Set<Field>()
     for (const file of item.materials) {
-      const single = { ...item, object: file.name, title: item.verb + file.name, materials: [file] }
+      const single = { ...item, object: file.name, title: (item.combinedVerb ?? item.verb) + file.name, materials: [file] }
       const matches = pair.filter(f => (!f.format || f.format.name === file.name)
         && materialDeadline(single, f.body, f.times, true, documentName, !!f.format) === 'same')
       const field = matches[0]

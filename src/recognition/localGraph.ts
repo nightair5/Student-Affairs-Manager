@@ -163,7 +163,7 @@ export function localGraph(input: RecognitionInput) {
     const required = itemMaterials.filter(item => item.required).map(item => item.name)
     tasks.push({
       tempId: taskId, hierarchyType: 'task', parentTempId: null, title: action.title,
-      actionVerb: action.verb, actionObject: action.object, description: action.quote.slice(0, 800),
+      actionVerb: action.combinedVerb ?? action.verb, actionObject: action.object, description: action.quote.slice(0, 800),
       completionCriteria: required.length ? ['按通知要求完成，并核对' + required.join('、')] : ['已完成通知要求且结果可核验'],
       estimatedMinutes: /制作|撰写|论文|报告|初稿|方案/u.test(action.title) ? 120 : 30,
       prioritySuggestion: /紧急|尽快|今天|今日|明天/u.test(action.quote) ? 'high' : 'medium', statusSuggestion: 'todo',

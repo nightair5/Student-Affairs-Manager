@@ -4,6 +4,7 @@ import { meetingVerb, venueBeforeAction } from './eventVenue'
 export interface LocalAction {
   kind: 'task' | 'event'
   verb: string
+  combinedVerb?: string
   object: string
   title: string
   location?: string
@@ -92,7 +93,14 @@ export function scopedSubmission(request: string, object: string) {
   return verb + object
 }
 
-const handIn = /提交|上传|上交|补交|递交|报送|交(?!换|流|接|通|互|易)/u
+const formDelivery = /(填写好?|填好|填报)并(?:且|同时)?(提交|上传|上交|递交|报送|交(?!换|流|接|通|互|易))/u
+const handIn = new RegExp(formDelivery.source + '|提交|上传|上交|补交|递交|报送|交(?!换|流|接|通|互|易)', 'u')
+export function sharesForm(left: string, right: string) {
+  const head = left.trimEnd().slice(-3)
+  const match = formDelivery.exec(head + '并' + right.trimStart().slice(0, 3))
+  return !!match && match.index + match[1].length === head.length
+}
+
 const doubleNegative = new RegExp('(?:不得|不可以?|不能)不(?=' + handIn.source + '|参加|出席)', 'gu')
 const waived = new RegExp('(?:不(?:再|可|能|必|用|要)?|暂缓|暂停|免于?|无需|无须|请勿|不得)(?:' + handIn.source + ')', 'u')
 
@@ -152,6 +160,12 @@ function task(verb: string, object: string, inferred = false): LocalAction | nul
     return task('确认', clean.slice(0, -2), inferred)
   }
   return { kind: 'task', verb, object: clean.slice(0, 80), title: (verb + clean).slice(0, 80), inferred }
+}
+
+// Keep the delivery verb available for channel, deadline and cancellation rules.
+export function completedForm(verb: string, object: string, fill = '填写'): LocalAction {
+  const combinedVerb = (fill === '填报' ? fill : '填写') + '并' + verb
+  return { kind: 'task', verb, combinedVerb, object, title: (combinedVerb + object).slice(0, 80) }
 }
 
 const endsInEvent = new RegExp('(?:' + eventNoun.source + ')$', 'u')
@@ -255,6 +269,21 @@ export function readAction(value: string, timed: boolean): LocalAction | null {
     return task('完成', text.split('截止')[0], true)
   }
   if (/^.{1,48}申请材料(?:包括|为|有|如下|清单)/u.test(text)) return null
+  const form = formDelivery.exec(text)
+  if (form) {
+    const head = text.slice(0, form.index)
+    if (/(?:不(?:允许|可|能|用|再|准)?|已经?)$/u.test(head)) return null
+    const tail = text.slice(form.index + form[0].length)
+    if (!tail) {
+      const name = /^([\p{Script=Han}A-Za-z0-9]{1,28}表单?|问卷)(?:必须|请|务必|须|应|需|在|于|之前|前)*$/u.exec(head)?.[1]
+      if (name && !action.test(name)) return completedForm(form[2], name, form[1])
+    }
+    if (!action.test(head) || head === '完成' || conditionPattern.test(text)) {
+      if (/^(?:到|至|给)|由.{1,18}负责$/u.test(tail)) return null
+      const delivery = task(form[2], tail)
+      return delivery && completedForm(delivery.verb, delivery.object, form[1])
+    }
+  }
   const purpose = text.match(/(?:时|需|须|应)(出示|携带|提交|上传)(.+)$/u)
   if (purpose) return task(purpose[1], purpose[2])
   const reordered = text.match(/^(?:.*?(?:把|将))?(.{1,45}?)(?:务必|必|须|应|需|记得|还要|另|要|均须|要在|仍在|于|在|前)*(提交|上传|报送|交付|上交|递交|交|阅读|看完|确定|携带|带来|带上|领取|准备|办理|办结|确认)(?:好|填写)?$/u)

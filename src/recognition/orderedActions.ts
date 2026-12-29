@@ -1,6 +1,30 @@
-import { conditionPattern, isBackground, readAction } from './localActions'
+import { conditionPattern, isBackground, readAction, type LocalAction } from './localActions'
+import { singleDelivery } from './deliveryEmphasis'
+import type { ScopedAction } from './noticeScope'
 
 type Clause = { text: string; start: number; end: number; breakBefore: string }
+
+// Resolve an omitted form only across an immediate, affirmative instruction.
+// A separate date belongs to the hand-in, never to the earlier fill-in.
+export function formHandoff(first: ScopedAction, text: string, join: string, times: ScopedAction['times'], channel?: string) {
+  if (first.verb !== '填写' || !singleDelivery(first) || first.channel || first.channelReview || first.reviewWithdrawal
+    || first.materials[0].choice || !/^(?:问卷|[\p{Script=Han}A-Za-z0-9]{1,28}(?:表单?|问卷|申请单|登记单))$/u.test(first.object)
+    || /[和与或及]|是否|另|其他/u.test(first.object) || times.length > 1) return
+  const prefix = /^(?:请|务必|需要|应|需|须|先|再|然后|于|在|之?前)*/u
+  const when = first.times[0]?.rawText.replace(/\s+/gu, '')
+  const line = first.quote.replace(/\s+/gu, '')
+  if ((when ? line.replace(when, '') : line).replace(prefix, '') !== first.title) return
+  const tail = channel && text.endsWith(channel) ? text.slice(0, -channel.length).replace(/[至到]$/u, '') : text
+  const match = /^(提交|上传)(.*)$/u.exec(tail.replace(/^并(?:且|同时)?/u, '').replace(prefix, ''))
+  if (!match || match[2] && match[2] !== first.object) return
+  const [a] = first.times
+  const [b] = times
+  if (a?.needsConfirmation || b?.needsConfirmation || a?.proposed || b?.proposed) return
+  const shared = !b ? !a || join.startsWith('并') : !!a?.normalizedValue && a.normalizedValue === b.normalizedValue
+  if (b && (!b.normalizedValue || a?.normalizedValue && b.normalizedValue < a.normalizedValue)) return
+  const action: LocalAction = { kind: 'task', verb: match[1], object: first.object, title: match[1] + first.object }
+  return { action, shared }
+}
 
 // Only a separate, named action on each side supports an ordered pair.
 // “售后服务报告” and “考后总结” do not have a second predicate.
@@ -28,7 +52,11 @@ export function orderedClauses(pieces: Clause[], stripDates: (s: string) => stri
       if (match.index <= from || after >= text.length) continue
       const first = text.slice(from, match.index)
       const second = text.slice(after)
-      if (!step(stripDates(first)) || !step(stripDates(second))) continue
+      const left = stripDates(first)
+      if (!step(left)) continue
+      const right = stripDates(second)
+      const form = /填写.+(?:表单?|问卷)$/u.test(left) && /^(?:于|在)?(?:之?前)?(?:提交|上传)$/u.test(right)
+      if (!form && !step(right)) continue
       out.push({ text: first, start: piece.start + from, end: piece.start + match.index, breakBefore: join })
       from = after
       join = match[0]

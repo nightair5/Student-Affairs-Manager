@@ -10,7 +10,7 @@ import { adjacentOptions, maskFormats, materialName, materialParts, noticeClause
 import { deadlineBlocks } from './deadlineBlocks'
 import { actorContext, audienceText } from './actorContext'
 import { meetingTiming } from './afterMeeting'
-import { orderedAfter, orderedClauses, prerequisite } from './orderedActions'
+import { formHandoff, orderedAfter, orderedClauses, prerequisite } from './orderedActions'
 import { citeDelivery, deliveryEmphasis, questionDelivery, repeatsDelivery, singleDelivery } from './deliveryEmphasis'
 import { withdrawal, type WithdrawalNote } from './withdrawn'
 import { monthHeadings } from './monthHeading'
@@ -18,7 +18,7 @@ import { dailyHeadingScope } from './uncertainFacts'
 import { attachAttribute, holdForReview, inlineAttribute, pendingAttribute, pendingEvent, tentativeClock } from './timingNotes'
 import { changeAdjacentMeeting, correctionClauses, effectiveDates, implicitDeadline, linkedMeeting, reviseShift, shiftBoundary, shiftDeadline } from './dateCorrection'
 import { carriedItems, choiceSuffix, linkedClauses, readLinkedAction } from './linkedActions'
-import { courseDocumentSuffix, writtenTitle, deliveryContrast, completedStatement, scopedSubmission, submissionAudience, candidateAudience, conditionPattern, isPremise, isBackground, readAction, type LocalAction } from './localActions'
+import { completedForm, sharesForm, courseDocumentSuffix, writtenTitle, deliveryContrast, completedStatement, scopedSubmission, submissionAudience, candidateAudience, conditionPattern, isPremise, isBackground, readAction, type LocalAction } from './localActions'
 import { applicationAt } from './applicationScope'
 import { detachedDeadline, extractLocalTimes, type LocalTimeMatch } from './localTime'
 import { bindFormatObjects } from './scopeObject'
@@ -166,6 +166,8 @@ function clauses(source: string, readTimes: (text: string) => LocalTimeMatch[]) 
       const after = join.index + join[0].length
       const next = clause.slice(after)
       const parallel = join[0].startsWith('并')
+      // The left verb has no object. Splitting would discard its date or negation.
+      if (parallel && sharesForm(clause.slice(cursor, join.index), next)) continue
       const print = /^打印(?!机)./u.test(next) && clause[join.index - 1] !== '合' && !isBackground(clause)
       if (join[0].startsWith('但')) {
         if (!deliveryContrast(clause.slice(cursor, join.index), next)) continue
@@ -183,8 +185,10 @@ function clauses(source: string, readTimes: (text: string) => LocalTimeMatch[]) 
         const left = readAction(leftText, true)
         if (!left || left.inferred || (!parallel && left.kind !== 'task')) continue
         const stamps = readTimes(next)
-        const right = readAction(withoutTimes(next, stamps), true)
-        if ((!right || right.inferred || !parallel && right.kind !== 'event')
+        const rightText = withoutTimes(next, stamps)
+        const right = readAction(rightText, true)
+        const form = parallel && left.verb === '填写' && /^(?:之?前)?(?:提交|上传)$/u.test(rightText)
+        if (!form && (!right || right.inferred || !parallel && right.kind !== 'event')
           && !meetingTiming(next, stamps, withoutTimes)) continue
       }
       if (done && !/^(?:于|在|另)/u.test(clause.slice(join.index + join[0].length))) continue
@@ -541,6 +545,17 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const permission = (piece.checkAttendance || previous?.kind === 'event' && !hardBreak) && optionalCarry((linked ? piece.breakBefore : '') + line)
     const optional = !!wording?.optional || permission || voluntaryMaterial(quote) || !!((joined || ordered) && previous?.optional)
     const conditional = !!stage?.audience || !!meeting?.restricted || actor.role === 'restricted' || addressed || !!piece.response || !!piece.checkAttendance || conditionStart !== undefined || conditionPattern.test(text) || !!((joined || ordered) && previous?.conditional)
+    const form = previous?.verb === '填写' && !conditional && !optional && !actor.reset && !inline && !route.review && !previousDates.length
+      && !/[？?]/u.test(source.charAt(piece.end)) && lastEnd === piece.start - piece.breakBefore.length
+      && (neighbor || ((joined && !linked) || ordered) && !removed.has(previous)) && piece.end - lastStart <= 450
+      && formHandoff(previous, text, piece.breakBefore, active, channel?.name)
+    if (form && form.shared && previous) {
+      Object.assign(previous, completedForm(form.action.verb, form.action.object))
+      if (channel) previous.channel = channel
+      citeDelivery(previous, source.slice(lastStart, piece.end).trim())
+      lastEnd = piece.end
+      continue
+    }
     // A final parenthesis on a joined attachment qualifies the preceding
     // action. A separately timed upload must keep its own action and deadline.
     const joinedAttachment = joined && text.match(/^附(?:上)?(.+?)[（(](?:提交|上传|交付|收件)?(?:窗口|期限|时间|截止)[：:]?(?:前)?[）)]$/u)
@@ -598,6 +613,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const inMeeting = !hardBreak && (previous?.kind === 'event'
       || previous?.kind === 'task' && /^(?:携带|带|带上|出示)$/u.test(previous.verb) && items.length - sentenceAt >= 2 && items.at(-2)?.kind === 'event')
     function resolveAction(): LocalAction | null {
+      if (form) return form.action
       if (routed) return routed
       if (piece.reply) return piece.reply
       if (piece.response) return piece.response.action
@@ -681,13 +697,13 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const shared = !meeting && previous?.kind === action.kind && joined && !active.length && previous.times.length === 1
     const eventInterval = action.kind === 'event' && !active.length && !bullet ? interval : undefined
     const selectedTimes = active.length || previousDates.length ? active : header && bullet ? [header.time] : shared ? previous.times : []
-    const start = extra ? lastStart : procedureDeadline && procedure ? procedure.start : header && bullet ? header.start : shared || linked || joined && conditional ? lastStart : eventInterval?.start ?? quoteStart
+    const start = extra || form ? lastStart : procedureDeadline && procedure ? procedure.start : header && bullet ? header.start : shared || linked || joined && conditional ? lastStart : eventInterval?.start ?? quoteStart
     const item: ScopedAction = {
       ...action, quote: source.slice(start, piece.end).trim(), times: eventInterval?.times ?? selectedTimes,
       ...(route.review && canRoute(action) ? { channelReview: line } : {}),
       ...(channel && canRoute(action) ? { channel } : {}),
       ...(availability ? { inferred: true } : {}),
-      ...(ordered && action.kind === 'task' ? { after: { quote: previous.quote, title: previous.title } } : {}),
+      ...((ordered || form) && previous && action.kind === 'task' ? { after: { quote: previous.quote, title: previous.title } } : {}),
       ...(stage ? { stage } : {}),
       ...(actor.roleQuote || stage?.audience ? { roleQuote: actor.roleQuote ?? stage?.audience } : {}),
       optional: optional || action.kind === 'event' && /^可以?(?:[于在].{0,24}?)?(?:参加|出席)/u.test(text),
@@ -718,7 +734,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       if (!piece.reply && !question && !application && !bound && !listWithDeadline.length && !pendingDelivery && (handoff || artifact.test(action.object))) {
         const carry = (inMeeting || !!piece.checkAttendance) && carriedItems(action)
         const context = extra ? 'submission' : materialContext(action, carry, handoff)
-        item.materials.push(...attachments(action.object, extra ? item.quote : quote, false, false, context))
+        item.materials.push(...attachments(action.object, extra || form ? item.quote : quote, false, false, context))
       }
     }
     const inheritsWindow = previous && !removed.has(previous) && lastEnd === piece.start - piece.breakBefore.length
