@@ -11,7 +11,7 @@ import { adjacentOptions, maskFormats, materialName, materialParts, noticeClause
 import { deadlineBlocks } from './deadlineBlocks'
 import { actorContext, audienceText } from './actorContext'
 import { meetingTiming } from './afterMeeting'
-import { formHandoff, orderedAfter, orderedClauses, prerequisite } from './orderedActions'
+import { earlierForms, formHandoff, orderedAfter, orderedClauses, prerequisite } from './orderedActions'
 import { citeDelivery, deliveryEmphasis, questionDelivery, repeatsDelivery, singleDelivery } from './deliveryEmphasis'
 import { withdrawal, type WithdrawalNote } from './withdrawn'
 import { monthHeadings } from './monthHeading'
@@ -185,11 +185,13 @@ function clauses(source: string, readTimes: (text: string) => LocalTimeMatch[]) 
         const leftText = withoutTimes(first, readTimes(first))
         if (isBackground(leftText) || /(?:合|归|兼)$|^(?:如|若|当|凡)|是否|能否|要不要/u.test(leftText)) continue
         const left = readAction(leftText, true)
-        if (!left || left.inferred || (!parallel && left.kind !== 'task')) continue
+        if (!left && (!parallel || !/填写$/u.test(leftText))) continue
+        if (left?.inferred || !parallel && left?.kind !== 'task') continue
         const stamps = readTimes(next)
         const rightText = withoutTimes(next, stamps)
+        if (!left && !/^(?:之?前)?(?:提交|上传)/u.test(rightText)) continue
         const right = readAction(rightText, true)
-        const form = parallel && left.verb === '填写' && /^(?:之?前)?(?:提交|上传)$/u.test(rightText)
+        const form = parallel && left?.verb === '填写' && /^(?:之?前)?(?:提交|上传)$/u.test(rightText)
         if (!form && (!right || right.inferred || !parallel && right.kind !== 'event')
           && !meetingTiming(next, stamps, withoutTimes)) continue
       }
@@ -236,6 +238,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   let pendingInterval: { times: LocalTimeMatch[]; start: number } | undefined
   const readTimes = (text: string) => extractLocalTimes(text, referenceTime, zone)
   const fields = materialFields(attachments, unresolved)
+  const forms = earlierForms(source, readTimes, notes)
   const groups = groupedDeadlines(source, documentName, notes)
   const deadlines = deadlineBlocks(source, readTimes)
   const months = monthHeadings(clauses(source, readTimes), readTimes)
@@ -767,6 +770,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       lastStart = start
     }
     fields.add(item)
+    forms.collect(item, sentenceStart, piece)
     deadlines?.add(piece.start, item)
     items.push(item)
     conditionStart = undefined
@@ -781,5 +785,5 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   staged.bind(kept)
   const routed = groups.bindChannels(kept)
   fields.bind(routed)
-  return bindEventContext(source, routed.flatMap(groups.expand), readTimes)
+  return bindEventContext(source, routed.flatMap(groups.expand).flatMap(forms.expand), readTimes)
 }

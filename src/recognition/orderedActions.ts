@@ -1,15 +1,79 @@
-import { conditionPattern, isBackground, readAction, type LocalAction } from './localActions'
+import { conditionPattern, isBackground, namedForm, optionalPattern, readAction, type LocalAction } from './localActions'
 import { singleDelivery } from './deliveryEmphasis'
+import { materialName } from './materialGroups'
 import type { ScopedAction } from './noticeScope'
+import type { LocalTimeMatch } from './localTime'
+import type { WithdrawalNote } from './withdrawn'
+import { noticeActor } from './noticeActor'
 
 type Clause = { text: string; start: number; end: number; breakBefore: string }
+
+// The form is named only in the second clause. Wait until actors, later
+// corrections and file fields have been resolved before adding a prerequisite.
+export function earlierForms(source: string, readTimes: (s: string) => LocalTimeMatch[], notes: WithdrawalNote[]) {
+  const starts = new Map<ScopedAction, { head: string; start: number; end: number }>()
+  function collect(item: ScopedAction, start: number, piece: Clause) {
+    if (item.verb !== '提交' && item.verb !== '上传' || piece.start <= start || piece.end - start > 240) return
+    const head = /^([^，,。；;！？!?\r\n]+?填写)\s*(?:[，,]|并(?:且|同时)?)\s*$/u.exec(source.slice(start, piece.start))
+    if (head && item.quote === piece.text.trim()) starts.set(item, { head: head[1], start, end: piece.end })
+  }
+
+  let added = 0
+  function expand(item: ScopedAction, _index: number, items: ScopedAction[]): ScopedAction[] {
+    const link = starts.get(item)
+    const [later] = item.times
+    if (!link || !later || item.channelReview || item.reviewWithdrawal || item.combinedVerb) return [item]
+    // The form name is shared. Formats, destinations and copies describe
+    // only the later submission and must not be required for filling it in.
+    const file = item.materials[0]
+    const name = file?.quantity ? file.name : materialName(item.object)
+    if (!namedForm(name) || !singleDelivery({ ...item, object: name }) || file.choice) return [item]
+    const { head, start, end } = link
+    const times = readTimes(head)
+    const [first] = times
+    if (times.length !== 1) return [item]
+    const left = (head.slice(0, first.start) + '@' + head.slice(first.end)).replace(/\s+/gu, '')
+    const right = item.quote.replace(later.rawText, '@').replace(/\s+/gu, '')
+    const quote = source.slice(start, end).trim()
+    const rest = /^(?:[，,]|[。；;]\s*(?=以上))\s*([^，,。；;！？!?\r\n]{1,60})/u.exec(source.slice(end, end + 64))
+    const tail = rest?.[1].trim()
+    const restriction = tail && (tail.startsWith(name) && isBackground(tail)
+      || /^以上(?:时间|日期|要求).*(?:待定|暂定|取消)$/u.test(tail)
+      || /^(?:以上)?(?:均|都)?(?:由)?(?:班长|学院|老师|导师|工作人员|辅导员|任课教师|指导教师)负责$/u.test(tail)
+      || /^以上(?:均|都)?(?:无需|不必)(?:学生|同学|本人)(?:操作|办理|填写|交件|提交|上传)$/u.test(tail)
+      || /^(?:暂不|无需|不必|可不)(?:提交|上传|交)$/u.test(tail))
+    const masked = left.replace('@', '')
+    const uncertain = isBackground(masked) || conditionPattern.test(masked) || optionalPattern.test(masked)
+      || noticeActor(masked).role === 'staff' || /是否|能否|可否|负责|统一|请问|班长|自愿/u.test(masked)
+    if (restriction || uncertain && !/^请/u.test(right) || /由(?!学生|本人|大家|同学|全体同学).{1,14}(?:提交|上传)/u.test(right)) {
+      const evidence = restriction && rest ? source.slice(start, end + rest[0].length).trim() : quote
+      notes.push({ field: '提交要求', quote: evidence, message: '请核对是否由你负责填写和交件。' })
+      return [{ ...item, reviewWithdrawal: { deliveryQuote: evidence } }]
+    }
+    const label = right.replace(/^(?:并(?:且|同时)?|再)?(?:请|应|需|须)?(?:于|在)?@(?:再)?/u, '')
+    const target = item.verb + item.object
+    if (!/^(?:请(?:大家)?|务必|必须|须|应|需|先)*(?:于|在)?@(?:之?前)?(?:先)?填写$/u.test(left)
+      || label === right || !(label === target || item.channel && (label === target + '至' + item.channel.name || label === target + '到' + item.channel.name))
+      || !/^\s*(?:[。！!；;\r\n]|$)/u.test(source.slice(end, end + 12)) || items.length + added >= 20
+      || !first.hasDate || !later.hasDate || first.needsConfirmation || later.needsConfirmation || later.proposed
+      || !first.normalizedValue || !later.normalizedValue || first.normalizedValue >= later.normalizedValue
+      || first.normalizedValue.slice(0, 10) === later.normalizedValue.slice(0, 10) && (!first.hasClock || !later.hasClock)) return [item]
+    const rawText = first.rawText + (head.slice(first.end).match(/^\s*(?:之前|前)/u)?.[0] ?? '')
+    const title = '填写' + name
+    const fill: ScopedAction = { kind: 'task', title, verb: '填写', object: name, quote, conditional: false,
+      optional: false, times: [{ ...first, rawText }], stage: item.stage,
+      materials: [{ name, quote, conditional: false, format: [] }] }
+    added++
+    return [fill, { ...item, after: { title, quote } }]
+  }
+  return { collect, expand }
+}
 
 // Resolve an omitted form only across an immediate, affirmative instruction.
 // A separate date belongs to the hand-in, never to the earlier fill-in.
 export function formHandoff(first: ScopedAction, text: string, join: string, times: ScopedAction['times'], channel?: string) {
   if (first.verb !== '填写' || !singleDelivery(first) || first.channel || first.channelReview || first.reviewWithdrawal
-    || first.materials[0].choice || !/^(?:问卷|[\p{Script=Han}A-Za-z0-9]{1,28}(?:表单?|问卷|申请单|登记单))$/u.test(first.object)
-    || /[和与或及]|是否|另|其他/u.test(first.object) || times.length > 1) return
+    || first.materials[0].choice || !namedForm(first.object) || times.length > 1) return
   const prefix = /^(?:请|务必|需要|应|需|须|先|再|然后|于|在|之?前)*/u
   const when = first.times[0]?.rawText.replace(/\s+/gu, '')
   const line = first.quote.replace(/\s+/gu, '')

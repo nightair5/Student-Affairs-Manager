@@ -142,8 +142,16 @@ export function isBackground(text: string): boolean {
     || /(?:材料|名单|申请|表格|报告)由.{1,18}(?:负责|审核|统一|汇总|提交|上传)/u.test(text)
 }
 
+export function namedForm(name: string) {
+  return /^(?:问卷|[\p{Script=Han}A-Za-z0-9]{1,28}(?:表单?|问卷|申请单|登记单))$/u.test(name)
+    && !/[和与或及]|是否|另|其他/u.test(name)
+}
+
 export function deadlineType(item: LocalAction) {
   if (item.kind === 'event') return 'event_start'
+  // Only a concrete form is an identifiable filling step. Preserve the
+  // delivery classification for other reporting actions.
+  if ((item.verb === '填写' || item.verb === '填报') && namedForm(item.object)) return 'task_deadline'
   if (item.verb === '报名' || /^(?:报名|注册|组队)$/u.test(item.object)) return 'registration_deadline'
   return delivery.test(item.verb) || /申请$/u.test(item.object) ? 'submission_deadline' : 'task_deadline'
 }
