@@ -2,6 +2,7 @@ import { suppliesDeliveryTime, windowSubject, windowTitle } from './deliveryWind
 import { canRoute, deliveryAction, deliveryRoute, labeledRoute, type DeliveryChannel } from './deliveryChannel'
 import { stageClauses, type NoticeStage } from './stageClauses'
 import { allMustAttend, roleHeading, selectionSchedule } from './noticeActor'
+import { deadlineBlocks } from './deadlineBlocks'
 import { actorContext } from './actorContext'
 import { orderedAfter, orderedClauses, prerequisite } from './orderedActions'
 import { withdrawal, type WithdrawalNote } from './withdrawn'
@@ -152,6 +153,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   let lastStart = 0
   let pendingInterval: { times: LocalTimeMatch[]; start: number } | undefined
   const readTimes = (text: string) => extractLocalTimes(text, referenceTime, zone)
+  const deadlines = deadlineBlocks(source, readTimes)
   const staged = stageClauses(clauses(source, readTimes))
   const steps = orderedClauses(staged.pieces, s => withoutTimes(s, readTimes(s)))
   const formatted = bindFormatObjects(steps, readTimes)
@@ -487,9 +489,12 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     } else {
       lastStart = start
     }
+    deadlines?.add(piece.start, item)
     items.push(item)
     conditionStart = undefined
     lastEnd = piece.end
   }
-  return bindEventContext(source, items.filter(item => !removed.has(item)), readTimes)
+  const kept = items.filter(item => !removed.has(item))
+  deadlines?.bind(kept)
+  return bindEventContext(source, kept, readTimes)
 }
