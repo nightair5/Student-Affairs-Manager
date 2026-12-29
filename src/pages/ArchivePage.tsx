@@ -117,6 +117,7 @@ export function ArchivePage({ tasks, projects, workPackages, events, onExport, o
   return <main className="page">
     <header className="page-header"><div><span className="eyebrow">长期成果沉淀</span><h1>项目档案</h1><p>确认的任务、材料和来源均可追溯到对应项目；里程碑由你确认和维护。</p></div><div className="header-stat"><Trophy size={20} /><span><strong>{projects.length}</strong> 个已创建项目</span></div></header>
     {projects.length ? <div className="archive-grid">{projects.map((project) => <ProjectCard now={now} key={project.id} project={project} tasks={tasks} workPackages={workPackages} events={events} onAddMilestone={onAddMilestone} onToggleMilestone={onToggleMilestone} />)}</div> : <div className="empty-state"><Archive size={34} /><h2>还没有项目档案</h2><p>确认任务时选择新建项目，就能在这里查看进度。</p></div>}
-    <WorkspaceControls onExport={onExport} onImport={onImport} onClear={onClear} />
+    <WorkspaceControls counts={{ projects: projects.length, tasks: tasks.length, events: events.length }}
+      onExport={onExport} onImport={onImport} onClear={onClear} />
   </main>
 }

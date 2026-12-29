@@ -7,6 +7,38 @@ import { storageKeys } from './storage'
 import { openWorkspace } from './openWorkspace'
 import { createWorkspaceData } from './workspace'
 import App, { WorkspaceOpening } from '../App'
+import { replaceAndRead } from './workspaceImport'
+
+it('shows a recovery screen when a replaced workspace cannot be read back', () => {
+  const html = renderToStaticMarkup(createElement(WorkspaceOpening, { state: 'replaced-unreadable' }))
+  expect(html).toContain('已替换')
+  expect(html).toContain('暂停')
+  expect(html).toContain('重新加载工作区')
+  expect(html).not.toContain('快速粘贴通知')
+})
+
+it.each(['missing', 'failed'])('pauses stale editing when the new workspace is %s', async mode => {
+  const pause = vi.fn()
+  const load = vi.fn(async () => {
+    if (mode === 'failed') throw new Error('test read failure')
+    return null
+  })
+  const replace = vi.fn(async () => ({ stale: true }))
+  await expect(replaceAndRead(replace, load, pause)).rejects.toThrow('WORKSPACE_REPLACED_UNREADABLE')
+  expect(replace).toHaveBeenCalledOnce()
+  expect(load).toHaveBeenCalledOnce()
+  expect(pause).toHaveBeenCalledOnce()
+})
+
+it('keeps the existing view on validation failure and uses only the fresh view after retry', async () => {
+  const pause = vi.fn()
+  const restored = createWorkspaceData([], [])
+  const read = vi.fn(async () => restored)
+  await expect(replaceAndRead(async () => { throw new Error('bad backup') }, read, pause)).rejects.toThrow('bad backup')
+  expect(read).not.toHaveBeenCalled()
+  await expect(replaceAndRead(async () => ({}), read, pause)).resolves.toBe(restored)
+  expect(pause).not.toHaveBeenCalled()
+})
 
 it('renders only the loading page until the first workspace read completes', () => {
   const html = renderToStaticMarkup(createElement(App))

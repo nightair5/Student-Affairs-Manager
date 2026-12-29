@@ -10,6 +10,7 @@ import {
   scheduleBrowserNotifications,
   type BrowserNotificationPermission,
 } from './lib/notifications'
+import { replaceAndRead } from './lib/workspaceImport'
 import { openWorkspace } from './lib/openWorkspace'
 import { withReviewReminders } from './lib/reviewReminders'
 import { withReviewDeadlines } from './lib/reviewDeadlines'
@@ -84,7 +85,7 @@ const ReportsPage = lazy(() => import('./pages/ReportsPage').then((module) => ({
 const ServicesPage = lazy(() => import('./pages/ServicesPage').then((module) => ({ default: module.ServicesPage })))
 const PrivacyPage = lazy(() => import('./pages/PrivacyPage').then((module) => ({ default: module.PrivacyPage })))
 
-type OpeningState = 'loading' | 'failed' | 'legacy-unreadable'
+type OpeningState = 'loading' | 'failed' | 'legacy-unreadable' | 'replaced-unreadable'
 
 export function WorkspaceOpening({ state }: { state: OpeningState }) {
   if (state === 'loading') return <main className="page page-loading" role="status">正在恢复本机工作区…</main>
@@ -93,7 +94,9 @@ export function WorkspaceOpening({ state }: { state: OpeningState }) {
     <main className="page page-load-error" role="alert">
       <div>
         <h1>本机工作区未能打开</h1>
-        <p>{state === 'legacy-unreadable'
+        <p>{state === 'replaced-unreadable'
+          ? '本机工作区已替换，暂时无法读取新数据。已暂停修改，请重新加载核对，不要重复导入。'
+          : state === 'legacy-unreadable'
           ? '旧版记录无法完整读取，已暂停导入。请勿清除网站数据，请先保留原记录并检查备份。'
           : '已暂停录入和修改。请检查浏览器是否允许本网站使用本机存储，然后重试。'}</p>
         <button type="button" className="primary-button" onClick={() => window.location.reload()}>重新加载工作区</button>
@@ -627,8 +630,11 @@ function App() {
   }
 
   const handleImportWorkspace = async (serialized: string) => {
-    const imported = await enqueue(() => workspaceRepository.importAndReplace(serialized))
-    applyWorkspaceView(await loadReviewWorkspace() ?? imported)
+    const imported = await enqueue(() => replaceAndRead(
+      () => workspaceRepository.importAndReplace(serialized), loadReviewWorkspace, () => setOpening('replaced-unreadable'),
+    ))
+    applyWorkspaceView(imported)
+    setStorageError(false)
     setNotice({ text: '已导入 JSON 备份。' })
   }
 
