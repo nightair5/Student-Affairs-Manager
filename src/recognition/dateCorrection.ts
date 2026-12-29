@@ -1,7 +1,7 @@
 import { revisedDelivery, type DeliveryChannel } from './deliveryChannel'
 import { isBackground, readAction, revisionPattern, type LocalAction } from './localActions'
 import { bindVenue } from './eventVenue'
-import { holdForReview } from './timingNotes'
+import { holdForReview, pendingAttribute } from './timingNotes'
 import type { ScopedAction } from './noticeScope'
 import { shiftedDay, type LocalTimeMatch } from './localTime'
 
@@ -89,6 +89,83 @@ export function shiftDeadline(item: ScopedAction, line: string, quote: string, z
     calendarEvidence: before.calendarEvidence, monthEvidence: before.monthEvidence,
     ...(!value && { calendarIssue: reason ?? '无法可靠推算出新的当地日期和时间' }),
   }]
+  return true
+}
+
+// An explicit shift still applies when the next clause proposes or denies
+// another change. Do not treat an arbitrary comma as an assertion boundary.
+const adjacentPart = /^[ \t]*[，,]([^，,。!！?？；;\r\n]{1,450})/u
+const repeatsShift = (part: string) => dayChange.test(part.replace(/[ \t]+/gu, '').replace(/^(?:又|再)/u, ''))
+
+export function shiftBoundary(source: string, end: number, item: ScopedAction, readTimes: ReadTimes) {
+  const rest = source.slice(end, end + 452)
+  if (/^[ \t]*(?:[。!！；;\r\n]|$)/u.test(rest)) return true
+  const next = adjacentPart.exec(rest)?.[1]?.trim()
+  if (!next) return false
+  if (revisionPattern.test(next) || confirmed.test(next) || repeatsShift(next) || pendingAttribute(next)?.timing) return true
+  // A new dated instruction for a different object also closes the shift.
+  const times = readTimes(next)
+  if (times.length !== 1 || !times[0].hasDate || !/^(?:另)?(?:请)?(?:于|在)?$/u.test(next.slice(0, times[0].start).trim())) return false
+  const body = next.slice(times[0].end).trim().replace(/^(?:之?前)?(?:请)?/u, '')
+  const other = readAction(body, true)
+  return !!other && !other.inferred && other.title === body && !!other.object
+    && !other.object.includes(item.object) && !item.object.includes(other.object)
+}
+
+// The previous deadline was already changed by a number of days. Resolve
+// new directional changes against that day, not the original day.
+export function reviseShift(item: ScopedAction, part: string, times: LocalTimeMatch[], quote: string,
+  rest: string, readTimes: ReadTimes) {
+  const [shift] = item.times
+  if (!shift?.calendarShift) return false
+  const asking = /^[ \t]*[？?]/u.test(rest) || /[吗么呢]\s*$/u.test(part)
+  const repeat = repeatsShift(part)
+  const last = times.at(-1)
+  const tail = last && part.slice(last.end).trim().replace(/^(?:之前|前|了)/u, '').replace(/[吗么呢]$/u, '')
+  if (!repeat && (!last || tail && tail !== item.title)) return false
+  if (repeat && asking) return true
+  let before: LocalTimeMatch = shift
+  let end = 0
+  const previous = [...(item.previousDates ?? []), shift.rawText]
+  let issue = repeat ? '多次调整的基准日期需确认' : undefined
+  for (const time of repeat ? [] : times) {
+    const prefix = part.slice(end, time.start).replace(/\s+/gu, '').replace(/^(?:之前|前)?[，,]/u, '')
+    const marker = prefix.startsWith(item.object) ? prefix.slice(item.object.length) : prefix
+    const change = marker.match(revisionPattern)?.[0] ?? ''
+    if (!end && change) {
+      const lead = marker.slice(0, marker.indexOf(change))
+      const firm = lead.replace(unasserted, '').replace(tentativeChange, '')
+      // A repeated verb inside the question is not a second hand-in task.
+      if ((asking || firm !== lead) && continuation.test(firm + change)) return true
+    }
+    if (!continuation.test(marker)) {
+      if (!end) return false
+      issue = '包含多个候选时间，未确定最终期限'
+      break
+    }
+    if (asking) return true
+    if (end) previous.push(before.rawText)
+    before = checkRevision(before, change, [time])[0]
+    issue = before.calendarIssue
+    if (issue) break
+    end = time.end
+  }
+  // A further bare date is an alternative, not a second implicit revision.
+  const next = adjacentPart.exec(rest)
+  const choice = next?.[1].trim().replace(/^(?:或(?:者)?|还是)/u, '')
+  if (next && choice && quote.length + next[0].length <= 500
+    && (repeatsShift(choice) || readTimes(choice)[0]?.rawText === choice)) {
+    quote += next[0]
+    issue = '包含多个候选时间，未确定最终期限'
+  }
+  item.quote = quote
+  if (!item.previousDates?.length) issue = '无法确定本次调整对应的原截止时间'
+  else item.previousDates = previous
+  const start = quote.lastIndexOf(part.trim())
+  item.times = issue ? [{
+    ...shift, start, end: start + part.trim().length, rawText: part.trim(), normalizedValue: null, precision: 'vague', needsConfirmation: true,
+    calendarShift: false, calendarIssue: issue, isAllDay: false,
+  }] : [{ ...before, rawText: before.rawText + (part.slice(end).match(/^\s*(?:之前|前)/u)?.[0] ?? '') }]
   return true
 }
 
@@ -207,7 +284,8 @@ export function correctionClauses<T extends Clause>(source: string, pieces: T[],
         continue
       }
     }
-    if (!adjacent(next) || isBackground(first.text)) { result.push(first); continue }
+    // In a day shift such as 顺延1日, 1日 is a duration, not a calendar date.
+    if (!adjacent(next) || isBackground(first.text) || dayChange.test(first.text.replace(/[ \t]+/gu, ''))) { result.push(first); continue }
     const retiredTime = /^(?:原定时间|原截止时间|原时间)(?:已经|已)?作废$/u.test(next.text.trim())
     const change = retiredTime || postponed || revisionPattern.test(first.text) || revisionPattern.test(next.text)
       || withdrawn.test(next.text.trim())

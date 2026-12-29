@@ -16,7 +16,7 @@ import { withdrawal, type WithdrawalNote } from './withdrawn'
 import { monthHeadings } from './monthHeading'
 import { dailyHeadingScope } from './uncertainFacts'
 import { attachAttribute, holdForReview, inlineAttribute, pendingAttribute, pendingEvent, tentativeClock } from './timingNotes'
-import { changeAdjacentMeeting, correctionClauses, effectiveDates, implicitDeadline, linkedMeeting, shiftDeadline } from './dateCorrection'
+import { changeAdjacentMeeting, correctionClauses, effectiveDates, implicitDeadline, linkedMeeting, reviseShift, shiftBoundary, shiftDeadline } from './dateCorrection'
 import { carriedItems, choiceSuffix, linkedClauses, readLinkedAction } from './linkedActions'
 import { courseDocumentSuffix, deliveryContrast, completedStatement, scopedSubmission, submissionAudience, candidateAudience, conditionPattern, isPremise, isBackground, readAction, type LocalAction } from './localActions'
 import { applicationAt } from './applicationScope'
@@ -412,7 +412,14 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const neighbor = previous && items.length === sentenceAt + 1 && !removed.has(previous)
       && lastEnd === piece.start - piece.breakBefore.length && /^[，,]$/u.test(piece.breakBefore)
       && piece.end - lastStart <= 450 && previous.stage === stage ? previous : undefined
-    if (neighbor && /[天日]$/u.test(line) && /^[ \t]*(?:[。!！；;\r\n]|$)/u.test(source.slice(piece.end))
+    if (neighbor && neighbor.times[0]?.calendarShift && reviseShift(neighbor, piece.text, times,
+      source.slice(lastStart, piece.end).trim(), source.slice(piece.end, piece.end + 452), readTimes)) {
+      priorDate = undefined
+      lastEnd = piece.end
+      conditionStart = undefined
+      continue
+    }
+    if (neighbor && /[天日]$/u.test(line) && shiftBoundary(source, piece.end, neighbor, readTimes)
       && shiftDeadline(neighbor, line, source.slice(lastStart, piece.end).trim(), zone)) {
       priorDate = undefined
       lastEnd = piece.end

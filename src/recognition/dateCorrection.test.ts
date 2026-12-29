@@ -196,4 +196,77 @@ describe('calendar shifts of a single adjacent deadline', () => {
     assert.deepEqual(r.timePoints.map(t => t.normalizedValue), ['2027-04-10', '2027-04-12'])
     assert.deepEqual(r.changes, [])
   })
+
+  for (const [chain, value] of [
+    ['顺延一天，改到4月15日', '2027-04-15'],
+    ['顺延1日，又改到4月15日18点', '2027-04-15T18:00:00+08:00'],
+    ['提前两天，截止时间改为4月9日', '2027-04-09'],
+    ['顺延一个工作日，现确定为4月14日', '2027-04-14'],
+    ['顺延一天，报告截止改到4月15日', '2027-04-15'],
+    ['顺延一天，改到4月15日前提交报告', '2027-04-15'],
+    ['顺延一天，改到4月15日，再提前至4月13日', '2027-04-13'],
+    ['顺延两天，提前至4月11日', '2027-04-11'],
+  ]) it('uses the last definite replacement without inheriting a clock in ' + chain, () => {
+    const source = '请于4月10日17点前提交报告，' + chain
+    const r = shifted(source + '。')
+    assert.deepEqual(r.tasks.map(t => t.title), ['提交报告'])
+    assert.deepEqual(r.materials.map(m => m.name), ['报告'])
+    assert.deepEqual(r.timePoints.map(t => [t.normalizedValue, t.isAllDay]), [[value, value.length === 10]])
+    assert.ok(r.changes.some(change => change.message.includes('4月10日')))
+    assert.ok(r.evidence.some(e => e.quote === source && r.timePoints[0].evidenceIds.includes(e.id)))
+  })
+
+  for (const suffix of ['改到4月15日？', '改到4月15日前提交报告吗？', '未改到4月15日前提交报告。', '是否改到4月15日。', '未改到4月15日。', '拟改到4月15日。', '改到4月15日吗。']) {
+    it('does not adopt a question, denial or proposal after an asserted shift in ' + suffix, () => {
+      const r = shifted('请于4月10日17点前提交报告，顺延一天，' + suffix)
+      assert.deepEqual(r.tasks.map(t => t.title), ['提交报告'])
+      assert.deepEqual(r.timePoints.map(t => t.normalizedValue), ['2027-04-11T17:00:00+08:00'])
+      assert.ok(r.changes.some(change => change.message.includes('4月10日')))
+    })
+  }
+
+  for (const chain of [
+    '顺延一天，改到4月15日或4月16日', '顺延一天，改到4月15日还是4月16日',
+    '顺延一天，提前至4月12日', '顺延一天，改到4月31日', '顺延一天，改到18点',
+    '顺延一天，截止时间另行通知', '顺延一天，再顺延两天', '顺延一天，改到4月15日，或4月16日', '顺延一天，改到4月15日，4月16日',
+    '顺延一天，改到4月15日，再顺延两天', '顺延一天，改到4月15日，再提前至4月17日',
+  ]) it('keeps an unresolved revision chain for review in ' + chain, () => {
+    const source = '请于4月10日17点前提交报告，' + chain
+    const r = shifted(source + '。')
+    assert.deepEqual(r.timePoints.map(t => [t.normalizedValue, t.needsConfirmation, t.selected]), [[null, true, false]])
+    assert.ok(r.ambiguities.some(a => a.message.includes('核对')))
+    assert.ok(r.evidence.some(e => e.quote === source && r.timePoints[0].evidenceIds.includes(e.id)))
+  })
+
+  it('does not assume which old date a change replaced', () => {
+    const source = '请于4月10日或4月12日提交报告，顺延一天，改到4月15日'
+    const r = shifted(source + '。')
+    assert.deepEqual(r.timePoints.map(t => [t.normalizedValue, t.needsConfirmation, t.selected]), [[null, true, false]])
+    assert.ok(r.evidence.some(e => e.quote === source && r.timePoints[0].evidenceIds.includes(e.id)))
+  })
+
+  for (const prefix of ['', '请于', '另于']) it('keeps both deadlines when followed by an independent timed upload ' + prefix, () => {
+    const source = '请于4月10日17点前提交报告，顺延一天'
+    const r = shifted(source + '，' + prefix + '4月20日前上传讲义。')
+    assert.deepEqual(r.tasks.map(t => t.title), ['提交报告', '上传讲义'])
+    assert.deepEqual(r.timePoints.map(t => t.normalizedValue), ['2027-04-11T17:00:00+08:00', '2027-04-20'])
+    assert.deepEqual(r.timePoints[0].relatedTaskTempIds, [r.tasks[0].tempId])
+    assert.deepEqual(r.timePoints[1].relatedTaskTempIds, [r.tasks[1].tempId])
+    assert.ok(r.evidence.some(e => e.quote === source && r.timePoints[0].evidenceIds.includes(e.id)))
+  })
+
+  it('does not use a disavowed or hypothetical context as a confirmed shift', () => {
+    for (const tail of ['不是正式通知', '这只是个假设', '是否可行', '可能取消']) {
+      const r = shifted('请于4月10日17点前提交报告，顺延一天，' + tail + '。')
+      assert.ok(!r.timePoints.some(t => t.selected && t.normalizedValue?.startsWith('2027-04-11')))
+    }
+  })
+
+  it('does not transfer a different subject or a later deadline onto the shifted task', () => {
+    const r = shifted('请于4月10日17点前提交报告，顺延一天，答辩改到4月15日，4月20日上传讲义。')
+    assert.deepEqual(r.tasks.map(t => t.title), ['提交报告', '上传讲义'])
+    assert.deepEqual(r.timePoints.map(t => t.normalizedValue), ['2027-04-11T17:00:00+08:00', '2027-04-15', '2027-04-20'])
+    assert.deepEqual(r.timePoints[0].relatedTaskTempIds, [r.tasks[0].tempId])
+    assert.deepEqual(r.timePoints[2].relatedTaskTempIds, [r.tasks[1].tempId])
+  })
 })
