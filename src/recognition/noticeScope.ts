@@ -3,6 +3,7 @@ import { asksAboutDelivery, canRoute, deliveryAction, deliveryRoute, extraDelive
 import { stageClauses, type NoticeStage } from './stageClauses'
 import { allMustAttend, roleHeading, selectionSchedule } from './noticeActor'
 import { materialFields } from './materialFields'
+import { groupedDeadlines } from './groupedDeadlines'
 import { materialDeadline, unrelatedDeadline } from './materialDeadline'
 import { adjacentOptions, materialParts, noticeClause, voluntaryMaterial } from './materialGroups'
 import { deadlineBlocks } from './deadlineBlocks'
@@ -224,6 +225,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   let pendingInterval: { times: LocalTimeMatch[]; start: number } | undefined
   const readTimes = (text: string) => extractLocalTimes(text, referenceTime, zone)
   const fields = materialFields(attachments, unresolved)
+  const groups = groupedDeadlines(source, documentName, notes)
   const deadlines = deadlineBlocks(source, readTimes)
   const months = monthHeadings(clauses(source, readTimes), readTimes)
   const staged = stageClauses(months.pieces, readTimes)
@@ -602,8 +604,12 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
         lastEnd = piece.end
       } else {
         const end = piece.end + (/[？?]/u.test(source.charAt(piece.end)) ? 1 : 0)
-        notes.push({ field: '提交要求', quote: source.slice(piece.start, end).trim(),
-          message: '请核对日期对应哪份材料，以及是否需要另行提交。' })
+        const note: WithdrawalNote = { field: '提交要求', quote: source.slice(piece.start, end).trim(),
+          message: '请核对日期对应哪份材料，以及是否需要另行提交。' }
+        notes.push(note)
+        if (previous && !conditional && !optional && !channel && !inline && !asksDeadline) {
+          groups.collect(previous, !!neighbor, { start: piece.start, end: piece.end, body, times: active, note })
+        }
       }
       conditionStart = undefined
       continue
@@ -722,5 +728,5 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   deadlines?.bind(kept)
   staged.bind(kept)
   fields.bind(kept)
-  return bindEventContext(source, kept, readTimes)
+  return bindEventContext(source, kept.flatMap(groups.expand), readTimes)
 }

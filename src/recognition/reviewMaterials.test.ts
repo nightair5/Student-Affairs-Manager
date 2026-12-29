@@ -192,6 +192,32 @@ describe('分开确认省略提交动作的材料', () => {
   })
 })
 
+describe('清单中的日期逆序列出', () => {
+  it.each([0, 1])('先确认第 %i 项，刷新后只补另一份材料及其对应日期', first => {
+    const { workspace, draft } = prepare('请在课程系统上传调研报告和海报，海报截止2027年1月25日17点，调研报告截止2027年1月19日12点。')
+    const names = ['调研报告', '海报']
+    const deadlines = ['2027-01-19T12:00:00+08:00', '2027-01-25T17:00:00+08:00']
+    const partial = confirm(workspace, draft.items[first].id)
+    const remaining = read(partial).items.filter(item => item.status === '待确认')
+    expect(partial.tasks).toHaveLength(1)
+    expect(partial.materials).toHaveLength(1)
+    expect(partial.timePoints).toMatchObject([{ normalizedValue: deadlines[first] }])
+    expect(remaining).toHaveLength(1)
+    const saved = confirm(partial, remaining[0].id)
+    expect(saved.tasks).toHaveLength(2)
+    expect(saved.materials).toHaveLength(2)
+    expect(saved.timePoints).toHaveLength(2)
+    for (const [i, name] of names.entries()) {
+      const task = saved.tasks.find(t => t.title === '上传' + name)!
+      const file = saved.materials.find(m => m.name === name)!
+      expect(file).toMatchObject({ submissionChannel: '课程系统', relatedTaskIds: [task.id] })
+      expect(saved.timePoints.find(t => t.normalizedValue === deadlines[i])).toMatchObject({
+        relatedTaskIds: [task.id], relatedMaterialIds: [file.id],
+      })
+    }
+  })
+})
+
 describe('相同标题和截止时间的两份材料', () => {
   const content = '明天16点前在教务系统交报告，另于明天16点前在学院办公室交报告。'
   it.each([0, 1])('先确认第 %i 项，刷新后只保存各自渠道且重复操作不翻倍', first => {
