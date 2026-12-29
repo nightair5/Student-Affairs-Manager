@@ -17,6 +17,7 @@ import { withReviewReminders } from './lib/reviewReminders'
 import { withReviewDeadlines } from './lib/reviewDeadlines'
 import { withMaterialEdits } from './lib/taskEditHistory'
 import { syncSharedMaterials } from './lib/sharedMaterials'
+import { confirmedMaterialRequirements, type MaterialRequirements } from './lib/materialRequirements'
 import { snoozeUntilTomorrow, updateTaskWithHistory } from './lib/taskUpdates'
 import { createIntakeResult, type IntakeInput } from './lib/intake'
 import { ProxyDeepSeekExtractionService } from './lib/deepseekExtraction'
@@ -69,6 +70,7 @@ async function loadReviewWorkspace() {
   return {
     ...view,
     ...confirmedContext(persisted),
+    requirementsByMaterial: confirmedMaterialRequirements(persisted),
     channelsByMaterial: new Map(persisted?.materials.flatMap(material =>
       material.submissionChannel ? [[material.id, material.submissionChannel] as const] : [])),
     tasks: withMaterialEdits(tasks, persisted?.historyRecords).map(task => reviewTask(task, taskRecords.get(task.id))),
@@ -112,6 +114,7 @@ function App() {
   const [venueChecks, setVenueChecks] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [eventNotes, setEventNotes] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [stageLabels, setStageLabels] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const [requirementsByMaterial, setRequirementsByMaterial] = useState<ReadonlyMap<string, MaterialRequirements>>(() => new Map())
   const [channelsByMaterial, setChannelsByMaterial] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [tasks, setTasks] = useState<Task[]>([])
   const [sources, setSources] = useState<Source[]>([])
@@ -160,12 +163,13 @@ function App() {
   const persistEdits = useCallback(() => persistence.save(workspace, { tasks, sources, drafts, projects }),
     [drafts, persistence, projects, sources, tasks, workspace])
 
-  const applyWorkspaceView = useCallback((saved: WorkspaceData & { venueChecks?: ReadonlyMap<string, string>; eventNotes?: ReadonlyMap<string, string>; stageLabels?: ReadonlyMap<string, string>; channelsByMaterial?: ReadonlyMap<string, string> }) => {
+  const applyWorkspaceView = useCallback((saved: WorkspaceData & { venueChecks?: ReadonlyMap<string, string>; eventNotes?: ReadonlyMap<string, string>; stageLabels?: ReadonlyMap<string, string>; channelsByMaterial?: ReadonlyMap<string, string>; requirementsByMaterial?: ReadonlyMap<string, MaterialRequirements> }) => {
     persistence.loaded(saved)
     setVenueChecks(saved.venueChecks ?? new Map())
     setEventNotes(saved.eventNotes ?? new Map())
     setStageLabels(saved.stageLabels ?? new Map())
     setChannelsByMaterial(saved.channelsByMaterial ?? new Map())
+    setRequirementsByMaterial(saved.requirementsByMaterial ?? new Map())
     setTasks(saved.tasks)
     setSources(saved.sources)
     setDrafts(saved.drafts)
@@ -783,6 +787,7 @@ function App() {
           onReplaceWorkspace={(record, endpoint) => {
             const imported = workspaceRepository.importJson(JSON.stringify(record.workspace))
             setChannelsByMaterial(new Map())
+            setRequirementsByMaterial(new Map())
             setTasks(imported.tasks)
             setSources(imported.sources)
             setDrafts(imported.drafts)
@@ -908,6 +913,7 @@ function App() {
             task={selectedTask}
             stageTitle={stageLabels.get(selectedTask.id)}
             channelsByMaterial={channelsByMaterial}
+            requirementsByMaterial={requirementsByMaterial}
             sources={sources}
             onClose={() => setSelectedTaskId(null)}
             onComplete={handleComplete}

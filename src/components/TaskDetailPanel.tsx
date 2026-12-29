@@ -19,6 +19,7 @@ import {
   isMaterialSatisfied,
   materialStatusFromLegacy,
 } from '../lib/domainEntities'
+import type { MaterialRequirements } from '../lib/materialRequirements'
 import { isDateOnly } from '../lib/timeSemantics'
 import { formatDeadline, formatDuration } from '../lib/taskLogic'
 import {
@@ -95,6 +96,7 @@ interface TaskDetailPanelProps {
   task: Task
   stageTitle?: string
   channelsByMaterial?: ReadonlyMap<string, string>
+  requirementsByMaterial?: ReadonlyMap<string, MaterialRequirements>
   sources: Source[]
   onClose: () => void
   onComplete: (taskId: string) => void
@@ -107,6 +109,7 @@ export function TaskDetailPanel({
   task,
   stageTitle,
   channelsByMaterial,
+  requirementsByMaterial,
   sources,
   onClose,
   onComplete,
@@ -144,6 +147,26 @@ export function TaskDetailPanel({
       priority: draft.priority,
     })
     setEditing(false)
+  }
+
+  function materialCopy(material: Task['materials'][number]) {
+    const saved = requirementsByMaterial?.get(material.id)
+    const info = saved?.name === material.name && saved.taskIds.includes(task.id) ? saved : undefined
+    const copy = <span className="material-copy">
+      <CheckCircle2 size={17} />
+      <span>{material.name}
+        {channelsByMaterial?.has(material.id) && <small className="material-channel">提交至{channelsByMaterial.get(material.id)}</small>}
+        {info?.lines.map(line => <small className="material-channel" key={line}>{line}</small>)}
+      </span>
+    </span>
+    if (!info?.quotes.length) return copy
+    return <div className="material-requirements">
+      {copy}
+      <details>
+        <summary tabIndex={0}>核对材料原文<span className="sr-only">（{material.name}）</span></summary>
+        {info.quotes.map(quote => <p key={quote}>{quote}</p>)}
+      </details>
+    </div>
   }
 
   const updateMaterialStatus = (materialId: string, status: MaterialStatus) => {
@@ -433,12 +456,7 @@ export function TaskDetailPanel({
                     key={material.id}
                     className={isMaterialSatisfied(material.done, material.status) ? 'satisfied' : ''}
                   >
-                    <span className="material-copy">
-                      <CheckCircle2 size={17} />
-                      <span>{material.name}
-                        {channelsByMaterial?.has(material.id) && <small className="material-channel">提交至{channelsByMaterial.get(material.id)}</small>}
-                      </span>
-                    </span>
+                    {materialCopy(material)}
                     <label>
                       <span className="sr-only">{material.name}状态</span>
                       <select

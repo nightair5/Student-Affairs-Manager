@@ -3106,6 +3106,28 @@ details.ignored-events article {
   overflow-wrap: anywhere;
 }
 
+.material-requirements {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.material-requirements details {
+  margin-inline-start: 26px;
+  font-size: 13px;
+}
+
+.material-requirements summary {
+  cursor: pointer;
+  color: var(--green);
+  font-weight: 600;
+  padding-block: 7px;
+}
+
+.material-requirements p {
+  margin: 0 0 6px;
+  white-space: pre-wrap;
+}
+
 .material-list select {
   min-height: 38px;
   padding: 7px 28px 7px 10px;
