@@ -294,7 +294,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       if (!gate) { priorDate = undefined; continue }
       text = gate
     }
-    const actor = resolveActor(text, line, piece.breakBefore, bullet)
+    const actor = resolveActor(text, line, piece.breakBefore, bullet, piece.replyLead)
     if (actor.reset && conditionStart !== piece.start) conditionStart = undefined
     text = actor.text
     const status = submissionAudience(text)

@@ -1,4 +1,6 @@
+import { audienceText, type ReplyLead } from './actorContext'
 import { isBackground, readAction, type LocalAction } from './localActions'
+import { noticeActor, roleHeading } from './noticeActor'
 import type { LocalTimeMatch } from './localTime'
 
 type Clause = { text: string; start: number; end: number; breakBefore: string }
@@ -15,15 +17,125 @@ function reply(verb: string, object: string): LocalAction {
   return { kind: 'task', verb, object, title: verb + object }
 }
 
+// An attendance question is the object of a reply. Neither a named
+// activity nor a question particle establishes an instruction to attend.
+const attendance = /(?:是否(?:能|可以|需要)?|能否|可否|能不能|可不可以|要不要|可以|需要|能)?(?:参加|出席|到场)|去不去|来不来/u
+
+const dottedDate = /^\d{1,2}[.．]\d{1,2}(?=$|\s|的|日|号)/u
+
+function activityTopic(label: string) {
+  const name = label.replace(dottedDate, '').replace(/^的/u, '')
+  if (name === '活动') return true
+  if (/请|务必|参加|出席|回复|确认|必须|须|应|需/u.test(name)) return false
+  const parsed = readAction(name, true)
+  return parsed?.kind === 'event' && parsed.title === name
+}
+
+// Null consumes just the question. Undefined delegates to the other clause rules.
+function frontedReply<T extends Clause>(first: T, next: T | undefined, plain: (s: string) => string,
+  readTimes: (s: string) => LocalTimeMatch[]) {
+  const line = first.text.trim()
+  const raw = (dottedDate.test(line) ? line : audienceText(line)).replace(/^请问\s*/u, '')
+  if (raw.length > 150 || !question.test(raw) && !/[吗么]$/u.test(raw)) return
+  const at = readTimes(raw)[0]?.start
+  const subject = at ? raw.slice(0, at).trim() : ''
+  const role = roleHeading(subject)
+  const actor = role ? { role, mention: subject, text: raw } : noticeActor(raw)
+  const replyLead = { text: first.text, breakBefore: first.breakBefore, actor }
+  const text = actor.mention && raw.startsWith(actor.mention) ? raw.slice(actor.mention.length).trimStart() : raw
+  const ask = attendance.exec(text)
+  if (!/[吗么]$/u.test(text) && !(ask && question.test(ask[0]))) return
+
+  const instruction = (body: string) => {
+    const label = plain(body)
+    const actor = noticeActor(label)
+    const command = actor.mention ? actor.text.replace(actor.mention, '') : label
+    return request.exec(command.replace(/(回复|告知)我$/u, '$1'))?.[1]
+  }
+  // An answer to a standalone question requires a nearby instruction.
+  // Never cross a line or replace a response that has its own object.
+  const follow = (object: string) => {
+    if (!next || next.end - first.start > 450 || next.start - first.end !== next.breakBefore.length
+      || !/^[，,？?]$/u.test(next.breakBefore)) return null
+    const repeated = attendance.exec(next.text)
+    const body = repeated && question.test(repeated[0]) && repeated.index + repeated[0].length === next.text.trimEnd().length
+      ? next.text.slice(0, repeated.index) : next.text
+    const verb = instruction(body)
+    return verb ? { ...next, text: body, replyLead, contextStart: first.start, reply: reply(verb, object) } : null
+  }
+  if (!ask) {
+    if (activityTopic(plain(text.slice(0, -1)).replace(/^有/u, ''))) return follow(text)
+    return
+  }
+  const before = text.slice(0, ask.index)
+  const after = text.slice(ask.index + ask[0].length).replace(/[吗么]$/u, '')
+  const predicate = question.test(ask[0]) ? ask[0] : '是否' + ask[0]
+  if (answer.test(before) && !/^(?:请)?确认/u.test(before)) {
+    // When the activity precedes the request, only the request itself
+    // supplies a deadline. Use contextStart to retain the complete quote.
+    const topic = /^(.{1,60}?(?:会议|会|讲座|答辩|培训|面试|活动))/u.exec(before)?.[1]
+    if (!topic || after || !activityTopic(plain(topic))) return
+    const body = before.slice(topic.length)
+    const verb = instruction(body)
+    if (!verb) return noticeActor(plain(body)).role === 'staff' ? null : undefined
+    const object = predicate + topic
+    const paired = /^(?:请)?确认$/u.test(body) && follow(object)
+    return paired || { ...first, start: first.start + first.text.indexOf(text) + topic.length,
+      replyLead, contextStart: first.start, text: body, reply: reply(verb, object) }
+  }
+  const intro = /^(?:请)?确认(?:一下)?/u.exec(before)?.[0] ?? ''
+  const head = before.slice(intro.length)
+  // A request following the question can supply its own deadline without
+  // a punctuation break. A bare question may also have no event label.
+  if (!intro && answer.test(after) && (!head || activityTopic(plain(head)))) {
+    const verb = instruction(after)
+    if (verb) return { ...first, start: first.end - first.text.length + first.text.lastIndexOf(after),
+      replyLead, contextStart: first.start, text: after, reply: reply(verb, predicate + head) }
+  }
+  if ((head || after) && !activityTopic(plain(head + after))) return
+  const object = after || /去不去|来不来/u.test(predicate) ? head + predicate + after : predicate + head
+  return follow(object) ?? (intro ? { ...first, replyLead, text: intro, reply: reply('确认', object) } : null)
+}
+
 /** Only the outer request supplies a reply deadline. Keep the whole question
  * as the action object and the original source span as evidence, including
  * any suggested changes to the activity being discussed. */
 export function responseClauses<T extends Clause>(pieces: T[], readTimes: (s: string) => LocalTimeMatch[],
   withoutTimes: (s: string, times: LocalTimeMatch[]) => string) {
-  const result: Array<T & { reply?: LocalAction; checkAttendance?: boolean; contextStart?: number }> = []
+  const plain = (s: string) => withoutTimes(s, readTimes(s))
+  const result: Array<T & { reply?: LocalAction; replyLead?: ReplyLead; checkAttendance?: boolean; contextStart?: number }> = []
   for (let i = 0; i < pieces.length; i++) {
     const first = pieces[i]
     const next = pieces[i + 1]
+    // “后天的说明会，能参加吗？” has one topic split by a comma.
+    // Read the continuation in place and keep the original evidence span.
+    if (next && /^[，,]$/u.test(next.breakBefore) && next.end - first.start < 300) {
+      const questionText = next.text.trim()
+      const ask = attendance.exec(questionText)
+      if (ask?.index === 0 && (question.test(ask[0]) || /[吗么]$/u.test(questionText))) {
+        const label = plain(audienceText(first.text.trim()))
+        if (activityTopic(label)) {
+          const joined = { ...first, text: first.text.trimEnd() + next.text.trimStart(), end: next.end }
+          const combined = frontedReply(joined, pieces[i + 2], plain, readTimes)
+          if (combined !== undefined) {
+            if (combined) result.push(combined)
+            i += combined && combined.end !== joined.end ? 2 : 1
+            continue
+          }
+        }
+        if (/^(?:有|举行|举办|召开)|定在$/u.test(label) && readAction(label, true)?.kind === 'event') {
+          result.push({ ...first, checkAttendance: true })
+          continue
+        }
+      }
+    }
+    const front = frontedReply(first, next, plain, readTimes)
+    if (front === null) continue
+    if (front) {
+      result.push(front)
+      if (front.end !== first.end) i++
+      continue
+    }
     const text = first.text
     const paired = next && /^[，,][ \t]*$/u.test(next.breakBefore) && next.end - first.start <= 450 && answer.test(next.text)
     if ((!activity.test(text) && !deliveryQuestion.test(text)) || !paired && !answer.test(text)) { result.push(first); continue }

@@ -1,5 +1,7 @@
 import { noticeActor, roleHeading, type NoticeActor } from './noticeActor'
 
+export interface ReplyLead { text: string; breakBefore: string; actor: NoticeActor }
+
 interface Scope extends NoticeActor {
   heading?: boolean
   reset?: boolean
@@ -36,7 +38,15 @@ function staffContinuation(separator: string, text: string) {
 export function actorContext() {
   let heading: (Origin & { level?: string; plain?: boolean }) | undefined
   let prior: Origin | undefined
-  return (text: string, line: string, separator: string, bullet: boolean): Scope => {
+  return (text: string, line: string, separator: string, bullet: boolean,
+    replyLead?: ReplyLead): Scope => {
+    // Only the role and list position come from the question. The reply
+    // retains its own command text and therefore its own deadline.
+    const command = line
+    if (replyLead) {
+      line = replyLead.text.trim()
+      separator = replyLead.breakBefore
+    }
     const newline = /[\r\n]/u.test(separator)
     const headingText = audienceText(line)
     const entry = bullet || headingText !== line
@@ -57,10 +67,13 @@ export function actorContext() {
     const split = entry || boundary.test(separator)
     if (split) prior = undefined
     const base = (entry || plainLine) && newline ? heading : prior
-    const actor = noticeActor(audienceText(text, line))
+    let actor = noticeActor(audienceText(text, line))
+    if (replyLead && actor.role === 'unspecified' && replyLead.actor.role !== 'unspecified') {
+      actor = { ...replyLead.actor, text }
+    }
     if (actor.role !== 'unspecified') {
       if (plainLine) heading = undefined
-      prior = { role: actor.role, quote: actor.mention && line.includes(actor.mention) ? actor.mention : line }
+      prior = { role: actor.role, quote: actor.mention && (line.includes(actor.mention) || command.includes(actor.mention)) ? actor.mention : line }
       return { ...actor, reset: split || actor.role === 'students' || !!base }
     }
     const listed = !!heading && (entry || plainLine) && newline
