@@ -5,6 +5,7 @@ import { allMustAttend, roleHeading, selectionSchedule } from './noticeActor'
 import { materialFields } from './materialFields'
 import { deadlineBlocks } from './deadlineBlocks'
 import { actorContext, audienceText } from './actorContext'
+import { meetingTiming } from './afterMeeting'
 import { orderedAfter, orderedClauses, prerequisite } from './orderedActions'
 import { withdrawal, type WithdrawalNote } from './withdrawn'
 import { dailyHeadingScope } from './uncertainFacts'
@@ -311,7 +312,10 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     }
     // A date before “的同学” can describe the status being checked.
     const times = status ? allTimes.filter(time => time.start > piece.text.indexOf(status.boundary)) : allTimes
-    const { current, previousDates } = effectiveDates(piece.text, applyHeading(piece.text, times, piece.breakBefore), piece.withdrawn)
+    const meeting = meetingTiming(body, times, withoutTimes)
+    if (meeting?.ignored) { conditionStart = undefined; priorDate = undefined; continue }
+    if (meeting) text = meeting.text
+    const { current, previousDates } = effectiveDates(piece.text, applyHeading(piece.text, meeting?.times ?? times, piece.breakBefore), piece.withdrawn)
     if (piece.oldNote) previousDates.push(piece.oldNote)
     const provisional = piece.tentative || tentativeClock(body, current)
     // An unconfirmed proposal does not invalidate the original date.
@@ -398,7 +402,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const linked = !!piece.linked && lastEnd === piece.start - piece.breakBefore.length
     const joined = !actor.reset && (linked || /并/u.test(piece.breakBefore))
     const optional = optionalPattern.test(quote.replace(/二选一|三选一|任选其一|任选一项|任选一种/gu, '')) || !!((joined || ordered) && previous?.optional)
-    const conditional = !!stage?.audience || actor.role === 'restricted' || addressed || !!piece.response || !!piece.checkAttendance || conditionStart !== undefined || conditionPattern.test(text) || !!((joined || ordered) && previous?.conditional)
+    const conditional = !!stage?.audience || !!meeting?.restricted || actor.role === 'restricted' || addressed || !!piece.response || !!piece.checkAttendance || conditionStart !== undefined || conditionPattern.test(text) || !!((joined || ordered) && previous?.conditional)
     // A final parenthesis on a joined attachment qualifies the preceding
     // action. A separately timed upload must keep its own action and deadline.
     const joinedAttachment = joined && text.match(/^附(?:上)?(.+?)[（(](?:提交|上传|交付|收件)?(?:窗口|期限|时间|截止)[：:]?(?:前)?[）)]$/u)
