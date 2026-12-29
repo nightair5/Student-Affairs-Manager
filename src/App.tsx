@@ -99,7 +99,7 @@ function App() {
   const [guideOpen, setGuideOpen] = useState(() => shouldShowOnboarding())
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
   const [selectedDraftId, setSelectedDraftId] = useState<string | null>(null)
-  const [notice, setNotice] = useState<{ text: string; undo?: () => void; restore?: string[] } | null>(null)
+  const [notice, setNotice] = useState<{ text: string; undo?: () => void; restore?: string[]; selectionError?: boolean } | null>(null)
   const [smartExtractionStatus, setSmartExtractionStatus] = useState<'checking' | 'connected' | 'unavailable'>('checking')
   const [notificationPermission, setNotificationPermission] =
     useState<BrowserNotificationPermission>(() => getBrowserNotificationPermission())
@@ -539,6 +539,7 @@ function App() {
   }
 
   const handleToggleDraftItemSelection = (draftId: string, itemId: string, selected: boolean) => {
+    setNotice(current => current?.selectionError ? null : current)
     setDrafts(current => current.map(draft => draft.id === draftId ? setTaskSelection(draft, itemId, selected) : draft))
   }
 
@@ -571,6 +572,7 @@ function App() {
     let addedTasks = 0
     let addedEvents = 0
     let savedCount = 0
+    let selectionError = false
     let error = ''
     try {
       // Flush the review once. Re-saving a stale view for each draft could overwrite
@@ -582,6 +584,7 @@ function App() {
         const review = reviewPlanInput(draft, events, itemId, recognitionFeedback)
         const selection = review.selection
         if (!selection || (!selection.taskTempIds.length && !selection.eventTempIds.length)) {
+          selectionError = true
           error = review.error || '请先选择任务或活动。'
           break
         }
@@ -614,7 +617,7 @@ function App() {
         }
       }
       const summary = savedCount ? '已加入 ' + addedTasks + ' 项任务、' + addedEvents + ' 个活动。' : ''
-      setNotice({ text: summary + error })
+      setNotice({ text: summary + error, selectionError: selectionError && !savedCount })
     } catch {
       setNotice({ text: '已提交，但重新读取失败。请刷新后核对，勿重复提交。' })
     } finally {

@@ -90,7 +90,7 @@ export function deadlineType(item: LocalAction) {
 
 function tidy(text: string) {
   return text.replace(/^(?:(?:请大家|请同学们|同学们|各位同学|请|应当|应|须|务必|还要|需要|记得|可以|麻烦|大家|学生|需|要|在|于|并|另|先|再|前|之前|最晚|当日|同日|当天|上传前|目前|现在)[：:、\s]*)+/u, '')
-    .replace(/(?:记得|需要|应当|最晚|须|应|前|之前|于|在|要|需|为|的|哈|一下|哦|啦|谢谢|仍|就|别错过|都要有|缺一不可|[：:、\s])+$/u, '').trim()
+    .replace(/(?:记得|需要|应当|最晚|须|应|前|之前|于|在|需|为|的|哈|一下|哦|啦|谢谢|仍|就|别错过|都要有|缺一不可|[：:、\s])+$/u, '').trim()
 }
 
 function task(verb: string, object: string, inferred = false): LocalAction | null {

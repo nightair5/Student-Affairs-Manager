@@ -1,3 +1,4 @@
+import { orderedAfter, orderedClauses, prerequisite } from './orderedActions'
 import { withdrawal, type WithdrawalNote } from './withdrawn'
 import { dailyHeadingScope, pendingVenue } from './uncertainFacts'
 import { correctionClauses, effectiveDates, implicitDeadline } from './dateCorrection'
@@ -27,6 +28,7 @@ export interface ScopedAction extends LocalAction {
   venueNote?: string
   previousDates?: string[]
   reviewWithdrawal?: boolean
+  after?: { quote: string; title: string }
   materials: Attachment[]
 }
 
@@ -137,7 +139,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   let lastStart = 0
   let pendingInterval: { times: LocalTimeMatch[]; start: number } | undefined
   const readTimes = (text: string) => extractLocalTimes(text, referenceTime, zone)
-  const formatted = bindFormatObjects(clauses(source, readTimes), readTimes)
+  const steps = orderedClauses(clauses(source, readTimes), s => withoutTimes(s, readTimes(s)))
+  const formatted = bindFormatObjects(steps, readTimes)
   const pieces = bindShiftResponses(source, formatted, readTimes, withoutTimes)
   let lastEnd = -1
   const applyHeading = dailyHeadingScope()
@@ -166,6 +169,15 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     }
     const allTimes = extractLocalTimes(piece.text, referenceTime, zone, priorDate)
     let text = withoutTimes(piece.subjectText ?? piece.text, allTimes)
+    text = text.replace(/^(?:报名|提交|申请|答辩)(?:之)?前(?=请|须|应|需|先|务必)/u, '')
+    const availability = /^(?:提交|填写|上传).{1,40}后(?:即|就)?可(?:以)?(?:查看|查询).{0,16}(?:进度|结果|状态)$/u.test(text)
+    if (availability) text = text.slice(0, text.lastIndexOf('后'))
+    const gate = prerequisite(text)
+    if (gate !== undefined) {
+      conditionStart = piece.start
+      if (!gate) { priorDate = undefined; continue }
+      text = gate
+    }
     const status = submissionAudience(text)
     const inherited = /^[，,]\s*$/u.test(piece.breakBefore) ? pendingStatus : undefined
     pendingStatus = undefined
@@ -235,7 +247,9 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       conditionStart = piece.start
       continue
     }
-    const quoteStart = conditionStart ?? piece.contextStart ?? piece.start
+    const ordered = conditionStart === undefined && previous?.kind === 'task' && !removed.has(previous)
+      && lastEnd === piece.start - piece.breakBefore.length && orderedAfter(piece.breakBefore, text)
+    const quoteStart = conditionStart ?? piece.contextStart ?? (ordered ? lastStart : piece.start)
     const quote = source.slice(quoteStart, piece.end).trim()
     if (previous && !hardBreak && /^(?:任选|二选一|任选其一|三选一)/u.test(text)) {
       previous.quote = source.slice(lastStart, piece.end).trim()
@@ -260,8 +274,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     }
     const linked = !!piece.linked && lastEnd === piece.start - piece.breakBefore.length
     const joined = linked || /并/u.test(piece.breakBefore)
-    const optional = optionalPattern.test(quote.replace(/二选一|三选一|任选其一|任选一项|任选一种/gu, '')) || !!(joined && previous?.optional)
-    const conditional = addressed || !!piece.response || conditionStart !== undefined || conditionPattern.test(text) || !!(joined && previous?.conditional)
+    const optional = optionalPattern.test(quote.replace(/二选一|三选一|任选其一|任选一项|任选一种/gu, '')) || !!((joined || ordered) && previous?.optional)
+    const conditional = addressed || !!piece.response || conditionStart !== undefined || conditionPattern.test(text) || !!((joined || ordered) && previous?.conditional)
     // A final parenthesis on a joined attachment qualifies the preceding
     // action. A separately timed upload must keep its own action and deadline.
     const joinedAttachment = joined && text.match(/^附(?:上)?(.+?)[（(](?:提交|上传|交付|收件)?(?:窗口|期限|时间|截止)[：:]?(?:前)?[）)]$/u)
@@ -296,6 +310,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       && /^(?:办理(?:期限|截止|时间)(?:之前|前)?|(?:备案|复核|认证|核验|登记)手续(?:应|需|须)?(?:于|在)?(?:前)?(?:办结|办理))$/u.test(text)
       && (!text.includes('手续') || procedure.subject.endsWith(text.split('手续')[0]))
     const pendingDelivery = pending.length && active.length && text.match(/^(?:请|于|前|在|后|关闭)*(交|提交|上传|交付|报送|传上去)(?:截止.*)?$/u)
+    const inMeeting = !hardBreak && (previous?.kind === 'event'
+      || previous?.kind === 'task' && /^(?:携带|带|带上|出示)$/u.test(previous.verb) && items.length - sentenceAt >= 2 && items.at(-2)?.kind === 'event')
     function resolveAction(): LocalAction | null {
       if (piece.response) return piece.response.action
       if (bound) return { kind: 'task', verb: bound.verb, object: bound.object, title: bound.verb + bound.object, inferred: bound.inferred }
@@ -309,7 +325,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       }
       return pendingDelivery
         ? readAction(pendingDelivery[1] + pending.map(m => m.name).join('、'), true)
-        : readLinkedAction(text, !!active.length || !!previousDates.length, previous?.kind === 'event' && !hardBreak, linked)
+        : readLinkedAction(text, !!active.length || !!previousDates.length, inMeeting, linked)
     }
     const action = (active.length === 1 || previousDates.length ? implicitDeadline(text, !!piece.subjectText || !!previousDates.length) : null) ?? resolveAction()
     if (!action) {
@@ -345,6 +361,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const start = procedureDeadline && procedure ? procedure.start : header && bullet ? header.start : shared || linked || joined && conditional ? lastStart : eventInterval?.start ?? quoteStart
     const item: ScopedAction = {
       ...action, quote: source.slice(start, piece.end).trim(), times: eventInterval?.times ?? selectedTimes,
+      ...(availability ? { inferred: true } : {}),
+      ...(ordered && action.kind === 'task' ? { after: { quote: previous.quote, title: previous.title } } : {}),
       optional, conditional, materials: [], ...(previousDates.length ? { previousDates } : {}),
     }
     if (action.kind === 'task') {

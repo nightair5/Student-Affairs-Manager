@@ -121,7 +121,7 @@ export function DraftReviewPanel({ onArchive, onApplyReplyDeadline, feedback, on
     recognition.modelName !== 'local-rules' || reason !== '存在模糊日期或时间' || pendingPoints.some(point => point.needsConfirmation)) ?? []
   const pendingEvidence = new Set([...pendingPoints, ...remainingEvents].flatMap(item => item.evidenceIds))
   const notes = recognition?.ambiguities.filter(note => note.field === '取消说明' || note.field === '办理材料' ||
-    ['原截止时间', '原活动时间', '日程月份', '活动地点', '结果公布时间', '结果发布时间'].includes(note.field)
+    ['原截止时间', '原活动时间', '日程月份', '活动地点', '会前材料', '结果公布时间', '结果发布时间'].includes(note.field)
     && (!/^结果/u.test(note.field) || pendingPoints.some(point => point.type === 'result_announcement'
       && !point.normalizedValue && point.evidenceIds.some(id => note.evidenceIds.includes(id))))
     && note.evidenceIds.some(id => pendingEvidence.has(id))) ?? []
@@ -149,6 +149,8 @@ export function DraftReviewPanel({ onArchive, onApplyReplyDeadline, feedback, on
       editing={editingId === item.id}
       confirming={confirming}
       inferenceLevel={metadata?.inferenceLevel}
+      prerequisites={metadata?.dependencyTempIds.map(id => draft.items.find(d => d.suggestion.id === id)?.suggestion.title)
+        .filter(Boolean).join('、')}
       condition={recognition?.ambiguities.find(entry => entry.field === '适用对象'
         && entry.evidenceIds.some(id => metadata?.evidenceIds.includes(id)))?.message}
       milestones={recognition?.milestones.map((milestone) => ({ id: milestone.tempId, title: milestone.title })) ?? []}
@@ -200,7 +202,7 @@ export function DraftReviewPanel({ onArchive, onApplyReplyDeadline, feedback, on
             {recognition?.evidence.filter(ref => note.evidenceIds[0] === ref.id && ref.quote).map(ref =>
               <button key={ref.id} className="text-button" type="button" onClick={() => setActiveEvidence(ref.quote)}>核对原文</button>)}
           </div>)}
-          {issues.map(issue => <div key={issue.itemId + ':' + issue.dependencyTempId} className="recognition-conflicts">
+          {issues.filter(issue => issue.clearable || issue.message !== error).map(issue => <div key={issue.itemId + ':' + issue.dependencyTempId} className="recognition-conflicts">
             <p>{issue.message}</p>
             {issue.clearable && <button className="text-button" type="button" onClick={() => onClearDependency(issue.itemId, issue.dependencyTempId)}>已核对原文，解除这条无效关联</button>}
           </div>)}
@@ -283,7 +285,7 @@ export function DraftReviewPanel({ onArchive, onApplyReplyDeadline, feedback, on
         </section>
       </fieldset>
       <footer className="detail-footer review-footer">
-        {notice && <div className="review-message" role="status"><span>{notice.text}</span>
+        {notice && notice.text !== error && <div className="review-message" role="status"><span>{notice.text}</span>
           {notice.undo && <button className="text-button" type="button" disabled={confirming} onClick={() => { notice.undo?.(); onDismissNotice() }}>撤销</button>}
           <button type="button" className="icon-button" aria-label="关闭提示" onClick={onDismissNotice}><X size={15} /></button>
         </div>}
@@ -316,6 +318,7 @@ interface DraftItemReviewProps {
   onToggleSelected: (selected: boolean) => void
   onFocusEvidence: (quote: string) => void
   condition?: string
+  prerequisites?: string
   inferenceLevel?: InferenceLevel
   milestones: Array<{ id: string; title: string }>
   milestoneTempId?: string
@@ -325,7 +328,7 @@ interface DraftItemReviewProps {
   onMergeTask: DraftReviewPanelProps['onMergeTask']
 }
 
-function DraftItemReview({ index, item, editing, confirming, onToggleEdit, onUpdate, onConfirm, onReject, onToggleSelected, onFocusEvidence, condition, inferenceLevel, milestones, milestoneTempId, onMoveTask, mergeTargets, onSplitTask, onMergeTask }: DraftItemReviewProps) {
+function DraftItemReview({ index, item, editing, confirming, onToggleEdit, onUpdate, onConfirm, onReject, onToggleSelected, onFocusEvidence, condition, prerequisites, inferenceLevel, milestones, milestoneTempId, onMoveTask, mergeTargets, onSplitTask, onMergeTask }: DraftItemReviewProps) {
   const suggestion = item.suggestion
   const [mergeTargetId, setMergeTargetId] = useState('')
   if (item.status !== '待确认') return <article className={`review-item processed ${item.status === '已拒绝' ? 'rejected' : ''}`}>
@@ -341,6 +344,7 @@ function DraftItemReview({ index, item, editing, confirming, onToggleEdit, onUpd
     </header>
     <div className="review-meta"><span>{suggestion.category}</span><span>{suggestion.priority}优先级</span><span>约 {suggestion.estimatedMinutes} 分钟</span>{suggestion.materials.length > 0 && <span>{suggestion.materials.length} 项材料</span>}{inferenceLevel && <span className={`inference-badge ${inferenceLevel}`}>{inferenceLabels[inferenceLevel]}</span>}{suggestion.confidence === '低' && <em>请重点核对</em>}</div>
     {condition && <p className="review-next">{condition}</p>}
+    {prerequisites && <p className="review-next"><span>先完成</span>{prerequisites}</p>}
     <p className="review-next"><span>下一步</span>{suggestion.nextAction}</p>
     {editing && <fieldset className="review-edit-form"><legend>修改这件事</legend><div className="form-grid">
       <label className="field span-2"><span>任务名称</span><input required maxLength={160} value={suggestion.title} onChange={(event) => onUpdate(item.id, { title: event.target.value })} /></label>

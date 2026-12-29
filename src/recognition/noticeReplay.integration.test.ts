@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { CapturePersistenceService } from '../domain/v2/capture'
 import { commitDomainPlan } from '../domain/v2/domainCommit'
 import { createGoldenWorkspaceV8 } from '../domain/v2/fixtures'
+import { getFocusTasks } from '../lib/taskLogic'
 import { createReviewPersistence } from '../lib/reviewPersistence'
 import { workspaceV8ToLegacyView } from '../domain/v2/legacyView'
 import { CanonicalWorkspaceRepository, MemoryWorkspaceRecordStore } from '../domain/v2/repository'
@@ -142,6 +143,44 @@ describe('reviewing repeated and withdrawn clauses inside an existing workspace'
     expect(times).toMatchObject([{ taskId: tasks[0].id, rawText: '9月15日20:00前' }])
     expect(materials.map(m => m.name)).toEqual(['交互图表', '数据来源说明'])
     expect(materials.every(m => m.relatedTaskIds.join() === tasks[0].id)).toBe(true)
+  })
+  it('links prerequisite IDs to the right dates when both steps are accepted', async () => {
+    const { confirm } = await capture('请于9月15日提交申请表后于9月20日领取证书。')
+    const { tasks, times, materials, final } = await confirm()
+    const first = tasks.find(t => t.title === '提交申请表')!
+    const second = tasks.find(t => t.title === '领取证书')!
+    expect(tasks).toHaveLength(2)
+    expect(first.dependencyIds).toEqual([])
+    expect(second.dependencyIds).toEqual([first.id])
+    const focus = workspaceV8ToLegacyView(final).tasks.filter(t => t.id === first.id || t.id === second.id)
+    expect(getFocusTasks(focus, new Date(now)).map(t => t.id)).toEqual([first.id])
+    expect(getFocusTasks(focus.map(t => t.id === first.id ? { ...t, status: '已完成' } : t), new Date(now))
+      .map(t => t.id)).toEqual([second.id])
+    expect(times.find(p => p.taskId === first.id)?.normalizedValue).toBe('2026-09-15')
+    expect(times.find(p => p.taskId === second.id)?.normalizedValue).toBe('2026-09-20')
+    expect(materials.find(m => m.name === '申请表')?.relatedTaskIds).toEqual([first.id])
+    expect(materials.find(m => m.name === '证书')?.relatedTaskIds).toEqual([second.id])
+  })
+  it('blocks confirming step two alone until the first is confirmed, then keeps the original dependency', async () => {
+    const { repo, reopen, confirm } = await capture('请先于9月15日填写报名表，然后于9月20日上传成绩单。')
+    const { data, view, draft } = await reopen()
+    const [first, later] = draft.items
+    const blocked = reviewPlanInput(draft, view.events, later.id)
+    expect(blocked.error).toContain('前置任务')
+    expect(await repo.load()).toEqual(data)
+    const input = reviewPlanInput(draft, view.events, first.id)
+    expect(input.error).toBe('')
+    const saved = await commitDomainPlan(repo, buildReviewPlan(data, draft.id, input.selection!), now)
+    const added = saved.tasks.filter(t => !data.tasks.some(prior => prior.id === t.id))
+    expect(added).toHaveLength(1)
+    const accepted = added[0]
+    expect(accepted.title).toBe('填写报名表')
+    expect(data.tasks.some(t => t.title === accepted.title)).toBe(true)
+    expect(accepted).toBeDefined()
+    const { tasks, final } = await confirm()
+    expect(tasks).toHaveLength(2)
+    expect(tasks.find(t => t.title === '上传成绩单')?.dependencyIds).toEqual([accepted.id])
+    expect(final.tasks.find(t => t.id === accepted.id)).toEqual(accepted)
   })
   it('has nothing to commit when all requests are withdrawn', async () => {
     const { before, reopen } = await capture('请提交报告，现已取消。9月1日参加说明会，现已取消。')

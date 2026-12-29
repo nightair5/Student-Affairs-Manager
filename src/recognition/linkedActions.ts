@@ -12,6 +12,29 @@ const material = /(?:表|单|卡|证|证明|报告|照片|文件|文档|作业|�
 const ending = /(?:就行了?|即可)$/u
 const companion = /(?:集合|例会|会议|班会|培训|讲座|答辩|开会)((?:后|时)?(?:请|需|须|应|要|务必)|后|时)((?:完成)?签到|(?:汇报|说明|报告|说一下).{1,20}(?:进度|进展|结果|情况))$/u
 
+const reminderPrefix = /^(?:请)?(?:别忘(?:了|记)?|记得)\s*(.{2,48})$/u
+const meeting = /例会|会议|班会|开会|座谈会|研讨会|交流会|说明会/u
+
+function reminderKind(text: string) {
+  const body = text.match(reminderPrefix)?.[1]
+  if (!body) return
+  if (isBackground(body) || /目录|仅供|可选|可(?:以)?自带|自愿提交|非必需|非必须|不强制|可能要/u.test(body)) return 'ignore'
+  if (!material.test(body) || /[：:、？?]|另一|下次|下场|截止|如|若/u.test(body)) return
+  // A noun like 签到表 is not a request to check in. Keep a real verb
+  // governing the document ("带签到表", "准备汇报稿") on the normal task path.
+  if (!readAction(body, false) || /^(?:(?:上|本|这|近)(?:月|周|次|季度)的?)?(?:签到表|汇报稿|(?:签到|签字|缴费)记录)$/u.test(body)) return 'note'
+}
+
+export function meetingMaterialReminder(source: string, eventQuote: string) {
+  if (!meeting.test(eventQuote)) return
+  const start = source.indexOf(eventQuote)
+  if (start < 0 || start !== source.lastIndexOf(eventQuote)) return
+  const suffix = source.slice(start + eventQuote.length)
+  const match = suffix.match(/^[ \t]*[，,；;]([^，,；;。！!？?\r\n]+)(?:[，,]([^，,；;。！!？?\r\n]+))?/u)
+  const note = match?.[1].trim()
+  if (note && reminderKind(note) === 'note' && !/不用|不必|无需|可选|仅供|仅作/u.test(match?.[2] ?? '')) return note
+}
+
 function handoffAction(text: string) {
   const action = readAction(text.trim().replace(ending, ''), false)
   return action?.kind === 'task' && handoff.test(action.verb) && material.test(action.object) ? action : null
@@ -24,6 +47,10 @@ export function linkedClauses<T extends Clause>(pieces: T[], hasTime: (value: st
   for (let i = 0; i < pieces.length; i++) {
     let piece: T & { contextStart?: number } = pieces[i]
     const next = pieces[i + 1]
+    const previous = pieces[i - 1]
+    if (previous && /^[，,；;]$/u.test(piece.breakBefore) && meeting.test(previous.text)
+      && reminderKind(piece.text.trim()) && !isBackground(previous.text)
+      && readAction(previous.text, hasTime(previous.text))?.kind === 'event') continue
     if (/^(?:申请|办理).{1,22}时$/u.test(piece.text.trim()) && !isBackground(piece.text)
       && next && /^[，,]\s*$/u.test(next.breakBefore) && /^(?:请|应|需|须)?(?:出示|携带|提交|递交)/u.test(next.text.trim())
       && handoffAction(next.text)) {
@@ -69,6 +96,9 @@ export function readLinkedAction(text: string, timed: boolean, afterEvent: boole
     if (event && event.kind === 'event') return event
   }
   if (afterEvent && !timed) {
+    // In 带上月记录, 上 belongs to the period rather than the verb 带上.
+    const carry = text.match(reminderPrefix)?.[1].match(/^带(上(?:月|周|学期|季度|学年|年度|次).+)$/u)
+    if (carry && material.test(carry[1])) return { kind: 'task', verb: '带', object: carry[1], title: carry[0] }
     if (/^签到(?:表|处|地点|时间|名单|记录|方式|码|要求|链接)/u.test(text)) return null
     const speech = text.match(/^(?:会上|现场|会中)?(?:还要|应|请|务必|需要|需|须|要)?(说一下|汇报|说明|报告)(.{1,20}(?:进度|进展|结果|情况))$/u)
     if (speech) return { kind: 'task', verb: speech[1] === '说一下' ? '说' : speech[1], object: speech[2], title: speech[1] + speech[2] }

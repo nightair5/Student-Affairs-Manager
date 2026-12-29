@@ -1,7 +1,7 @@
 import { implicitRequirements } from './implicitRequirements'
 import type { WithdrawalNote } from './withdrawn'
 import { distinctActions } from './repeatedActions'
-import { meetingAudience } from './linkedActions'
+import { meetingAudience, meetingMaterialReminder } from './linkedActions'
 import type { RecognitionInput } from './pipeline'
 import type { RecognitionResult, TaskSuggestionV2 } from './types'
 import { addExternalTiming } from './externalTiming'
@@ -113,6 +113,7 @@ export function localGraph(input: RecognitionInput) {
       continue
     }
 
+    const prior = action.after && tasks.filter(t => t.title === action.after?.title && t.description === action.after.quote)
     const required = itemMaterials.filter(item => item.required).map(item => item.name)
     tasks.push({
       tempId: taskId, hierarchyType: 'task', parentTempId: null, title: action.title,
@@ -120,7 +121,7 @@ export function localGraph(input: RecognitionInput) {
       completionCriteria: required.length ? ['按通知要求完成，并核对' + required.join('、')] : ['已完成通知要求且结果可核验'],
       estimatedMinutes: /制作|撰写|论文|报告|初稿|方案/u.test(action.title) ? 120 : 30,
       prioritySuggestion: /紧急|尽快|今天|今日|明天/u.test(action.quote) ? 'high' : 'medium', statusSuggestion: 'todo',
-      dependencyTempIds: [], materialTempIds, timePointTempIds, evidenceIds,
+      dependencyTempIds: prior?.length === 1 ? [prior[0].tempId] : [], materialTempIds, timePointTempIds, evidenceIds,
       confidence: selected ? 0.85 : 0.55, userConfirmationRequired: true, inferenceLevel, selected,
     })
   }
@@ -131,5 +132,17 @@ export function localGraph(input: RecognitionInput) {
       message: note.message, options: [], evidenceIds: [cite(note.quote)] })
   }
   const extra = addExternalTiming(input, { tasks, events, timePoints, evidence, ambiguities }, cite)
+  for (const event of events) {
+    const reminder = meetingMaterialReminder(input.content, event.description)
+    if (!reminder) continue
+    if (ambiguities.length >= 30) { overflow = true; break }
+    const id = cite(reminder)
+    ambiguities.push({
+      id: 'ambiguity-' + (ambiguities.length + 1), field: '会前材料', options: [],
+      message: '通知提到“' + reminder + '”，请核对会前需要做什么。', evidenceIds: [id, ...event.evidenceIds],
+    })
+    // Keep the note on the event without changing its description or its clock.
+    event.evidenceIds = [...event.evidenceIds, id]
+  }
   return { tasks, events, materials, timePoints, evidence, repeats, ambiguities: ambiguities.slice(0, 30), overflow: overflow || extra.overflow }
 }
