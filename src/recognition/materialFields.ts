@@ -31,6 +31,27 @@ export function materialField(quote: string): Field | undefined {
   return { kind: 'list', subject, value, quote }
 }
 
+function recordRequirement(file: Attachment, kind: 'format' | 'naming', value: string, quote: string) {
+  const target = kind === 'naming' ? file.naming ??= [] : file.format
+  const evidence = file.fieldQuotes ??= []
+  if (target.length >= 10 || evidence.length >= 18) return false
+  if (!target.includes(value)) target.push(value)
+  if (!evidence.includes(quote)) evidence.push(quote)
+  return true
+}
+
+// An unlabelled field can decorate only the sole document immediately before
+// it. Keep the original value and the entire clause for later source review.
+export function adjacentRequirement(item: ScopedAction, quote: string) {
+  if (!canRoute(item) || item.materials.length !== 1 || item.inferred || item.reviewWithdrawal) return false
+  const [file] = item.materials
+  if (file.choice || file.conditional || !item.object.includes(file.name)) return false
+  const match = /^(文件命名格式|命名格式|文件名|命名|文件格式|格式)(?:[：:]|为)\s*(.{1,80})$/u.exec(quote)
+  const value = match?.[2].trim() ?? (/^(?:必须|须|应|需)为(?:PDF|DOCX?|PPTX?|ZIP|JPE?G|PNG)格式$/iu.test(quote) ? quote : '')
+  if (!value || directive.test(value) || /(?:是否|无需|改为|取消|另行|待定|不再|吗$|么$)/u.test(value)) return false
+  return recordRequirement(file, match && match[1].includes('名') ? 'naming' : 'format', value, quote)
+}
+
 // Collect fields independently of action order. A paragraph or stage break
 // closes both directions of the lookup, including numbered items after a blank.
 export function materialFields(make: MakeAttachments, unresolved: string[]) {
@@ -78,12 +99,7 @@ export function materialFields(make: MakeAttachments, unresolved: string[]) {
         } else if (taskWide) owner.channel = { name, quote }
         else files[0].channel = { name, quote }
       } else if ((kind === 'format' || kind === 'naming') && files.length === 1) {
-        const file = files[0]
-        const target = kind === 'naming' ? file.naming ??= [] : file.format
-        const evidence = file.fieldQuotes ??= []
-        if (target.length >= 10 || evidence.length >= 18) { unresolved.push(quote); continue }
-        if (!target.includes(value)) target.push(value)
-        if (!evidence.includes(quote)) evidence.push(quote)
+        if (!recordRequirement(files[0], kind, value, quote)) unresolved.push(quote)
       } else unresolved.push(quote)
     }
   }

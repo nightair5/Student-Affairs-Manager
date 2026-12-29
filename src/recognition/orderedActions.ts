@@ -20,14 +20,38 @@ function handoffClock(first: LocalTimeMatch | undefined, later: LocalTimeMatch |
     calendarIssue: '没有给出独立日期，按同一天计算不能排在填写之后' }
 }
 
+// Only step across clauses already attributed to this submission. Inspect
+// the following clause separately so a later correction still blocks it.
+function requirementEnd(item: ScopedAction, source: string, start: number, end: number) {
+  const [primary, ...extra] = item.materials
+  const fields = new Set(primary.fieldQuotes ?? [])
+  for (const file of extra) {
+    if (file.choice || file.conditional || !file.quote.includes(file.name)
+      || !/^(?:另附|须附|需附|附上|随表附|并附|请附|一并附)/u.test(file.quote)) return
+    fields.add(file.quote)
+  }
+  let cursor = end
+  for (const part of source.slice(end, end + 245).matchAll(/[，,]([^，,。；;！!？?\r\n]+)/gu)) {
+    if (end + part.index !== cursor) break
+    const clause = part[1].trim()
+    const counted = primary.quantity && primary.quote.endsWith(part[0].trimEnd()) && /^一式.+份$/u.test(clause)
+    if (!counted && !fields.has(clause)) break
+    cursor += part[0].length
+  }
+  if (cursor - start > 430 || extra.some(file => !source.slice(end, cursor).includes(file.quote))) return
+  return cursor
+}
+
 // The form is named only in the second clause. Wait until actors, later
 // corrections and file fields have been resolved before adding a prerequisite.
 export function earlierForms(source: string, readTimes: (s: string) => LocalTimeMatch[], notes: WithdrawalNote[]) {
-  const starts = new Map<ScopedAction, { head: string; start: number; end: number }>()
+  const starts = new Map<ScopedAction, { head: string; start: number; end: number; clause: string }>()
   function collect(item: ScopedAction, start: number, piece: Clause) {
     if (startingDelivery.exec(item.verb)?.[2] !== '' || piece.start <= start || piece.end - start > 240) return
     const head = /^([^，,。；;！？!?\r\n]+?)\s*(?:[，,]|并(?:且|同时)?)\s*$/u.exec(source.slice(start, piece.start))
-    if (head && endingFill.test(head[1]) && item.quote === piece.text.trim()) starts.set(item, { head: head[1], start, end: piece.end })
+    if (head && endingFill.test(head[1]) && item.materials.length === 1 && item.quote === piece.text.trim()) {
+      starts.set(item, { head: head[1], start, end: piece.end, clause: item.quote })
+    }
   }
 
   let added = 0
@@ -38,19 +62,23 @@ export function earlierForms(source: string, readTimes: (s: string) => LocalTime
     // The form name is shared. Formats, destinations and copies describe
     // only the later submission and must not be required for filling it in.
     const file = item.materials[0]
-    const name = file?.quantity ? file.name : materialName(item.object)
-    if (!namedForm(name) || !singleDelivery({ ...item, object: name }) || file.choice) return [item]
-    const { head, start, end } = link
+    if (!file) return [item]
+    const name = file.quantity ? file.name : materialName(item.object)
+    if (!namedForm(name) || !singleDelivery({ ...item, object: name, materials: [file] }) || file.choice) return [item]
+    const { head, start, end, clause } = link
+    const cursor = requirementEnd(item, source, start, end)
+    if (cursor === undefined) return [item]
     const times = readTimes(head)
     const [first] = times
     if (times.length !== 1) return [item]
     const left = (head.slice(0, first.start) + '@' + head.slice(first.end)).replace(/\s+/gu, '')
-    const clock = handoffClock(first, later, item.quote)
-    const right = item.quote.replace(clock?.rawText ?? later.rawText, '@').replace(/\s+/gu, '')
+    const clock = handoffClock(first, later, clause)
+    const right = clause.replace(clock?.rawText ?? later.rawText, '@').replace(/\s+/gu, '')
     const quote = source.slice(start, end).trim()
-    const rest = /^(?:[，,]|[。；;]\s*(?=以上))\s*([^，,。；;！？!?\r\n]{1,60})/u.exec(source.slice(end, end + 64))
+    const rest = /^(?:[，,]|[。；;]\s*(?=以上))\s*([^，,。；;！？!?\r\n]{1,60})/u.exec(source.slice(cursor, cursor + 64))
     const tail = rest?.[1].trim()
     const restriction = tail && (tail.startsWith(name) && isBackground(tail)
+      || cursor > end && /^(?:以上(?:均|都)?(?:取消|作废)|改为|更正为|现改为)/u.test(tail)
       || /^以上(?:时间|日期|要求).*(?:待定|暂定|取消)$/u.test(tail)
       || /^(?:以上)?(?:均|都)?(?:由)?(?:班长|学院|老师|导师|工作人员|辅导员|任课教师|指导教师)负责$/u.test(tail)
       || /^以上(?:均|都)?(?:无需|不必)(?:学生|同学|本人)(?:操作|办理|填写|交件|提交|上传)$/u.test(tail)
@@ -59,7 +87,7 @@ export function earlierForms(source: string, readTimes: (s: string) => LocalTime
     const uncertain = isBackground(masked) || conditionPattern.test(masked) || optionalPattern.test(masked)
       || noticeActor(masked).role === 'staff' || /是否|能否|可否|负责|统一|请问|班长|自愿/u.test(masked)
     if (restriction || uncertain && !/^请/u.test(right) || /由(?!学生|本人|大家|同学|全体同学).{1,14}(?:提交|上传)/u.test(right)) {
-      const evidence = restriction && rest ? source.slice(start, end + rest[0].length).trim() : quote
+      const evidence = restriction && rest ? source.slice(start, cursor + rest[0].length).trim() : quote
       notes.push({ field: '提交要求', quote: evidence, message: '请核对是否由你负责填写和交件。' })
       return [{ ...item, reviewWithdrawal: { deliveryQuote: evidence } }]
     }
@@ -68,7 +96,7 @@ export function earlierForms(source: string, readTimes: (s: string) => LocalTime
     const ending = endingFill.exec(left)
     if (!ending || !/^(?:请(?:大家)?|务必|必须|须|应|需|先)*(?:于|在)?@(?:之?前)?(?:先)?$/u.test(left.slice(0, ending.index))
       || label === right || !(label === target || item.channel && (label === target + '至' + item.channel.name || label === target + '到' + item.channel.name))
-      || !/^\s*(?:[。！!；;\r\n]|$)/u.test(source.slice(end, end + 12)) || items.length + added >= 20
+      || !/^\s*(?:[。！!；;\r\n]|$)/u.test(source.slice(cursor, cursor + 12)) || items.length + added >= 20
       || !first.hasDate || !later.hasDate && !clock || first.needsConfirmation || later.needsConfirmation || later.proposed
       || !first.normalizedValue || !later.normalizedValue || !clock && first.normalizedValue >= later.normalizedValue
       || first.normalizedValue.slice(0, 10) === later.normalizedValue.slice(0, 10) && (!first.hasClock || !later.hasClock)) return [item]

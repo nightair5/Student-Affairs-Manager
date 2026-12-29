@@ -2,7 +2,7 @@ import { suppliesDeliveryTime, windowSubject, windowTitle } from './deliveryWind
 import { asksAboutDelivery, asksIfRequired, canRoute, deliveryAction, deliveryRoute, extraDelivery, labeledRoute, type DeliveryChannel } from './deliveryChannel'
 import { stageClauses, type NoticeStage } from './stageClauses'
 import { allMustAttend, roleHeading, selectionSchedule } from './noticeActor'
-import { materialFields } from './materialFields'
+import { adjacentRequirement, materialFields } from './materialFields'
 import { deliveryWording } from './deliveryWording'
 import { groupedDeadlines } from './groupedDeadlines'
 import { bindMediaRequirements, mediaAttachment } from './materialMedia'
@@ -489,6 +489,22 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       conditionStart = undefined
       continue
     }
+    if (!active.length && !piece.delivery && neighbor && canRoute(neighbor)
+      && (/[？?]/u.test(punctuation) || /[吗么呢]$/u.test(line))
+      && /格式|命名|文件名|(?:必须|另|须|需|随表|并|请)附|附上/u.test(line)
+      && !/(?:核对|确认|回复|告知|填写|提交|上传)/u.test(line)) {
+      const end = piece.end + (/[？?]/u.test(punctuation) ? 1 : 0)
+      notes.push({ field: '提交要求', quote: source.slice(conditionStart ?? piece.start, end).trim(),
+        message: '这里在询问材料要求，请核对后再决定是否采用。' })
+      conditionStart = undefined
+      continue
+    }
+    if (!active.length && !piece.delivery && neighbor && conditionStart === undefined && !/[？?]/u.test(punctuation)
+      && adjacentRequirement(neighbor, line)) {
+      lastEnd = piece.end
+      neighbor.quote = source.slice(lastStart, piece.end).trim()
+      continue
+    }
     if (!active.length && !piece.delivery && fields.collect(line, piece.start, piece.end, source, conditionStart)) {
       conditionStart = undefined
       continue
@@ -577,8 +593,11 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       previous.materials.push(...attachments(joinedAttachment[1], previous.quote, conditional || optional, true))
       continue
     }
-    const attached = adjunct.exec(text)
-    if (attached && !times.length && previous?.kind === 'task' && !/提交|上传|报送/u.test(text.slice(0, attached.index))) {
+    const extraFile = neighbor && canRoute(neighbor) && !/[？?]/u.test(punctuation)
+      ? /^(?:并附|请附)(?!件|带|上)(.+)$/u.exec(text) : null
+    const attached = extraFile && documentName.exec(extraFile[1])?.[3] === '' ? extraFile : adjunct.exec(text)
+    if (attached && !times.length && previous?.kind === 'task' && !/^(?:条件|要求)(?:如下)?$/u.test(attached[1])
+      && !/提交|上传|报送/u.test(text.slice(0, attached.index))) {
       const scoped = conditionStart !== undefined || conditionPattern.test(text) || voluntaryMaterial(text)
       previous.materials.push(...attachments(attached[1], quote, scoped, true))
       previous.quote = source.slice(lastStart, piece.end).trim()
