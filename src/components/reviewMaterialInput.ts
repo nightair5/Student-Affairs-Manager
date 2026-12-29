@@ -1,3 +1,5 @@
+import type { MaterialRename, inspectMaterialRename } from '../recognition/materialRename'
+import type { draftItemActions } from './draftItemActions'
 import type { ExtractionDraft } from '../types'
 
 export type MaterialIntent = 'close' | 'all' | { id: string }
@@ -6,6 +8,7 @@ export interface MaterialInput {
   text: string
   composing: boolean
   error: string
+  pending?: MaterialRename
   submitted?: string[]
   intent?: MaterialIntent
 }
@@ -23,7 +26,11 @@ function matches(draft: ExtractionDraft, id: string, names: string[]) {
 
 // Blur and a button press can observe the same render. Keep one edit in flight
 // and pass only the intended action to the render that actually owns the edit.
-export function createMaterialEditor(render: (value: MaterialInput | null) => void) {
+function namesFrom(text: string) {
+  return text.trim() ? text.split(/[，,、]/u).map(name => name.trim()) : []
+}
+
+export function createMaterialEditor(render: (value: MaterialInput | null) => void, inspect?: typeof inspectMaterialRename) {
   let input: MaterialInput | null = null
   function show(next: MaterialInput | null) {
     input = next
@@ -34,9 +41,17 @@ export function createMaterialEditor(render: (value: MaterialInput | null) => vo
       show({ itemId, text, composing, error: '' })
     },
     discard() { show(null) },
+    decide(choice: 'rename' | 'replace', save: ReturnType<typeof draftItemActions>['onMaterialDecision']) {
+      if (!input?.pending) return
+      const { itemId, text, pending } = input
+      const names = [...new Set(namesFrom(text))]
+      const accepted = save(pending, names, choice)
+      show(accepted ? { itemId, text, composing: false, error: '', submitted: names }
+        : { itemId, text, composing: false, error: '材料要求已变动或超出可保存的数量。请重新核对，或放弃本次输入。' })
+    },
     apply(draft: ExtractionDraft, update: (id: string, patch: { materials: string[] }) => boolean, intent?: MaterialIntent) {
       if (!input) return true
-      if (input.composing) return false
+      if (input.composing || input.pending) return false
       if (input.submitted) {
         if (!input.intent && matches(draft, input.itemId, input.submitted)) {
           show(null)
@@ -45,7 +60,7 @@ export function createMaterialEditor(render: (value: MaterialInput | null) => vo
         if (intent && !input.intent) show({ ...input, intent })
         return false
       }
-      const names = input.text.trim() ? input.text.split(/[，,、]/u).map(name => name.trim()) : []
+      const names = namesFrom(input.text)
       const error = materialInputError(names)
       if (error || input.error) {
         if (!input.error) show({ ...input, error })
@@ -55,6 +70,11 @@ export function createMaterialEditor(render: (value: MaterialInput | null) => vo
       if (matches(draft, input.itemId, materials)) {
         show(null)
         return true
+      }
+      const pending = inspect?.(draft, input.itemId, materials)
+      if (pending) {
+        show({ ...input, pending })
+        return false
       }
       const accepted = update(input.itemId, { materials })
       show(accepted ? { ...input, submitted: materials, intent }

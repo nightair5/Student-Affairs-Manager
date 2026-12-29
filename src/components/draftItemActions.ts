@@ -1,5 +1,6 @@
 import type { ExtractionDraft, ParsedSuggestion, RecognitionFeedbackRecord } from '../types'
 import { materialInputError } from './reviewMaterialInput'
+import { resolveMaterialRename, type MaterialRename } from '../recognition/materialRename'
 import { updateReviewItem } from '../recognition/reviewEdits'
 import { isReviewPlaceholder, mergeReviewIssue, mergeReviewItems, splitReviewIssue, splitReviewItem } from '../recognition/reviewStructure'
 
@@ -41,6 +42,15 @@ export function draftItemActions(draft: ExtractionDraft, onEditItem: DraftItemBi
 
   return {
     onUpdate: (itemId: string, patch: Partial<ParsedSuggestion>) => update(itemId, patch),
+    onMaterialDecision(expected: MaterialRename, names: string[], choice: 'rename' | 'replace') {
+      const now = new Date().toISOString()
+      const edit = (current: ExtractionDraft) => resolveMaterialRename(current, expected.itemId, names, choice, now, expected)
+      if (edit(draft) === draft) return false
+      onEditItem(edit, {
+        originalKind: 'task:' + expected.itemId, correctedKind: 'fields:materials', action: 'modified',
+      })
+      return true
+    },
     onReject(itemId: string) {
       update(itemId, {}, '已拒绝')
       notify({ text: '已拒绝该建议，不会创建任务。', undo: () => update(itemId, {}, '待确认') })

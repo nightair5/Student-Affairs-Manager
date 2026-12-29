@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { applyDaySchedule, daySchedule, reviewTimeReasons } from '../recognition/daySchedule'
 import { DayScheduleEditor } from './DayScheduleEditor'
 import { pendingVenueNote, remainingWarnings, reviewDelivery } from '../recognition/reviewWarnings'
+import { inspectMaterialRename } from '../recognition/materialRename'
 import { reviewChannels } from '../recognition/reviewMaterials'
 import { reviewAudience } from '../recognition/reviewAudience'
 import { previewTentativeTime } from '../recognition/tentativeTime'
@@ -103,15 +104,15 @@ function EventTimeFields({ eventId, start, end, onEventTime, confirming }: {
 }
 
 export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDeadline, feedback, onEventDecision, onEventTime, onClearDependency, savedEvents, confirming, notice, onDismissNotice, draft, source, onClose, onEditItem, onConfirm, onItemNotice, onConfirmAll, projectWillCreate, projects, onProjectChoice, onKeepExplicit, onMoveTask, onToggleRecognitionEntity, onToggleTaskSelected }: DraftReviewPanelProps) {
-  const { onUpdate, onReject, onSplitTask, onMergeTask } = draftItemActions(draft, onEditItem, onItemNotice)
+  const { onUpdate, onMaterialDecision, onReject, onSplitTask, onMergeTask } = draftItemActions(draft, onEditItem, onItemNotice)
   const titleId = useId()
   const panelRef = useRef<HTMLElement>(null)
   const deadlineChoice = useRef<HTMLInputElement>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
   const materialRef = useRef<HTMLInputElement>(null)
   const [materialInput, setMaterialInput] = useState<MaterialInput | null>(null)
-  const [editor] = useState(() => createMaterialEditor(setMaterialInput))
-  const materialError = materialInput?.error
+  const [editor] = useState(() => createMaterialEditor(setMaterialInput, inspectMaterialRename))
+  const materialError = Boolean(materialInput?.error || materialInput?.pending)
   const proceed = useCallback((intent: MaterialIntent) => {
     if (intent === 'close') onClose()
     else if (intent === 'all') onConfirmAll()
@@ -226,7 +227,8 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
       milestoneTempId={milestoneTempId}
       materialField={editingId === item.id && <ReviewMaterialField item={item} inputRef={materialRef}
         editor={editor} input={materialInput?.itemId === item.id ? materialInput : null}
-        apply={() => editor.apply(draft, onUpdate)} />}
+        apply={() => editor.apply(draft, onUpdate)}
+        decide={choice => editor.decide(choice, onMaterialDecision)} />}
       onMoveTask={(taskId, target) => beforeChange(() => onMoveTask(taskId, target))}
       mergeTargets={pending.filter((candidate) => candidate.id !== item.id).map((candidate) => ({ id: candidate.id, title: candidate.suggestion.title }))}
       onSplitTask={id => beforeChange(() => onSplitTask(id))}
@@ -394,7 +396,8 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
           {notice.undo && <button className="text-button" type="button" disabled={confirming} onClick={() => { notice.undo?.(); onDismissNotice() }}>撤销</button>}
           <button type="button" className="icon-button" aria-label="关闭提示" onClick={onDismissNotice}><X size={15} /></button>
         </div>}
-        {materialError && <span className="inline-error">材料修改尚未保存。
+        {materialError && <span className="inline-error">
+          {materialInput?.pending ? '请选择是否保留原材料要求。' : '材料修改尚未保存。'}
           <button type="button" className="text-button" onClick={() => {
             materialRef.current?.focus({ preventScroll: true })
             materialRef.current?.scrollIntoView({ block: 'center', inline: 'nearest' })
@@ -423,7 +426,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
   </div>
 }
 
-interface DraftItemReviewProps extends ReturnType<typeof draftItemActions> {
+interface DraftItemReviewProps extends Omit<ReturnType<typeof draftItemActions>, 'onMaterialDecision'> {
   index: number
   item: DraftItem
   editing: boolean

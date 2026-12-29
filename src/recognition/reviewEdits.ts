@@ -54,7 +54,7 @@ function isolateSharedFacts(result: RecognitionResult, task: TaskSuggestionV2, n
   }
 }
 
-function primaryDeadline(result: RecognitionResult, taskId: string) {
+export function primaryDeadline(result: RecognitionResult, taskId: string) {
   const deadlines = reviewTaskTimePoints(result, taskId).filter(isDeadline)
   const selected = deadlines.filter((point) => point.selected !== false)
   const points = selected.length ? selected : deadlines

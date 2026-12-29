@@ -7,6 +7,7 @@ import { updateReviewItem } from '../recognition/reviewEdits'
 import { reviewPlanInput } from '../recognition/reviewState'
 import type { ExtractionDraft } from '../types'
 import { createMaterialEditor, type MaterialInput, type MaterialIntent } from './reviewMaterialInput'
+import { inspectMaterialRename } from '../recognition/materialRename'
 import { draftItemActions } from './draftItemActions'
 import { DraftReviewPanel } from './DraftReviewPanel'
 
@@ -327,5 +328,82 @@ describe('材料编辑在确认或关闭前校验并等待新草稿', () => {
     expect(resume()).toBeUndefined()
     expect(draft().items[0].suggestion.materials).toEqual([])
     expect(saved).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('材料改名与更换原件需明确选择', () => {
+  function session() {
+    let draft!: ExtractionDraft
+    view('请于4月12日17点前在教务系统上传课程海报。课程海报格式为A1竖版PDF。课程海报命名为课程编号。',
+      [], undefined, [], false, value => { draft = value })
+    const id = draft.items[0].id
+    const saved = vi.fn()
+    const actions = () => draftItemActions(draft, change => { draft = change(draft); saved() }, vi.fn())
+    let input: MaterialInput | null = null
+    const editor = createMaterialEditor(next => { input = next }, inspectMaterialRename)
+    editor.change(id, '研究计划书')
+    return {
+      editor, id, saved, input: () => input, draft: () => draft,
+      apply: (intent?: MaterialIntent) => editor.apply(draft, actions().onUpdate, intent),
+      decide: (choice: 'rename' | 'replace') => editor.decide(choice, actions().onMaterialDecision),
+      resume: () => editor.resume(input, draft),
+    }
+  }
+
+  it.each(['rename', 'replace'] as const)('先拦住单项、批量与关闭，仅执行一次选择并等待重新确认 %s', choice => {
+    const { editor, id, apply, decide, resume, saved, draft, input } = session()
+    const original = draft()
+    for (const intent of [undefined, 'all', { id }, 'close'] as const) {
+      expect(apply(intent)).toBe(false)
+      expect(resume()).toBeUndefined()
+      expect(input()?.pending).toMatchObject({ oldName: '课程海报', newName: '研究计划书',
+        submissionChannel: '教务系统', formatRequirements: ['A1竖版PDF'], namingRequirements: ['课程编号'] })
+      expect(draft()).toBe(original)
+    }
+    expect(saved).not.toHaveBeenCalled()
+    decide(choice)
+    decide(choice === 'rename' ? 'replace' : 'rename')
+    expect(saved).toHaveBeenCalledTimes(1)
+    expect(resume()).toBeUndefined()
+    expect(input()).toBeNull()
+    expect(draft().items[0].status).toBe('待确认')
+    expect(draft().recognitionResult!.materials[0]).toMatchObject({
+      name: '研究计划书', submissionChannel: choice === 'rename' ? '教务系统' : null,
+    })
+    expect(apply('all')).toBe(true)
+    editor.change(id, '研究计划书、说明信')
+    expect(apply()).toBe(false)
+    expect(input()?.pending).toBeUndefined()
+    expect(resume()).toBeUndefined()
+    expect(saved).toHaveBeenCalledTimes(2)
+  })
+
+  it('旧选择不能覆盖变更的材料要求，用户可放弃本次输入', () => {
+    const { editor, apply, decide, saved, draft, input } = session()
+    apply('all')
+    draft().recognitionResult!.materials[0].quantity = 3
+    decide('rename')
+    expect(saved).not.toHaveBeenCalled()
+    expect(input()?.error).toBeTruthy()
+    expect(apply('all')).toBe(false)
+    editor.discard()
+    expect(apply('all')).toBe(true)
+    expect(draft().recognitionResult!.materials[0]).toMatchObject({ name: '课程海报', quantity: 3 })
+  })
+
+  it('再次输入和组合输入使旧选择无效，失焦按最新名称重新核对', () => {
+    const { editor, id, apply, decide, saved, draft, input } = session()
+    apply('close')
+    editor.change(id, '课', true)
+    decide('replace')
+    expect(input()?.pending).toBeUndefined()
+    expect(apply()).toBe(false)
+    editor.change(id, '课程展示图', false)
+    expect(apply()).toBe(false)
+    expect(input()?.pending?.newName).toBe('课程展示图')
+    editor.change(id, '课程海报')
+    expect(apply()).toBe(true)
+    expect(draft().items[0].history).toBeUndefined()
+    expect(saved).not.toHaveBeenCalled()
   })
 })

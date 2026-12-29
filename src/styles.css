@@ -4114,6 +4114,33 @@ select:focus-visible {
   justify-self: start;
 }
 
+.review-material-field .material-decision {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  margin: 4px 0 0;
+  padding: 10px;
+  border: 1px solid #afc8bc;
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.review-edit-form .material-decision legend {
+  max-width: 100%;
+  font-size: 14px;
+}
+
+.material-decision .secondary-button {
+  min-height: 40px;
+  height: auto;
+  white-space: normal;
+  line-height: 1.45;
+}
+
 .review-edit-form legend { color: #326fa8; }
 .review-item.processed { color: #3676af; background: #eef8ff; }
 
