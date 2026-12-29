@@ -169,6 +169,32 @@ describe('remembering explicit material selections in a review draft', () => {
   })
 })
 
+describe('相同标题和截止时间的两份材料', () => {
+  const content = '明天16点前在教务系统交报告，另于明天16点前在学院办公室交报告。'
+  it.each([0, 1])('先确认第 %i 项，刷新后只保存各自渠道且重复操作不翻倍', first => {
+    const { workspace, draft } = prepare(content, r => { r.materials.reverse() })
+    const expected = ['教务系统', '学院办公室']
+    const partial = confirm(workspace, draft.items[first].id)
+    expect(partial.tasks).toHaveLength(1)
+    expect(partial.materials).toMatchObject([
+      { submissionChannel: expected[first], relatedTaskIds: [partial.tasks[0].id] },
+    ])
+    const reopened = read(partial)
+    const remaining = reopened.items.filter(item => item.status === '待确认')
+    expect(remaining).toHaveLength(1)
+    expect(remaining[0].suggestion.id).toBe(draft.items[1 - first].suggestion.id)
+    const full = confirm(partial, remaining[0].id)
+    expect(full.tasks).toHaveLength(2)
+    expect(full.materials).toHaveLength(2)
+    expect(full.timePoints).toHaveLength(2)
+    for (const [index, task] of full.tasks.entries()) {
+      expect(full.materials.filter(m => m.relatedTaskIds.includes(task.id)).map(m => m.submissionChannel))
+        .toEqual([expected[index === 0 ? first : 1 - first]])
+      expect(full.timePoints.filter(t => t.relatedTaskIds.includes(task.id))).toHaveLength(1)
+    }
+  })
+})
+
 describe('确认时区分已取消勾选的明确截止和需要补填的日期', () => {
   it.each([undefined, 'single'])('选回可选任务时能定位现有日期，仍需主动确认 %s', mode => {
     const { workspace, draft, itemId } = prepare('请于明天17点前提交研究综述，研究综述可不交。')

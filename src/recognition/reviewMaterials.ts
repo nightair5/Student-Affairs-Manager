@@ -1,5 +1,22 @@
 import type { DraftItem, ExtractionDraft } from '../types'
 import { tasksOf } from './reviewSelection'
+import type { MaterialSuggestionV2 } from './types'
+
+// Match the same material IDs as the checklist. A title, date or array
+// position cannot identify the destination of a second copy.
+export function reviewChannels(item: DraftItem, materials: MaterialSuggestionV2[]) {
+  const owned = materials.filter(m => m.relatedTaskTempIds.includes(item.suggestion.id))
+  const names = new Set(owned.map(m => m.submissionChannel))
+  const channels = [...names].filter((value): value is string => !!value)
+  if (!channels.length) return
+  const unchecked = (m: MaterialSuggestionV2) => item.selected !== false && m.selected === false
+  const summary = names.size === 1 && !owned.some(unchecked) ? channels[0] : owned.flatMap(m => {
+    if (!m.submissionChannel) return []
+    const subject = owned.length > 1 ? m.name + '交至' : ''
+    return [subject + m.submissionChannel + (unchecked(m) ? '（材料未选）' : '')]
+  }).join('、')
+  return { summary, destinations: channels.join('、') }
+}
 
 function recordChoice(
   item: DraftItem, field: '任务选择' | '材料选择', tempId: string, name: string, selected: boolean, now: string,

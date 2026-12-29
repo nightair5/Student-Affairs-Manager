@@ -1,14 +1,14 @@
 import { createElement, type ComponentProps } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
-import { buildLocalRecognition } from '../recognition/pipeline'
+import { buildLocalRecognition, recognitionToLegacySuggestions } from '../recognition/pipeline'
 import { setEventDisposition } from '../recognition/eventDisposition'
 import { reviewPlanInput } from '../recognition/reviewState'
 import type { ExtractionDraft } from '../types'
 import { DraftReviewPanel } from './DraftReviewPanel'
 
 function view(content: string, selected: boolean[], timeSelection?: boolean,
-  decisions: Array<[number, 'ignored' | 'restored']> = [], legacy = false) {
+  decisions: Array<[number, 'ignored' | 'restored']> = [], legacy = false, edit?: (draft: ExtractionDraft) => void) {
   const createdAt = '2026-03-08T00:00:00.000Z'
   const result = buildLocalRecognition({
     content, sourceType: 'text', sourceTitle: '匿名通知', referenceTime: new Date(createdAt), timezone: 'Asia/Shanghai', projects: [],
@@ -28,6 +28,11 @@ function view(content: string, selected: boolean[], timeSelection?: boolean,
     draft = next.draft
     feedback.push(next.feedback!)
   }
+  draft.items = recognitionToLegacySuggestions(result).map(suggestion => ({
+    id: 'preview-' + suggestion.id, suggestion, selected: result.standaloneTasks.find(t => t.tempId === suggestion.id)?.selected,
+    status: '待确认', updatedAt: createdAt,
+  }))
+  edit?.(draft)
   const noop = vi.fn()
   const props: ComponentProps<typeof DraftReviewPanel> = {
     feedback, onApplyDaySchedule: noop, onApplyReplyDeadline: noop, onEventTime: noop, onClearDependency: noop,
@@ -114,5 +119,82 @@ describe('pending review summary follows venue evidence', () => {
     const { html } = view('入围答辩定于4月17日14点。' + conflict, [false, true], undefined, [[0, 'ignored']])
     expect(html).not.toContain('请核对条件或可选事项')
     expect(html).toContain('活动地点待核对')
+  })
+})
+
+describe('确认前按任务区分材料渠道', () => {
+  const separate = '明天16点前在教务系统交报告，另于明天16点前在学院办公室交报告。'
+  function cards(html: string) {
+    return [...html.matchAll(/<article class="review-item">([\s\S]*?)<\/article>/gu)]
+      .map(match => match[1].replace(/<details\b[\s\S]*?<\/details>/gu, ''))
+  }
+
+  it.each([false, true])('同名、同时两项按关联标识取渠道，材料倒序 %s', reverse => {
+    const { html } = view(separate, [], undefined, [], false, draft => {
+      if (reverse) draft.recognitionResult?.materials.reverse()
+    })
+    const [first, second] = cards(html)
+    expect(first).toContain('教务系统')
+    expect(first).not.toContain('学院办公室')
+    expect(second).toContain('学院办公室')
+    expect(second).not.toContain('教务系统')
+    for (const card of [first, second]) {
+      const id = card.match(/aria-describedby="([^"]+)"/u)?.[1]
+      expect(id).toBeTruthy()
+      expect(card).toContain('id="' + id + '"')
+      expect(card.split('aria-describedby="' + id + '"')).toHaveLength(4)
+    }
+    const dates = html.slice(html.indexOf('<h3>时间节点'))
+    expect(dates).toContain('交报告（教务系统）')
+    expect(dates).toContain('交报告（学院办公室）')
+  })
+
+  it('已确认第一份后只为余下的一项提供原文渠道', () => {
+    const { html } = view(separate, [], undefined, [], false, draft => {
+      draft.items[0].status = '已确认'
+    })
+    const rows = cards(html)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toContain('学院办公室')
+    expect(rows[0]).not.toContain('教务系统')
+  })
+
+  it('两份材料去向不同，摘要同时保留对象与渠道', () => {
+    const { html } = view('请提交报告和申请表，报告提交渠道为甲平台，申请表提交渠道为乙平台。', [])
+    const [card] = cards(html)
+    expect(card).toContain('报告交至甲平台')
+    expect(card).toContain('申请表交至乙平台')
+  })
+
+  it('材料手动取消后不能暗示该材料仍会保存', () => {
+    const { html } = view(separate, [], undefined, [], false, draft => {
+      draft.recognitionResult!.materials[0].selected = false
+      draft.items[0].suggestion.materials = []
+    })
+    const [first, second] = cards(html)
+    expect(first).toContain('教务系统（材料未选）')
+    expect(second).not.toContain('材料未选')
+  })
+
+  it('只有已更正的去向出现在摘要，无渠道时不添加空行', () => {
+    const { html } = view('请交报告到甲平台，现改为乙平台。请打印讲义。', [])
+    const [first, second] = cards(html)
+    expect(first).toContain('乙平台')
+    expect(first).not.toContain('甲平台')
+    expect(second).not.toMatch(/原文渠道|aria-describedby/u)
+  })
+
+  it('无任务关联的询问应有一次可定位提示，不能被理解成原提交存疑', () => {
+    const { html } = view('明天17点前在教务系统交报告，另交报告至学院办公室吗？', [])
+    expect(html.match(/通知在询问交件要求/gu)).toHaveLength(1)
+    expect(html).toContain('核对原文')
+    expect(cards(html)[0]).not.toMatch(/核对提交原文|提交待核对/u)
+  })
+
+  it('省略材料的追加要求既能看到去向也只出现一处核对提示', () => {
+    const { html } = view('明天17点前交报告，另交一份至学院办公室。', [])
+    expect(html.match(/通知未重复写明材料名称/gu)).toHaveLength(1)
+    expect(cards(html)[1]).toContain('学院办公室')
+    expect(cards(html)[1]).toContain('核对提交原文')
   })
 })

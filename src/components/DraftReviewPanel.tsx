@@ -3,6 +3,7 @@ import { useId, useRef, useState } from 'react'
 import { applyDaySchedule, daySchedule, reviewTimeReasons } from '../recognition/daySchedule'
 import { DayScheduleEditor } from './DayScheduleEditor'
 import { pendingVenueNote, remainingWarnings, reviewDelivery } from '../recognition/reviewWarnings'
+import { reviewChannels } from '../recognition/reviewMaterials'
 import { reviewAudience } from '../recognition/reviewAudience'
 import { previewTentativeTime } from '../recognition/tentativeTime'
 import { applyReplyDeadline } from '../recognition/replyDeadline'
@@ -125,6 +126,13 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
   const recognition = draft.recognitionResult
   const pendingMaterials = recognition?.materials.filter(material =>
     pending.some(item => material.relatedTaskTempIds.includes(item.suggestion.id))) ?? []
+  const channels = new Map(pending.map(item => [item.id, reviewChannels(item, pendingMaterials)]))
+  function timeOwner(item: DraftItem) {
+    const title = item.suggestion.title
+    const routes = channels.get(item.id)?.destinations
+    return routes && pending.some(other => other !== item && other.suggestion.title === title)
+      ? title + '（' + routes + '）' : title
+  }
   const groups = pending.flatMap(item => materialChoices(draft, item.suggestion.id))
   const pendingPoints = recognition?.timePoints.filter(point =>
     pending.some(item => point.relatedTaskTempIds.includes(item.suggestion.id))
@@ -144,6 +152,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
     : [])
   const taskEvidence = pending.map(item => taskMeta.get(item.suggestion.id)?.evidenceIds ?? [])
   const channelEvidence = new Set(taskEvidence.flat())
+  const allTaskEvidence = new Set([...taskMeta.values()].flatMap(task => task.evidenceIds))
   const timeReasons = recognition ? reviewTimeReasons(recognition, pendingPoints) : []
   const reasons = recognition ? remainingWarnings(recognition, timeReasons, remainingEvents, taskEvidence) : []
   const cleared = Boolean(recognition?.modelName === 'local-rules' && recognition.quality.reviewReasons.length
@@ -152,6 +161,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
   const warning = !cleared && recognition?.quality.needsHumanReview
   const pendingEvidence = new Set([...pendingPoints, ...remainingEvents].flatMap(item => item.evidenceIds))
   const notes = recognition?.ambiguities.filter(note => note.field === '取消说明' || note.field === '办理材料' || note.field === '材料归属' ||
+    note.field === '提交要求' && !handled && !note.evidenceIds.some(id => allTaskEvidence.has(id)) ||
     note.field === '提交渠道' && note.evidenceIds.some(id => channelEvidence.has(id)) ||
     ['日程月份', '年份', '暂定时间', '时间含义'].includes(note.field) && pendingPoints.some(point => point.needsConfirmation
       && point.evidenceIds.some(id => note.evidenceIds.includes(id))) ||
@@ -179,6 +189,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
       prerequisites={metadata?.dependencyTempIds.map(id => draft.items.find(d => d.suggestion.id === id)?.suggestion.title)
         .filter(Boolean).join('、')}
       condition={reviewAudience(recognition, metadata?.evidenceIds)}
+      channel={channels.get(item.id)?.summary}
       delivery={reviewDelivery(recognition, metadata?.evidenceIds)}
       milestones={recognition?.milestones.map((milestone) => ({ id: milestone.tempId, title: milestone.title })) ?? []}
       milestoneTempId={milestoneTempId}
@@ -282,7 +293,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
             {pendingPoints.map(point => {
               const matches = pending.filter(item => point.relatedTaskTempIds.includes(item.suggestion.id))
               const owners = remainingEvents.filter(event => [event.startTimePointTempId, event.endTimePointTempId].includes(point.tempId))
-              const owner = [...new Set([...owners.map(event => event.title), ...matches.map(item => item.suggestion.title)])].join('、')
+              const owner = [...new Set([...owners.map(event => event.title), ...matches.map(timeOwner)])].join('、')
               const enabled = owners.some(event => event.selected ?? event.inferenceLevel === 'explicit')
                 || matches.some(item => item.selected !== false)
               if (!owner) return null
@@ -382,6 +393,7 @@ interface DraftItemReviewProps extends ReturnType<typeof draftItemActions> {
   onToggleSelected: (selected: boolean) => void
   onFocusEvidence: (quote: string) => void
   condition?: string
+  channel?: string
   delivery?: ReturnType<typeof reviewDelivery>
   prerequisites?: string
   inferenceLevel?: InferenceLevel
@@ -391,8 +403,10 @@ interface DraftItemReviewProps extends ReturnType<typeof draftItemActions> {
   mergeTargets: Array<{ id: string; title: string }>
 }
 
-function DraftItemReview({ index, item, editing, confirming, onToggleEdit, onUpdate, onConfirm, onReject, onToggleSelected, onFocusEvidence, condition, delivery, prerequisites, inferenceLevel, milestones, milestoneTempId, onMoveTask, mergeTargets, onSplitTask, onMergeTask }: DraftItemReviewProps) {
+function DraftItemReview({ index, item, editing, confirming, onToggleEdit, onUpdate, onConfirm, onReject, onToggleSelected, onFocusEvidence, condition, channel, delivery, prerequisites, inferenceLevel, milestones, milestoneTempId, onMoveTask, mergeTargets, onSplitTask, onMergeTask }: DraftItemReviewProps) {
   const suggestion = item.suggestion
+  const descriptionId = useId()
+  const channelId = channel ? descriptionId : undefined
   const deliveryQuote = delivery?.quote
   const [mergeTargetId, setMergeTargetId] = useState('')
   if (item.status !== '待确认') return <article className={`review-item processed ${item.status === '已拒绝' ? 'rejected' : ''}`}>
@@ -401,12 +415,13 @@ function DraftItemReview({ index, item, editing, confirming, onToggleEdit, onUpd
 
   return <article className="review-item">
     <header className="review-item-header">
-      <label className="review-task-select"><input type="checkbox" checked={item.selected !== false} onChange={(event) => onToggleSelected(event.target.checked)} /><span className="sr-only">选择该任务</span></label>
+      <label className="review-task-select"><input type="checkbox" aria-describedby={channelId} checked={item.selected !== false} onChange={(event) => onToggleSelected(event.target.checked)} /><span className="sr-only">选择该任务</span></label>
       <span className="review-number">{index + 1}</span>
       <div><strong>{suggestion.title}</strong><time><Clock3 size={14} />{deadlineLabel(suggestion.deadline)}</time></div>
       <button className={editing ? 'review-edit active' : 'review-edit'} type="button" onClick={onToggleEdit}><PencilLine size={14} />{editing ? '收起' : '编辑'}</button>
     </header>
     <div className="review-meta"><span>{suggestion.category}</span><span>{suggestion.priority}优先级</span><span>约 {suggestion.estimatedMinutes} 分钟</span>{suggestion.materials.length > 0 && <span>{suggestion.materials.length} 项材料</span>}{inferenceLevel && <span className={`inference-badge ${inferenceLevel}`}>{delivery && inferenceLevel === 'explicit' ? '提交待核对' : inferenceLabels[inferenceLevel]}</span>}{suggestion.confidence === '低' && <em>请重点核对</em>}</div>
+    {channel && <p id={channelId} className="review-next review-channel"><span>原文渠道</span>{channel}</p>}
     {condition && <p className="review-next">{condition}</p>}
     {delivery && <p className="review-next">{delivery.message}
       {deliveryQuote && <button type="button" className="text-button" onClick={() => onFocusEvidence(deliveryQuote)}>核对提交原文</button>}
@@ -425,6 +440,6 @@ function DraftItemReview({ index, item, editing, confirming, onToggleEdit, onUpd
       <div className="review-structure-actions span-2"><button className="text-button" type="button" onClick={() => onSplitTask(item.id)}>拆成两项</button>{mergeTargets.length > 0 && <><label><span className="sr-only">选择合并目标</span><select value={mergeTargetId} onChange={(event) => setMergeTargetId(event.target.value)}><option value="">选择合并目标</option>{mergeTargets.map((target) => <option key={target.id} value={target.id}>{target.title}</option>)}</select></label><button className="text-button" type="button" disabled={!mergeTargetId} onClick={() => mergeTargetId && onMergeTask(item.id, mergeTargetId)}>合并到目标</button></>}</div>
     </div></fieldset>}
     <details className="item-evidence" open={suggestion.confidence === '低'}><summary>为什么这样拆？</summary><p>{suggestion.evidence || '原文未直接说明，需要人工确认。'}</p>{suggestion.evidenceRefs?.length ? <ul>{suggestion.evidenceRefs.map((reference) => { const quote = reference.quotedText ?? reference.quote; return <li key={reference.id}><strong>原文</strong> {quote}<button type="button" onClick={() => onFocusEvidence(quote)}>在原文中定位</button></li> })}</ul> : <small>系统推测 · 原文未提供可定位依据</small>}</details>
-    <footer className="review-item-actions"><button className="text-button remove" type="button" onClick={() => onReject(item.id)}><Trash2 size={14} />不需要</button><button className="secondary-button" type="button" disabled={item.selected === false || confirming} onClick={() => onConfirm(item.id)}><Check size={15} />加入任务</button></footer>
+    <footer className="review-item-actions"><button className="text-button remove" type="button" aria-describedby={channelId} onClick={() => onReject(item.id)}><Trash2 size={14} />不需要</button><button className="secondary-button" type="button" aria-describedby={channelId} disabled={item.selected === false || confirming} onClick={() => onConfirm(item.id)}><Check size={15} />加入任务</button></footer>
   </article>
 }

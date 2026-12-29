@@ -245,6 +245,14 @@
 .review-next span,
 .review-edit-form legend { font-size: 10px; }
 
+.review-next.review-channel {
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.review-channel span { font-size: 12px; }
+
 .task-detail-button {
   min-height: 36px;
   font-size: 12px;
