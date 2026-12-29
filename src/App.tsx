@@ -86,6 +86,7 @@ function App() {
   const [persistence] = useState(() => createReviewPersistence(canonicalWorkspaceRepository, view => workspaceRepository.save(view)))
   const [initialWorkspace] = useState(() => loadWorkspace(demoTasks, demoSources))
   const [currentPage, setCurrentPage] = useState<PageId>('today')
+  const [venueChecks, setVenueChecks] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [eventNotes, setEventNotes] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [stageLabels, setStageLabels] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [channelsByMaterial, setChannelsByMaterial] = useState<ReadonlyMap<string, string>>(() => new Map())
@@ -135,8 +136,9 @@ function App() {
   const persistEdits = useCallback(() => persistence.save(workspace, { tasks, sources, drafts, projects }),
     [drafts, persistence, projects, sources, tasks, workspace])
 
-  const applyWorkspaceView = useCallback((saved: WorkspaceData & { eventNotes?: ReadonlyMap<string, string>; stageLabels?: ReadonlyMap<string, string>; channelsByMaterial?: ReadonlyMap<string, string> }) => {
+  const applyWorkspaceView = useCallback((saved: WorkspaceData & { venueChecks?: ReadonlyMap<string, string>; eventNotes?: ReadonlyMap<string, string>; stageLabels?: ReadonlyMap<string, string>; channelsByMaterial?: ReadonlyMap<string, string> }) => {
     persistence.loaded(saved)
+    setVenueChecks(saved.venueChecks ?? new Map())
     setEventNotes(saved.eventNotes ?? new Map())
     setStageLabels(saved.stageLabels ?? new Map())
     setChannelsByMaterial(saved.channelsByMaterial ?? new Map())
@@ -756,6 +758,7 @@ function App() {
       case 'calendar':
         return (
           <CalendarPage
+            venueChecks={venueChecks}
             eventNotes={eventNotes}
             stageLabels={stageLabels}
             tasks={tasks}

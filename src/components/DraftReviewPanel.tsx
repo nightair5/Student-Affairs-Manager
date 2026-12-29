@@ -2,6 +2,7 @@ import { AlertTriangle, Check, CheckCheck, Clock3, FileText, FolderTree, ListChe
 import { useId, useRef, useState } from 'react'
 import { daySchedule, reviewTimeReasons } from '../recognition/daySchedule'
 import { DayScheduleEditor } from './DayScheduleEditor'
+import { pendingVenueNote, remainingWarnings } from '../recognition/reviewWarnings'
 import { reviewAudience } from '../recognition/reviewAudience'
 import { previewTentativeTime } from '../recognition/tentativeTime'
 import { ReplyDeadlineEditor } from './ReplyDeadlineEditor'
@@ -122,9 +123,6 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
   const pendingPoints = recognition?.timePoints.filter(point =>
     pending.some(item => point.relatedTaskTempIds.includes(item.suggestion.id))
     || remainingEvents.some(event => [event.startTimePointTempId, event.endTimePointTempId].includes(point.tempId))) ?? []
-  const reasons = recognition ? reviewTimeReasons(recognition, pendingPoints) : []
-  const datesResolved = Boolean(recognition?.modelName === 'local-rules' && recognition.quality.reviewReasons.length
-    && !reasons.length && !recognition.conflicts.length)
   const scheduleSource = source?.rawText ?? source?.content ?? ''
   const schedule = daySchedule(draft, scheduleSource)
   const missingScheduleTime = schedule?.items.some(item => error?.includes('“' + item.title + '”的截止时间'))
@@ -137,13 +135,22 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
         ]),
       ].map((task) => [task.tempId, task] as const)
     : [])
-  const channelEvidence = new Set(pending.flatMap(item => taskMeta.get(item.suggestion.id)?.evidenceIds ?? []))
+  const taskEvidence = pending.map(item => taskMeta.get(item.suggestion.id)?.evidenceIds ?? [])
+  const channelEvidence = new Set(taskEvidence.flat())
+  const timeReasons = recognition ? reviewTimeReasons(recognition, pendingPoints) : []
+  const reasons = recognition ? remainingWarnings(recognition, timeReasons, remainingEvents, taskEvidence) : []
+  const cleared = Boolean(recognition?.modelName === 'local-rules' && recognition.quality.reviewReasons.length
+    && !reasons.length && !recognition.conflicts.length)
+  const datesResolved = cleared && !timeReasons.length
+  const warning = !cleared && recognition?.quality.needsHumanReview
   const pendingEvidence = new Set([...pendingPoints, ...remainingEvents].flatMap(item => item.evidenceIds))
   const notes = recognition?.ambiguities.filter(note => note.field === '取消说明' || note.field === '办理材料' ||
     note.field === '提交渠道' && note.evidenceIds.some(id => channelEvidence.has(id)) ||
     ['日程月份', '暂定时间', '时间含义'].includes(note.field) && pendingPoints.some(point => point.needsConfirmation
       && point.evidenceIds.some(id => note.evidenceIds.includes(id))) ||
-    ['原截止时间', '原活动时间', '活动地点', '会前材料', '结果公布时间', '结果发布时间'].includes(note.field)
+    note.field === '活动地点' && (recognition.modelName === 'local-rules'
+      ? pendingVenueNote(note, remainingEvents) : note.evidenceIds.some(id => pendingEvidence.has(id))) ||
+    ['原截止时间', '原活动时间', '会前材料', '结果公布时间', '结果发布时间'].includes(note.field)
     && (!/^结果/u.test(note.field) || pendingPoints.some(point => point.type === 'result_announcement'
       && !point.normalizedValue && point.evidenceIds.some(id => note.evidenceIds.includes(id))))
     && note.evidenceIds.some(id => pendingEvidence.has(id))) ?? []
@@ -200,9 +207,13 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
               <option value="uncertain">暂不归入项目</option>
             </select></label>
           </div>
-          {draft.modelName !== 'manual-entry' && <div className={!datesResolved && recognition.quality.needsHumanReview ? 'recognition-quality warning' : 'recognition-quality'}>
-            {!datesResolved && recognition.quality.needsHumanReview ? <AlertTriangle size={17} /> : <ShieldCheck size={17} />}
-            <span><strong>{datesResolved ? '待确认日期已核对' : recognition.quality.needsHumanReview ? '需要重点核对' : '结构校验通过'}</strong><small>{reasons.join('；') || (recognition.quality.reviewReasons.length ? '待定时间已补充，请核对后确认。' : `证据覆盖 ${Math.round(recognition.quality.evidenceCoverage * 100)}%`)}</small></span>
+          {draft.modelName !== 'manual-entry' && <div className={warning ? 'recognition-quality warning' : 'recognition-quality'}>
+            {warning ? <AlertTriangle size={17} /> : <ShieldCheck size={17} />}
+            <span>
+              <strong>{datesResolved ? '待确认日期已核对' : warning ? '需要重点核对' : cleared ? '请核对剩余事项' : '结构校验通过'}</strong>
+              <small>{reasons.join('；') || (datesResolved ? '待定时间已补充，请核对后确认。'
+                : cleared ? '请核对下方内容后再加入。' : `证据覆盖 ${Math.round(recognition.quality.evidenceCoverage * 100)}%`)}</small>
+            </span>
             <button type="button" className="text-button" onClick={onKeepExplicit}>只保留原文明确</button>
           </div>}
           {recognition.conflicts.length > 0 && <div className="recognition-conflicts"><strong>发现 {recognition.conflicts.length} 项冲突</strong>{recognition.conflicts.map((conflict) => <p key={conflict.id}>{conflict.message}</p>)}</div>}
