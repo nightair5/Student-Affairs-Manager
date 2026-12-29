@@ -1,4 +1,5 @@
 import { addDateOnlyDays, instantToWallClock, isDateOnly, zonedLocalDateTimeToInstant } from '../lib/timeSemantics'
+import { eventNoun } from './localActions'
 import type { TimePointSuggestionV2 } from './types'
 
 export interface LocalTimeMatch extends Pick<TimePointSuggestionV2,
@@ -93,11 +94,26 @@ function* timeTokens(text: string) {
   yield* stamps.slice(index)
 }
 
-// An expression between a document verb and its object describes the
-// document ("提交上周报告"). A time before the verb still governs the action.
+const documentVerb = /(?:提交|上交|递交|报送|上传|下载|核对|打印|复印|整理|出示|准备|携带|带来|带上?|领取|制作|撰写|填写|发送)[ \t]*$/u
+const rangeJoin = /^\s*(?:至|到|[-–—~～])\s*$/u
+
+// Keep the end of a named document for an adjacent list item. A bare
+// “提交4月8日报告” is ambiguous, while “4月8日会议记录” names the meeting.
+function documentEnd(text: string, start: number, end: number, previous: number) {
+  const before = text.slice(Math.max(0, start - 20), start).replace(/(?:参加|出席)[ \t]*$/u, '')
+  const after = text.slice(end, end + 50)
+  const joined = previous >= 0 && start - previous <= 12 && /^[ \t]*(?:[、和及与]|或者?)[ \t]*$/u.test(text.slice(previous, start))
+  const governed = joined || documentVerb.test(before) || /确认[ \t]*$/u.test(before)
+  if (!governed && before.trim()) return
+  const name = /^[ \t]*([\p{Script=Han}A-Za-z]{0,26}?)(?:名单|记录|纪要|表|清单|报告|照片|材料|文件|讲义|课件|证明|申请书|作业|论文)(?=$|[\s、，,。；;：:！!？?（(]|和|及|与|或|并|至|截止|请|须|需)/u.exec(after)
+  if (!name || /^(?:之?前|截止|最迟|需要?|应|须|请)|[或并及和与]|提交|上传|完成|回复|参加|结束后|开始前/u.test(name[1])) return
+  if (!governed && !/^(?:请|须|需)(?:于|在)[^。；，,;\n]{1,24}前(?:提交|上传|递交|报送)/u.test(after.slice(name[0].length))) return
+  if (name[1].startsWith('的') || eventNoun.test(name[1])) return end + name[0].length
+}
+
+// Period names such as “提交上周报告” need no explicit event name.
 function describesDocument(text: string, start: number, end: number) {
-  const before = text.slice(Math.max(0, start - 14), start)
-  if (!/(?:提交|上交|递交|报送|上传|下载|核对|打印|复印|整理|出示|准备|携带|带来|带上?|领取|制作|撰写|填写|发送)\s*$/u.test(before)) return false
+  if (!documentVerb.test(text.slice(Math.max(0, start - 14), start))) return false
   const after = text.slice(end, end + 50).trimStart()
   return /^(?!前|之前|截止|最迟|完成|参加|提交|上传)[\p{Script=Han}A-Za-z]/u.test(after)
 }
@@ -221,7 +237,10 @@ export function extractLocalTimes(text: string, referenceTime: Date, timezone: s
   const matches: LocalTimeMatch[] = []
   let context = inheritedDate && isDateOnly(inheritedDate) ? inheritedDate : undefined
   let lastPeriod = ''
-  for (const match of timeTokens(text)) {
+  let lastDocument = -1
+  const tokens = [...timeTokens(text)]
+  for (let index = 0; index < tokens.length; index++) {
+    const match = tokens[index]
     if (resemblesIdentifier(text, match.index, match[0])) continue
     // Most clauses contain no date. Resolve the reference day only on the first mention.
     today ??= instantToWallClock(referenceTime, timezone).toISOString().slice(0, 10)
@@ -232,10 +251,19 @@ export function extractLocalTimes(text: string, referenceTime: Date, timezone: s
     const relativeDay = relativeDate.test(rawDate) || monthPhrase.test(rawDate)
     const end = match.index + rawText.length
     const subject = (groups.week || groups.elapsed || relativeDay || yearLabel.test(rawDate)) && (!rawTime || text[end] === '的')
-    if ((subject || text.startsWith('说明会', end)) && describesDocument(text, match.index, end)) continue
+    const next = tokens[index + 1]
+    const range = next && rangeJoin.test(text.slice(end, next.index))
+    const titleEnd = groups.date || groups.clock || groups.week
+      ? documentEnd(text, match.index, range ? next.index + next[0].length : end, lastDocument) : undefined
+    if (titleEnd !== undefined) {
+      lastDocument = titleEnd
+      if (range) index++
+      continue
+    }
+    if (subject && describesDocument(text, match.index, end)) continue
     const previous = matches.at(-1)
     const between = text.slice(previous?.end ?? 0, match.index)
-    const isRangeEnd = !!previous && /^\s*(?:至|到|[-–—~～])\s*$/u.test(between)
+    const isRangeEnd = !!previous && rangeJoin.test(between)
     if (groups.scan) {
       context = undefined
       lastPeriod = ''

@@ -206,7 +206,7 @@ export function readAction(value: string, timed: boolean): LocalAction | null {
   if (purpose) return task(purpose[1], purpose[2])
   const reordered = text.match(/^(?:.*?(?:把|将))?(.{1,45}?)(?:须|应|需|记得|要|均须|要在|仍在|于|在|前)*(提交|上传|报送|交付|交|阅读|看完|确定|携带|带来|带上|领取|准备|办理|办结|确认)(?:好|填写)?$/u)
   if (reordered && !/^(?:提交|上传|回复|确认|参加|办理|完成)/u.test(text)) {
-    const object = tidy(reordered[1]).replace(/(?:仍在|要在|应在|须在|须于|应于|最晚|同日|当日|原定|期限|截止|到|先)+$/u, '')
+    const object = tidy(reordered[1]).replace(/(?:(?<!申)请|仍在|要在|应在|须在|须于|应于|最晚|同日|当日|原定|期限|截止|到|先)+$/u, '')
     if (object && !/^(?:到|先|并|请|在|后|另外|截止|需|要|于|办理|日前)$/u.test(object)) return task(reordered[2], object)
   }
   const moved = text.match(/(?:把|将)(.{1,40}?)(提交|上传|发送|传到|交至|交到|发至|发到|交给|准备|确认)(.*)$/u)
