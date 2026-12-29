@@ -12,6 +12,15 @@ const uncertain = /近期|近日|待定|未定|未知|未确定|另行通知|不
 const publication = /(?:发布|公布)(?:的)?(?:时间|日期)|(?:什么时候|啥时候|哪天|何时)(?:发|公布)/u
 const excluded = /取消|作废|无需|不用|无须|不必|仅供|供参考|不再|已确定|已经确定/u
 
+export function isPendingPublication(text: string) {
+  return publication.test(text) && uncertain.test(text) && !excluded.test(text)
+}
+
+export function releaseHours(rawText: string) {
+  const match = /^(?:自结果)?(?:发布|公布)(?:后的?|之时起)([1-9]\d{0,2})\s*小时内$/u.exec(rawText)
+  return match ? Number(match[1]) : null
+}
+
 function releaseDeadline(task: TaskSuggestionV2, point: TimePointSuggestionV2) {
   if (point.precision !== 'relative' || !task.timePointTempIds.includes(point.tempId)
     || !/(?:发布|公布)(?:后|之时起)/u.test(point.rawText)) return false
@@ -48,7 +57,7 @@ function externalDates(input: RecognitionInput, { tasks, timePoints }: LocalSche
       const reply = replies.length === 1 && releases.length === 1 && releases[0] === clause ? replies[0] : undefined
       if (!match && !reply) continue
       let quote = text
-      let title = '结果公布'
+      let title = text.includes('公布') ? '结果公布' : '结果发布'
       if (match) {
         if (preparations.length !== 1 || reply) continue
         const object = match[3]
@@ -89,12 +98,20 @@ export function addExternalTiming(input: RecognitionInput, graph: LocalSchedule,
     })
     ambiguities.push({
       id: 'ambiguity-' + (ambiguities.length + 1), field: title + '时间', evidenceIds, options: [],
-      message: reply ? '请等结果公布后再核对回复期限。' : title + '的时间尚未确定，请留意后续通知。',
+      message: reply ? title + '时间尚未确定，请在收到结果后核对回复期限。' : title + '的时间尚未确定，请留意后续通知。',
     })
     if (reply) {
       for (const point of timePoints) {
         if (releaseDeadline(reply, point)) {
           point.evidenceIds = [...new Set([...point.evidenceIds, ...evidenceIds])]
+          const hours = releaseHours(point.rawText)
+          const deadline = ambiguities.find(a => a.field === reply.title + '截止时间'
+            && a.evidenceIds.some(id => reply.evidenceIds.includes(id)) && a.message.includes(point.rawText))
+          if (deadline && hours) {
+            deadline.field = reply.actionVerb + '截止时间'
+            deadline.message = '请在' + title + '后' + hours + '小时内' + reply.actionVerb + '，从实际公布时刻算起。'
+            deadline.evidenceIds = point.evidenceIds
+          }
         }
       }
       reply.timePointTempIds.push(tempId)

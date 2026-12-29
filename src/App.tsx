@@ -6,9 +6,7 @@ import { PageLoadBoundary } from './components/PageLoadBoundary'
 import { Sidebar } from './components/Sidebar'
 import { TaskDetailPanel } from './components/TaskDetailPanel'
 import { demoSources, demoTasks } from './data/demo'
-import { InboxPage } from './pages/InboxPage'
 import { DashboardPage } from './pages/DashboardPage'
-import { TasksPage } from './pages/TasksPage'
 import { IndexedDbWorkspaceRepository } from './lib/repository'
 import {
   getBrowserNotificationPermission,
@@ -21,6 +19,7 @@ import { updateTaskWithHistory } from './lib/taskUpdates'
 import { createIntakeResult, type IntakeInput } from './lib/intake'
 import { ProxyDeepSeekExtractionService } from './lib/deepseekExtraction'
 import { createReviewWrites } from './lib/reviewWrites'
+import { applyReplyDeadline } from './recognition/replyDeadline'
 import { updateEventTime } from './recognition/reviewEventTime'
 import { clearReviewDependency } from './recognition/reviewDependencies'
 import { buildManualEntry } from './recognition/manualEntry'
@@ -65,6 +64,8 @@ async function loadReviewWorkspace() {
   }
 }
 
+const InboxPage = lazy(() => import('./pages/InboxPage').then(module => ({ default: module.InboxPage })))
+const TasksPage = lazy(() => import('./pages/TasksPage').then(module => ({ default: module.TasksPage })))
 const CalendarPage = lazy(() => import('./pages/CalendarPage').then((module) => ({ default: module.CalendarPage })))
 const LibraryPage = lazy(() => import('./pages/LibraryPage').then((module) => ({ default: module.LibraryPage })))
 const ArchivePage = lazy(() => import('./pages/ArchivePage').then((module) => ({ default: module.ArchivePage })))
@@ -848,6 +849,15 @@ function App() {
           onDismissNotice={() => setNotice(null)}
           source={selectedDraftSource}
           onClose={() => { if (!submitting.current) setSelectedDraftId(null) }}
+          onApplyReplyDeadline={(id, releasedAt) => {
+            const changed = applyReplyDeadline(selectedDraft, id, releasedAt)
+            if (changed.error) return setNotice({ text: changed.error })
+            const feedback = changed.feedback
+            if (!feedback) return
+            setDrafts(current => current.map(draft => draft.id === selectedDraft.id ? changed.draft : draft))
+            setRecognitionFeedback(current => [...current, feedback])
+            setNotice({ text: '已填入回复截止时间。可继续编辑，确认后才会加入任务。' })
+          }}
           onEventTime={(id, endpoint, value) => {
             const changed = updateEventTime(selectedDraft, events, id, endpoint, value)
             if (changed.error) return setNotice({ text: changed.error })

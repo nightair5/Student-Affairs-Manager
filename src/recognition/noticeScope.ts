@@ -7,6 +7,7 @@ import { detachedDeadline, extractLocalTimes, type LocalTimeMatch } from './loca
 import { bindFormatObjects } from './scopeObject'
 import { laterSameDayClocks } from './scopeAnchor'
 import { bindShiftResponses } from './shiftScope'
+import { bindEventContext } from './eventContext'
 
 interface Attachment {
   name: string
@@ -49,6 +50,28 @@ function attachments(object: string, quote: string, conditional: boolean, explic
     if (!name || name.length > 50 || /^(?:材料|附件|格式|文件|电子版|参加|报名|签到|是否参加|至.*|需.*)$/u.test(name) || !explicitList && !artifact.test(name)) return []
     return [{ name, quote, conditional: conditional || choose, choice: choose && !conditional, format }]
   })
+}
+
+/** Replace a generic heading, never a concrete work or extra attachment.
+ * Keep the original assertion, evidence, selection and time precision. */
+function resolveDeliveryLabel(action: ScopedAction, text: string, list: Attachment[]) {
+  if (action.times.length !== 1 || action.materials.length !== 1 || action.materials[0].name !== action.object
+    || action.materials[0].format.length || action.materials[0].conditional
+    || !/^(?:提交|上传|交付|报送|递交|交|上交)$/u.test(action.verb) || list.some(item => item.conditional)) return
+  const label = action.object.replace(/^(?:通知|提示|提醒|说明)[：:]/u, '')
+  const delivery = action.inferred && label.endsWith('交付') && /^交付(?:内容|物|件)/u.test(text)
+  const category = label.match(/^(.+)材料$/u)?.[1]
+  if (!delivery && !(category && list.some(item => item.name.startsWith(category)))) return
+  const object = text.match(/^(?:交付(?:内容|物|件))?(?:包括|包含|含|为|是)[：:]?(.+)$/u)?.[1]
+  if (!object || /或|可选|任选|不限于|示例|例如|参考|等[材料文件]*$/u.test(object)) return
+  const parts = object.split(/[、和及与]/u)
+  if (parts.length !== list.length || parts.some((name, i) => name !== list[i].name || !artifact.test(name))) return
+  const verb = delivery ? '交付' : action.verb
+  if ((verb + object).length > 80) return
+  action.verb = verb
+  action.object = object
+  action.title = verb + object
+  action.materials = []
 }
 
 function materialList(text: string, quote: string): Attachment[] {
@@ -264,6 +287,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
       } else {
         const list = materialList(text, quote)
         if (previous?.kind === 'task' && list.length && !hardBreak && !/先说|附件说明/u.test(text)) {
+          if (!active.length && lastEnd === piece.start - piece.breakBefore.length && /^[，,]$/u.test(piece.breakBefore)
+            && piece.end - lastStart <= 500) resolveDeliveryLabel(previous, text, list)
           previous.materials.push(...list)
           previous.quote = source.slice(lastStart, piece.end).trim()
         } else if (list.length) pending.push(...list)
@@ -300,5 +325,5 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
     lastStart = start
     lastEnd = piece.end
   }
-  return items
+  return bindEventContext(source, items, readTimes)
 }

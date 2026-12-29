@@ -1,5 +1,6 @@
 import { AlertTriangle, Check, CheckCheck, Clock3, FileText, FolderTree, ListChecks, PencilLine, ShieldCheck, Trash2, X } from 'lucide-react'
 import { useId, useRef, useState } from 'react'
+import { ReplyDeadlineEditor } from './ReplyDeadlineEditor'
 import { useDialogFocusTrap } from '../lib/useDialogFocusTrap'
 import type { DraftItem, Event, ExtractionDraft, InferenceLevel, ParsedSuggestion, Project, RecognitionFeedbackRecord, Source, TaskCategory } from '../types'
 import { instantToWallClock, isDateOnly, parseBusinessDateTime, resolveWorkspaceTimeZone } from '../lib/timeSemantics'
@@ -10,6 +11,7 @@ import type { TimePointSuggestionV2 } from '../recognition/types'
 interface DraftReviewPanelProps {
   feedback: RecognitionFeedbackRecord[]
   onEventDecision: (eventId: string, decision: 'ignored' | 'restored') => void
+  onApplyReplyDeadline: (itemId: string, releasedAt: string) => void
   onEventTime: (eventId: string, endpoint: 'start' | 'end', value: string) => void
   onClearDependency: (itemId: string, dependencyId: string) => void
   savedEvents: Event[]
@@ -42,12 +44,17 @@ const timeLabels: Record<TimePointSuggestionV2['type'], string> = {
 }
 
 function deadlineLabel(value: string, timezone?: string): string {
-  if (isDateOnly(value)) return value.slice(5).replace('-', '月') + '日 · 未指定时刻'
+  const zone = timezone ? resolveWorkspaceTimeZone(timezone) : undefined
+  const year = new Intl.DateTimeFormat('en', { year: 'numeric', timeZone: zone })
+  if (isDateOnly(value)) {
+    const prefix = value.slice(0, 4) === year.format(new Date()) ? '' : value.slice(0, 4) + '年'
+    return prefix + value.slice(5).replace('-', '月') + '日 · 未指定时刻'
+  }
   const date = timezone ? parseBusinessDateTime(value, timezone) : new Date(value)
   if (!date || Number.isNaN(date.getTime())) return '日期待确认'
   return new Intl.DateTimeFormat('zh-CN', {
     month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit',
-    timeZone: timezone ? resolveWorkspaceTimeZone(timezone) : undefined,
+    timeZone: zone, year: year.format(date) === year.format(new Date()) ? undefined : 'numeric',
   }).format(date)
 }
 
@@ -81,7 +88,7 @@ function EventTimeFields({ eventId, start, end, onEventTime, confirming }: {
   </details>
 }
 
-export function DraftReviewPanel({ feedback, onEventDecision, onEventTime, onClearDependency, savedEvents, confirming, notice, onDismissNotice, draft, source, onClose, onUpdate, onConfirm, onReject, onConfirmAll, projectWillCreate, projects, onProjectChoice, onKeepExplicit, onMoveTask, onToggleRecognitionEntity, onToggleTaskSelected, onSplitTask, onMergeTask }: DraftReviewPanelProps) {
+export function DraftReviewPanel({ onApplyReplyDeadline, feedback, onEventDecision, onEventTime, onClearDependency, savedEvents, confirming, notice, onDismissNotice, draft, source, onClose, onUpdate, onConfirm, onReject, onConfirmAll, projectWillCreate, projects, onProjectChoice, onKeepExplicit, onMoveTask, onToggleRecognitionEntity, onToggleTaskSelected, onSplitTask, onMergeTask }: DraftReviewPanelProps) {
   const titleId = useId()
   const panelRef = useRef<HTMLElement>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -109,9 +116,13 @@ export function DraftReviewPanel({ feedback, onEventDecision, onEventTime, onCle
   const pendingPoints = recognition?.timePoints.filter(point =>
     pending.some(item => point.relatedTaskTempIds.includes(item.suggestion.id))
     || remainingEvents.some(event => [event.startTimePointTempId, event.endTimePointTempId].includes(point.tempId))) ?? []
+  const reasons = recognition?.quality.reviewReasons.filter(reason =>
+    recognition.modelName !== 'local-rules' || reason !== '存在模糊日期或时间' || pendingPoints.some(point => point.needsConfirmation)) ?? []
   const pendingEvidence = new Set([...pendingPoints, ...remainingEvents].flatMap(item => item.evidenceIds))
   const notes = recognition?.ambiguities.filter(note =>
-    ['原截止时间', '原活动时间', '日程月份', '活动地点', '结果公布时间'].includes(note.field)
+    ['原截止时间', '原活动时间', '日程月份', '活动地点', '结果公布时间', '结果发布时间'].includes(note.field)
+    && (!/^结果/u.test(note.field) || pendingPoints.some(point => point.type === 'result_announcement'
+      && !point.normalizedValue && point.evidenceIds.some(id => note.evidenceIds.includes(id))))
     && note.evidenceIds.some(id => pendingEvidence.has(id))) ?? []
   const taskMeta = new Map(recognition
     ? [
@@ -160,7 +171,7 @@ export function DraftReviewPanel({ feedback, onEventDecision, onEventTime, onCle
       <fieldset className="detail-body review-body" disabled={confirming}>
         <div className="review-summary"><div className="review-progress"><ListChecks size={18} /><span><strong>{pendingCount} 项待确认</strong><small>{processed ? `已处理 ${processed} 项` : '确认后才会进入今日和任务中心'}</small></span></div>
         </div>
-        {recognition && <section className="recognition-overview" aria-label="项目匹配与识别质量">
+        {recognition && !handled && <section className="recognition-overview" aria-label="项目匹配与识别质量">
           <div className="recognition-project-choice">
             <div><FolderTree size={18} /><span><strong>项目归属建议</strong><small>{recognition.projectMatch.reasons.join('；') || '请人工选择项目归属'}</small></span></div>
             <label><span className="sr-only">选择项目归属</span><select value={recognition.projectMatch.decision === 'existing_project' && recognition.projectMatch.matchedProjectId ? `existing:${recognition.projectMatch.matchedProjectId}` : recognition.projectMatch.decision} onChange={(event) => onProjectChoice(event.target.value)}>
@@ -172,7 +183,7 @@ export function DraftReviewPanel({ feedback, onEventDecision, onEventTime, onCle
           </div>
           {draft.modelName !== 'manual-entry' && <div className={recognition.quality.needsHumanReview ? 'recognition-quality warning' : 'recognition-quality'}>
             {recognition.quality.needsHumanReview ? <AlertTriangle size={17} /> : <ShieldCheck size={17} />}
-            <span><strong>{recognition.quality.needsHumanReview ? '需要重点核对' : '结构校验通过'}</strong><small>{recognition.quality.reviewReasons.join('；') || `证据覆盖 ${Math.round(recognition.quality.evidenceCoverage * 100)}%`}</small></span>
+            <span><strong>{recognition.quality.needsHumanReview ? '需要重点核对' : '结构校验通过'}</strong><small>{reasons.join('；') || (recognition.quality.reviewReasons.length ? '待定时间已补充，请核对后确认。' : `证据覆盖 ${Math.round(recognition.quality.evidenceCoverage * 100)}%`)}</small></span>
             <button type="button" className="text-button" onClick={onKeepExplicit}>只保留原文明确</button>
           </div>}
           {recognition.conflicts.length > 0 && <div className="recognition-conflicts"><strong>发现 {recognition.conflicts.length} 项冲突</strong>{recognition.conflicts.map((conflict) => <p key={conflict.id}>{conflict.message}</p>)}</div>}
@@ -217,12 +228,21 @@ export function DraftReviewPanel({ feedback, onEventDecision, onEventTime, onCle
           </section> : null}
           {recognition && pendingPoints.length ? <section className="recognition-entity-list">
             <h3>时间节点</h3>
+            {pendingPoints.some(point => point.type === 'result_announcement' && !point.normalizedValue) &&
+              pending.map(item => <ReplyDeadlineEditor key={item.id} item={item} draft={draft} onApply={onApplyReplyDeadline} />)}
             {pendingPoints.map(point => {
               const matches = pending.filter(item => point.relatedTaskTempIds.includes(item.suggestion.id))
               const event = remainingEvents.find(event => [event.startTimePointTempId, event.endTimePointTempId].includes(point.tempId))
               const owner = event?.title ?? matches.map(item => item.suggestion.title).join('、')
               const enabled = !!event || matches.some(item => item.selected !== false)
               if (!owner) return null
+              if (point.type === 'result_announcement' && point.normalizedValue && point.selected === false
+                && recognition.modelName === 'local-rules') {
+                return <div key={point.tempId} className="reply-release">
+                  <strong>结果公布 · {deadlineLabel(point.normalizedValue, point.timezone)}</strong>
+                  <small>手动填写，仅保留在草稿。原文写的是“{point.rawText}”。</small>
+                </div>
+              }
               return <label key={point.tempId}>
                 <input type="checkbox" disabled={!enabled || !point.normalizedValue} checked={enabled && point.selected !== false}
                   onChange={change => onToggleRecognitionEntity('timePoint', point.tempId, change.target.checked)} />

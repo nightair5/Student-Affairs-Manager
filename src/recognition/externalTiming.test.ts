@@ -44,6 +44,20 @@ describe('external dates awaiting confirmation', () => {
   })
 
   it.each([
+    ['若入选，结果发布后的36小时内回复是否参加，结果发布时间尚未确定。', '36'],
+    ['结果发布日期未知；入选者须在发布后72小时内回复参加意向。', '72'],
+    ['审核结果公布日期待定，公布后24小时内回复是否参加。', '24'],
+  ])('explains which clock starts the reply window for %s', (content, hours) => {
+    const { result } = recognize(content)
+    const release = result.ambiguities.find(a => /^结果(?:公布|发布)时间$/u.test(a.field))
+    const reply = result.ambiguities.find(a => a.field === '回复截止时间')
+    expect(release?.message).toContain('尚未确定')
+    expect(reply?.message).toContain('后' + hours + '小时内')
+    expect(reply?.evidenceIds).toHaveLength(2)
+    expect(result.timePoints.every(p => p.normalizedValue === null)).toBe(true)
+  })
+
+  it.each([
     '入选结果发布后的48小时内回复是否参加，结果发布日期目前未知。',
     '结果发布日期目前未知；若入选，须在发布后48小时内回复参加意向。',
     '申请人如获入选，应自结果发布之时起48小时内回复是否参加；发布时间尚未确定。',

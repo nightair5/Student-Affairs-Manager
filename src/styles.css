@@ -7323,6 +7323,23 @@ details.ignored-events {
   margin-top: 6px;
 }
 
+.reply-deadline-editor {
+  border-block: 1px solid var(--border, #d8ded8);
+  padding-block: 8px;
+}
+
+.reply-deadline-editor p {
+  margin: 6px 0;
+  line-height: 1.65;
+}
+
+.reply-release small,
+.reply-deadline-editor small {
+  display: block;
+  line-height: 1.65;
+  margin: 5px 0 8px;
+}
+
 .review-event-time summary {
   cursor: pointer;
   font-weight: 600;
