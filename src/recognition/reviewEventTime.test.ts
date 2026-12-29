@@ -6,6 +6,8 @@ import type { WorkspaceV8 } from '../domain/v2/types'
 import { parseBusinessDateTime } from '../lib/timeSemantics'
 import type { ExtractionDraft, RecognitionFeedbackRecord } from '../types'
 import { buildLocalRecognition } from './pipeline'
+import { updateReviewItem } from './reviewEdits'
+import { previewTentativeTime } from './tentativeTime'
 import { updateEventTime } from './reviewEventTime'
 import { buildReviewPlan, reviewDraft, reviewPlanInput } from './reviewState'
 import { isRecognitionResult } from './schema'
@@ -245,5 +247,51 @@ describe('manual corrections to a pending event', () => {
     const duplicate = updateEventTime(draft, [], id, 'start', '2026-04-08T14:30')
     expect(duplicate.error).toBeTruthy()
     expect(duplicate.draft).toBe(draft)
+  })
+})
+
+describe('explicit adoption of tentative times', () => {
+  const text = '拟于5月11日17点前提交申请表。答辩暂定于5月12日14点举行，具体时间另行通知。'
+  it('requires an event decision after adoption and restores the original question on clear', () => {
+    const { workspace, draft, id } = prepare(text)
+    const source = endpoint(draft, 'start')!
+    const preview = previewTentativeTime(draft, text, source.tempId)
+    if (preview?.kind !== 'event') throw new Error('缺少暂定活动依据')
+    expect(preview.eventId).toBe(id)
+    const edit = updateEventTime(draft, [], id, preview.endpoint, preview.value, later)
+    expect(edit.error).toBe('')
+    const saved = save(workspace, edit.draft, [edit.feedback!])
+    const reopened = read(saved)
+    expect(reopened.recognitionResult?.events[0].selected).toBe(false)
+    expect(saved.events).toHaveLength(0)
+    expect(endpoint(reopened, 'start')).toMatchObject({ normalizedValue: '2026-05-12T14:00', needsConfirmation: false })
+    expect(previewTentativeTime(reopened, text, endpoint(reopened, 'start')!.tempId)).toBeUndefined()
+    const cleared = updateEventTime(reopened, [], id, 'start', '', later)
+    expect(endpoint(cleared.draft, 'start')).toEqual(source)
+    expect(previewTentativeTime(read(save(saved, cleared.draft)), text, source.tempId)).toEqual(preview)
+  })
+
+  it('persists each verified time only once through review, reload and explicit commit', () => {
+    const { workspace, draft, id } = prepare(text)
+    const source = draft.recognitionResult!.timePoints.find(point => point.relatedTaskTempIds.length)!
+    const task = previewTentativeTime(draft, text, source.tempId)
+    const event = previewTentativeTime(draft, text, endpoint(draft, 'start')!.tempId)
+    if (task?.kind !== 'task' || event?.kind !== 'event') throw new Error('缺少暂定时间依据')
+    const edited = updateReviewItem(draft, task.itemId, { deadline: task.value }, undefined, later)
+    expect(previewTentativeTime(edited, text, source.tempId)).toBeUndefined()
+    const changed = updateEventTime(edited, [], id, event.endpoint, event.value, later)
+    const saved = save(workspace, changed.draft, [changed.feedback!])
+    const reopened = read(saved)
+    expect(reopened.items[0].suggestion.deadline).toBe(task.value)
+    expect(saved.tasks).toHaveLength(0)
+    reopened.recognitionResult = structuredClone(reopened.recognitionResult!)
+    reopened.recognitionResult.events[0].selected = true
+    reopened.items[0].selected = true
+    const committed = confirm(save(saved, reopened))
+    const view = workspaceV8ToLegacyView(committed)
+    expect(view.events).toMatchObject([{ startAt: '2026-05-12T14:00', needsConfirmation: false }])
+    expect(view.tasks).toMatchObject([{ deadline: '2026-05-11T17:00' }])
+    expect(committed.timePoints).toHaveLength(2)
+    expect(committed.sourceVersions[0].rawText).toBe(text)
   })
 })

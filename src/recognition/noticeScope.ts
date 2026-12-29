@@ -2,7 +2,8 @@ import { suppliesDeliveryTime, windowSubject, windowTitle } from './deliveryWind
 import { canRoute, deliveryAction, deliveryRoute, labeledRoute, type DeliveryChannel } from './deliveryChannel'
 import { orderedAfter, orderedClauses, prerequisite } from './orderedActions'
 import { withdrawal, type WithdrawalNote } from './withdrawn'
-import { dailyHeadingScope, pendingVenue } from './uncertainFacts'
+import { dailyHeadingScope } from './uncertainFacts'
+import { attachAttribute, holdForReview, inlineAttribute, pendingAttribute, pendingEvent, tentativeClock } from './timingNotes'
 import { correctionClauses, effectiveDates, implicitDeadline } from './dateCorrection'
 import { linkedClauses, readLinkedAction } from './linkedActions'
 import { completedStatement, scopedSubmission, submissionAudience, candidateAudience, conditionPattern, isPremise, isBackground, optionalPattern, readAction, type LocalAction } from './localActions'
@@ -26,7 +27,7 @@ export interface ScopedAction extends LocalAction {
   quote: string
   conditional: boolean
   optional: boolean
-  times: LocalTimeMatch[]
+  times: (LocalTimeMatch & { proposed?: boolean })[]
   venueNote?: string
   previousDates?: string[]
   reviewWithdrawal?: boolean
@@ -166,11 +167,16 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       pending = []
       procedure = undefined
     }
-    if (previous?.kind === 'event' && !previous.location && lastEnd === piece.start - piece.breakBefore.length
-      && /^[，,]$/u.test(piece.breakBefore) && pendingVenue.test(line)) {
-      previous.venueNote = line
-      previous.quote = source.slice(lastStart, piece.end).trim()
-      continue
+    if (previous && !removed.has(previous) && lastEnd === piece.start - piece.breakBefore.length
+      && /^[，,]$/u.test(piece.breakBefore) && piece.end - lastStart <= 500) {
+      const field = pendingAttribute(line, previous)
+      if (field) {
+        attachAttribute(previous, field)
+        previous.quote = source.slice(lastStart, piece.end).trim()
+        lastEnd = piece.end
+        if (field.timing) priorDate = undefined
+        continue
+      }
     }
     const label = labeledRoute(line, previous?.channel)
     if (label) {
@@ -183,8 +189,10 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       }
       continue
     }
-    const allTimes = extractLocalTimes(piece.text, referenceTime, zone, priorDate)
-    const route = deliveryRoute(piece.subjectText ?? line, withoutTimes(piece.subjectText ?? piece.text, allTimes))
+    const inline = piece.subjectText ? undefined : inlineAttribute(piece.text)
+    const body = inline?.body ?? piece.text
+    const allTimes = extractLocalTimes(body, referenceTime, zone, priorDate)
+    const route = deliveryRoute(piece.subjectText ?? body.trim(), withoutTimes(piece.subjectText ?? body, allTimes))
     const channel = piece.revisedChannel ?? (route.name ? { name: route.name, quote: line } : undefined)
     let text = route.text
     text = text.replace(/^(?:报名|提交|申请|答辩)(?:之)?前(?=请|须|应|需|先|务必)/u, '')
@@ -223,11 +231,14 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const times = status ? allTimes.filter(time => time.start > piece.text.indexOf(status.boundary)) : allTimes
     const { current, previousDates } = effectiveDates(piece.text, applyHeading(piece.text, times, piece.breakBefore), piece.withdrawn)
     if (piece.oldNote) previousDates.push(piece.oldNote)
-    if (times.length) priorDate = current.at(-1)?.normalizedValue?.slice(0, 10)
-    const active = current.map(time => ({
+    const provisional = tentativeClock(body, current)
+    if (times.length) priorDate = provisional || inline?.timing ? undefined : current.at(-1)?.normalizedValue?.slice(0, 10)
+    if (provisional) text = text.replace(/^(?:拟于|暂定(?:于|为)?)/u, '')
+    const resolved = current.map(time => ({
       ...time, ...(!time.normalizedValue && sameDayClocks.get(piece.start + time.start)),
       rawText: time.rawText + (piece.text.slice(time.end).match(/^\s*(?:之前|前)/u)?.[0] ?? ''),
     }))
+    const active = provisional ? resolved.map(holdForReview) : resolved
     if (isBackground(text)) {
       if (previous && /^[，,]$/u.test(piece.breakBefore) && lastEnd === piece.start - piece.breakBefore.length) {
         const end = piece.end + (/^[？?]$/u.test(source[piece.end]) ? 1 : 0)
@@ -332,6 +343,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       || previous?.kind === 'task' && /^(?:携带|带|带上|出示)$/u.test(previous.verb) && items.length - sentenceAt >= 2 && items.at(-2)?.kind === 'event')
     function resolveAction(): LocalAction | null {
       if (piece.response) return piece.response.action
+      const delayed = !active.length && pendingEvent(text, source, piece.end, inline?.timing)
+      if (delayed) return delayed
       if (bound) return { kind: 'task', verb: bound.verb, object: bound.object, title: bound.verb + bound.object, inferred: bound.inferred }
       if (procedureDeadline && procedure) {
         const verb = text.includes('办结') ? '办结' : '办理'
@@ -390,6 +403,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       ...(ordered && action.kind === 'task' ? { after: { quote: previous.quote, title: previous.title } } : {}),
       optional, conditional, materials: [], ...(previousDates.length ? { previousDates } : {}),
     }
+    if (inline) attachAttribute(item, inline)
     if (action.kind === 'task') {
       const matchesProcedure = !procedure || action.object.includes(procedure.subject)
       item.materials = piece.response ? [] : bound

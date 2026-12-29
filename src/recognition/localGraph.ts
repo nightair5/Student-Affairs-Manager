@@ -1,3 +1,4 @@
+import { clockConflict, holdForReview } from './timingNotes'
 import { implicitRequirements } from './implicitRequirements'
 import type { WithdrawalNote } from './withdrawn'
 import { distinctActions } from './repeatedActions'
@@ -87,8 +88,10 @@ export function localGraph(input: RecognitionInput) {
     const range = action.times.length === 2 && action.times[1].isRangeEnd
     const conflict = action.times.length > 1 && !range
     const timePointTempIds: string[] = []
+    const problem = clockConflict(action.quote, input.timezone, isEvent, range)
     const mentions = !isEvent && range ? action.times.slice(1) : action.times.slice(0, 2)
-    for (const [index, time] of mentions.entries()) {
+    for (const [index, original] of mentions.entries()) {
+      const time = problem ? holdForReview(original) : original
       const tempId = 'time-' + (timePoints.length + 1)
       const needsConfirmation = conflict || time.needsConfirmation
       const timeEvidence = time.calendarEvidence ? [...new Set([...evidenceIds, cite(time.calendarEvidence)])] : evidenceIds
@@ -102,7 +105,17 @@ export function localGraph(input: RecognitionInput) {
         evidenceIds: timeEvidence,
         confidence: needsConfirmation ? 0.4 : 0.9,
       })
-      if (needsConfirmation) timeQuestion(time, action.title, isEvent, timeEvidence, ambiguities)
+      if (problem) {
+        if (index === 0) ambiguities.push({
+          id: 'ambiguity-' + (ambiguities.length + 1), field: '时间含义', options: [], evidenceIds: timeEvidence,
+          message: '“' + action.title + '”' + problem,
+        })
+      } else if (original.proposed) {
+        ambiguities.push({
+          id: 'ambiguity-' + (ambiguities.length + 1), field: '暂定时间', options: [], evidenceIds: timeEvidence,
+          message: '“' + action.title + '”的“' + time.rawText + '”尚未确定，请核对后采用。',
+        })
+      } else if (needsConfirmation) timeQuestion(time, action.title, isEvent, timeEvidence, ambiguities)
     }
     if (isEvent) {
       if (action.venueNote) ambiguities.push({
@@ -113,7 +126,7 @@ export function localGraph(input: RecognitionInput) {
         tempId: 'event-' + (events.length + 1), title: action.title, description: action.quote.slice(0, 500),
         location: action.location ?? null, evidenceIds, startTimePointTempId: timePointTempIds[0] ?? null,
         endTimePointTempId: range ? timePointTempIds[1] : null, confidence: 0.8, inferenceLevel,
-        selected: selected && mentions.length > 0 && !conflict && mentions.every(time => !time.needsConfirmation),
+        selected: selected && !problem && mentions.length > 0 && !conflict && mentions.every(time => !time.needsConfirmation),
       })
       continue
     }

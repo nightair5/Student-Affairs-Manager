@@ -1,5 +1,4 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { DraftReviewPanel } from './components/DraftReviewPanel'
 import { OnboardingGuide } from './components/OnboardingGuide'
 import { PageLoadBoundary, PanelLoadBoundary } from './components/PageLoadBoundary'
 import { Sidebar } from './components/Sidebar'
@@ -46,6 +45,7 @@ import {
 } from './lib/workspace'
 import type { CourseBlock, Event, ExtractionDraft, IntegrationState, KnowledgeSettings, MigrationRecord, PageId, ParsedSuggestion, Project, RecognitionFeedbackRecord, Source, Task, WorkPackage, WorkspaceData } from './types'
 
+const DraftReviewPanel = lazy(() => import('./components/DraftReviewPanel').then(module => ({ default: module.DraftReviewPanel })))
 const IntakePanel = lazy(() => import('./components/IntakePanel').then(module => ({ default: module.IntakePanel })))
 const TaskDetailPanel = lazy(() => import('./components/TaskDetailPanel').then(module => ({ default: module.TaskDetailPanel })))
 
@@ -867,6 +867,7 @@ function App() {
         </PanelLoadBoundary>
       )}
       {selectedDraft && (
+        <PanelLoadBoundary key={selectedDraft.id} label="确认面板" onClose={() => { if (!submitting.current) setSelectedDraftId(null) }}>
         <DraftReviewPanel
           draft={selectedDraft}
           savedEvents={events}
@@ -932,6 +933,7 @@ function App() {
           onSplitTask={(itemId) => handleSplitDraftItem(selectedDraft.id, itemId)}
           onMergeTask={(sourceItemId, targetItemId) => handleMergeDraftItems(selectedDraft.id, sourceItemId, targetItemId)}
         />
+        </PanelLoadBoundary>
       )}
       {selectedTask && (
         <PanelLoadBoundary key={selectedTask.id} label="任务详情" onClose={() => setSelectedTaskId(null)}>

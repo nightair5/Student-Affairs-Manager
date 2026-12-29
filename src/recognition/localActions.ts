@@ -106,6 +106,7 @@ function event(text: string): LocalAction | null {
   const venue = text.match(/(?:在|到|赴|去)([^，；：]{1,24}?)(?=参加|出席|举行|召开|集合|陈述|开会|$)/u)?.[1]
     ?? text.match(/(?:^|在|到|赴|去)([\p{Script=Han}]{0,6}(?:楼|厅|馆|门|机房)[A-Za-z0-9]*)/u)?.[1]
   const cleaned = (venue ? text.replace(venue, '') : text)
+    .replace(/^(?:原定)?(?:于)?的/u, '')
     .replace(/^.*?(?=参加|出席)/u, '').replace(/^(?:在|到|赴|去|有|开|再|进行|做|还有|暂定)+/u, '')
     .replace(/(?:原定|定|安排|时间|在|于|举行|召开|从|由|的|至|为|现|暂定|延期|调整|更正|改到|改至|改为|[:：\s])+$/u, '')
   const name = cleaned.match(/^(?:参加|出席).+$/u)?.[0] ?? cleaned.match(new RegExp('^.{0,24}?' + '(?:' + eventNoun.source + ')', 'u'))?.[0]

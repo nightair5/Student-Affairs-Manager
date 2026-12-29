@@ -13,13 +13,14 @@ type ReadTimes = (value: string) => LocalTimeMatch[]
 const delayed = /(?:延期|推迟|延后|延迟|提前)(?:了|啦)?$/u
 const withdrawn = /^(?:目前|现已|现|现在|已经)?(?:延期|推迟|延后|延迟)(?:了|啦)?$/u
 const oldLead = /^(?:原定|原来|之前|此前|原截止时间|原收件日)(?:于|为|是)?[：:]?(?:前)?$/u
-const replacement = revisionPattern.source + '|延(?:后|迟)(?:至|到)'
+const confirmed = /(?:最终|现已|现)(?:确)?定(?:为|于|在)/u
+const replacement = revisionPattern.source + '|延(?:后|迟)(?:至|到)|' + confirmed.source
 const markerPattern = new RegExp(replacement, 'gu')
 const continuation = new RegExp('^(?:目前|现已|现|现在|再次|又|再|后|最终|截止时间|日期|时间)?(?:' + replacement + ')[：:]?(?:之前|前|了)?$', 'u')
 const adjacent = (piece?: Clause) => piece && /^[，,][ \t]*$/u.test(piece.breakBefore)
 
-/** A date-only follow-up belongs to the immediately preceding subject. Never
- * look back past intervening statements or into another sentence. */
+/** Only a subjectless confirmation can complete an adjacent tentative date
+ * across a full stop. Never search backwards across unrelated statements. */
 export function correctionClauses<T extends Clause>(source: string, pieces: T[], readTimes: ReadTimes,
   withoutTimes: (text: string, times: LocalTimeMatch[]) => string) {
   const result: Array<T & { subjectText?: string; revisedChannel?: DeliveryChannel; withdrawn?: boolean; oldNote?: string }> = []
@@ -27,6 +28,16 @@ export function correctionClauses<T extends Clause>(source: string, pieces: T[],
     const first = pieces[i]
     const next = pieces[i + 1]
     const postponed = delayed.test(first.text.trim())
+    if (next && /^[，,。][ \t]*$/u.test(next.breakBefore) && next.end - first.start <= 450
+      && /暂定|拟于|原定/u.test(first.text) && !isBackground(first.text) && confirmed.test(next.text)) {
+      const current = readTimes(next.text)
+      const label = withoutTimes(next.text, current)
+      if (current.length === 1 && readTimes(first.text).length === 1 && label.match(confirmed)?.[0] === label) {
+        result.push({ ...first, text: source.slice(first.start, next.end), end: next.end, subjectText: first.text })
+        i++
+        continue
+      }
+    }
     if (!adjacent(next) || isBackground(first.text)) { result.push(first); continue }
     const retiredTime = /^(?:原定时间|原截止时间|原时间)(?:已经|已)?作废$/u.test(next.text.trim())
     const change = retiredTime || postponed || revisionPattern.test(first.text) || revisionPattern.test(next.text)
@@ -77,7 +88,9 @@ export function correctionClauses<T extends Clause>(source: string, pieces: T[],
  * have moved earlier. An old date survives only as text for the review note. */
 export function effectiveDates(text: string, times: LocalTimeMatch[], cancelled?: boolean) {
   let index = 0
-  if (cancelled) index = times.length
+  // A dated event can itself end in a withdrawal, without a second clause.
+  const retired = times.length && delayed.test(text.trim()) && !/(?:不|未|无须|无需|不再|不会|没有|是否|可能|或将|申请|如|若)[^，,。；;]{0,16}(?:延期|延后|延迟|推迟|提前)/u.test(text)
+  if (cancelled || retired) index = times.length
   else for (const marker of text.matchAll(markerPattern)) {
     const end = marker.index + marker[0].length
     let next = index

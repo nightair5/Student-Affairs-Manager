@@ -2,6 +2,7 @@ import { AlertTriangle, Check, CheckCheck, Clock3, FileText, FolderTree, ListChe
 import { useId, useRef, useState } from 'react'
 import { daySchedule, reviewTimeReasons } from '../recognition/daySchedule'
 import { DayScheduleEditor } from './DayScheduleEditor'
+import { previewTentativeTime } from '../recognition/tentativeTime'
 import { ReplyDeadlineEditor } from './ReplyDeadlineEditor'
 import { useDialogFocusTrap } from '../lib/useDialogFocusTrap'
 import type { DraftItem, Event, ExtractionDraft, InferenceLevel, ParsedSuggestion, Project, RecognitionFeedbackRecord, Source, TaskCategory } from '../types'
@@ -139,7 +140,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
   const pendingEvidence = new Set([...pendingPoints, ...remainingEvents].flatMap(item => item.evidenceIds))
   const notes = recognition?.ambiguities.filter(note => note.field === '取消说明' || note.field === '办理材料' ||
     note.field === '提交渠道' && note.evidenceIds.some(id => channelEvidence.has(id)) ||
-    note.field === '日程月份' && pendingPoints.some(point => point.needsConfirmation
+    ['日程月份', '暂定时间', '时间含义'].includes(note.field) && pendingPoints.some(point => point.needsConfirmation
       && point.evidenceIds.some(id => note.evidenceIds.includes(id))) ||
     ['原截止时间', '原活动时间', '活动地点', '会前材料', '结果公布时间', '结果发布时间'].includes(note.field)
     && (!/^结果/u.test(note.field) || pendingPoints.some(point => point.type === 'result_announcement'
@@ -268,6 +269,20 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
                 return <div key={point.tempId} className="reply-release">
                   <strong>结果公布 · {deadlineLabel(point.normalizedValue, point.timezone)}</strong>
                   <small>手动填写，仅保留在草稿。原文写的是“{point.rawText}”。</small>
+                </div>
+              }
+              const preview = previewTentativeTime(draft, scheduleSource, point.tempId)
+              if (preview && (preview.kind === 'event' ? preview.eventId === event?.tempId
+                : matches.some(item => item.id === preview.itemId))) {
+                const label = preview.value.replace('T', ' ')
+                return <div key={point.tempId} className="reply-release">
+                  <strong>{timeLabels[point.type]} · {owner}</strong>
+                  <small>原文暂定为“{preview.rawText}”。核实后可填入草稿，{preview.kind === 'event' ? '仍需勾选活动。' : '确认后才会保存为截止时间。'}</small>
+                  <button type="button" className="text-button" onClick={() => setActiveEvidence(preview.quote)}>定位时间依据</button>
+                  <button type="button" className="text-button" disabled={confirming}
+                    onClick={() => preview.kind === 'event'
+                      ? onEventTime(preview.eventId, preview.endpoint, preview.value)
+                      : onUpdate(preview.itemId, { deadline: preview.value })}>已核实，采用 {label}（{preview.timezone}）</button>
                 </div>
               }
               return <label key={point.tempId}>
