@@ -1,7 +1,7 @@
 import { isDateOnly, parseBusinessDateTime, resolveWorkspaceTimeZone } from '../lib/timeSemantics'
 import { updateDraftItem } from '../lib/workspace'
 import type { DraftItem, ExtractionDraft, ParsedSuggestion } from '../types'
-import { isDeadline, materialChoices, reviewTaskTimePoints, tasksOf } from './reviewFacts'
+import { isDeadline, materialChoices, reviewTaskTimePoints, reviewTitle, tasksOf } from './reviewFacts'
 import { isRecognitionResult } from './schema'
 import type { RecognitionResult, TaskSuggestionV2, TimePointSuggestionV2 } from './types'
 
@@ -125,6 +125,9 @@ export function updateReviewItem(
   const item = draft.items.find((candidate) => candidate.id === itemId)
   if (!item || item.status === '已确认' || status === '已确认' || draft.workflowStatus === 'archived') return draft
   if (item.status === '已拒绝') return status === '待确认' ? updateDraftItem(draft, itemId, {}, status, now) : draft
+  if (patch.title !== undefined && patch.nextAction === undefined) {
+    patch = { ...patch, ...reviewTitle(item, patch.title) }
+  }
   const source = draft.recognitionResult
   if (!source || (patch.materials === undefined && patch.deadline === undefined && patch.priority === undefined)) {
     return updateDraftItem(draft, itemId, patch, status, now)

@@ -7,6 +7,30 @@ export function isReviewPlaceholder(item: DraftItem) {
   return item.suggestion.title.trim() === reviewPlaceholder
 }
 
+// Equality may be incidental when a user types through their own next
+// action. Look back only to the last change of either field, ignoring status,
+// split records and older history that has no suggestion snapshot.
+function followsTitle(item: DraftItem) {
+  const { title, nextAction, id } = item.suggestion
+  if (title !== nextAction) return false
+  const history = item.history ?? []
+  for (let index = history.length - 1; index >= 0; index--) {
+    const entry = history[index]
+    if (entry.action !== 'updated' || entry.field !== '识别建议' || entry.entityId !== item.id) continue
+    let before: unknown
+    try { before = JSON.parse(entry.before) } catch { continue }
+    if (!before || typeof before !== 'object' || !('id' in before) || before.id !== id
+      || !('title' in before) || typeof before.title !== 'string'
+      || !('nextAction' in before) || typeof before.nextAction !== 'string') continue
+    if (before.title !== title || before.nextAction !== nextAction) return before.title === before.nextAction
+  }
+  return true
+}
+
+export function reviewTitle(item: DraftItem, title: string) {
+  return followsTitle(item) ? { title, nextAction: title } : { title }
+}
+
 export function tasksOf(result: RecognitionResult) {
   return [
     ...result.standaloneTasks,

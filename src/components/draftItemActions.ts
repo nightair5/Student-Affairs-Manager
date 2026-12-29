@@ -2,7 +2,7 @@ import type { ExtractionDraft, ParsedSuggestion, RecognitionFeedbackRecord } fro
 import { materialInputError } from './reviewMaterialInput'
 import { resolveMaterialRename, type MaterialRename } from '../recognition/materialRename'
 import { updateReviewItem } from '../recognition/reviewEdits'
-import { isReviewPlaceholder, mergeReviewIssue, mergeReviewItems, splitReviewIssue, splitReviewItem } from '../recognition/reviewStructure'
+import { mergeReviewIssue, mergeReviewItems, splitReviewIssue, splitReviewItem } from '../recognition/reviewStructure'
 
 type ItemFeedback = Pick<RecognitionFeedbackRecord, 'action' | 'originalKind' | 'correctedKind'>
 
@@ -22,17 +22,15 @@ export function draftItemActions(draft: ExtractionDraft, onEditItem: DraftItemBi
     }
     const item = draft.items.find(candidate => candidate.id === itemId)
     if (!item) return false
-    const changes = patch.title && (isReviewPlaceholder(item) || item.suggestion.nextAction === item.suggestion.title)
-      ? { nextAction: patch.title, ...patch } : patch
     const now = new Date().toISOString()
-    const edited = updateReviewItem(draft, itemId, changes, status, now)
-    if (edited === draft && !status && Object.entries(changes).some(([field, value]) => item.suggestion[field as keyof ParsedSuggestion] !== value)) {
+    const edited = updateReviewItem(draft, itemId, patch, status, now)
+    if (edited === draft && !status && Object.entries(patch).some(([field, value]) => item.suggestion[field as keyof ParsedSuggestion] !== value)) {
       notify({ text: '修改超出识别建议的容量，当前内容已保留，请缩短后再试。' })
       return false
     }
     const rejected = status === '已拒绝'
     const fields = Object.keys(patch)
-    onEditItem(current => updateReviewItem(current, itemId, changes, status, now), fields.length || rejected ? {
+    onEditItem(current => updateReviewItem(current, itemId, patch, status, now), fields.length || rejected ? {
       originalKind: 'task:' + itemId,
       correctedKind: rejected ? 'rejected' : 'fields:' + fields.sort().join(','),
       action: rejected ? 'rejected' : 'modified',

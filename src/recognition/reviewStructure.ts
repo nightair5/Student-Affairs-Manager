@@ -2,6 +2,7 @@ import { updateDraftItem } from '../lib/workspace'
 import type { DraftItem, ExtractionDraft } from '../types'
 import { readAction } from './localActions'
 import { isDeadline, isReviewPlaceholder, reviewPlaceholder, reviewTaskTimePoints, tasksOf } from './reviewSelection'
+import { reviewTitle } from './reviewFacts'
 import { isRecognitionResult } from './schema'
 import type { RecognitionResult, TaskSuggestionV2 } from './types'
 
@@ -115,7 +116,7 @@ function prepareSplit(draft: ExtractionDraft, itemId: string, now: string): Extr
   group.splice(group.indexOf(task) + 1, 0, second)
   if (!isRecognitionResult(result)) return tooLarge
   const first = parts ? updateDraftItem(draft, itemId, {
-    title: task.title, nextAction: task.title, materials: item.suggestion.materials.filter(name => !moved.has(name)),
+    ...reviewTitle(item, task.title), materials: item.suggestion.materials.filter(name => !moved.has(name)),
   }, undefined, now) : draft
   const added = record({
     id: item.id + '-split-' + serial, status: '待确认', updatedAt: now,

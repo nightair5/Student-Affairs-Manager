@@ -21,10 +21,91 @@ function setup() {
     current = apply(current)
     if (record) feedback.push(record)
   }, note => notices.push(note))
-  return { bind, read: () => current, id: current.items[0].id, feedback, notices }
+  function reopen() { current = JSON.parse(JSON.stringify(current)) as ExtractionDraft }
+  return { bind, read: () => current, reopen, id: current.items[0].id, feedback, notices }
 }
 
 describe('review actions in the lazy panel', () => {
+  it('清空后重开草稿，原来跟随标题的动作继续同步', () => {
+    const { bind, read, id, reopen } = setup()
+    const original = read().items[0].suggestion
+    expect(original.nextAction).toBe(original.title)
+    bind().onUpdate(id, { title: '' })
+    reopen()
+    bind().onUpdate(id, { title: '上传申请材料' })
+    expect(read().items[0].suggestion).toMatchObject({ title: '上传申请材料', nextAction: '上传申请材料' })
+    expect(read().items[0].history?.map(h => h.after)).toEqual([
+      expect.stringContaining('"nextAction":""'), expect.stringContaining('"nextAction":"上传申请材料"'),
+    ])
+  })
+
+  it('同一次渲染先改动作后改标题，不得覆盖最新手改', () => {
+    const { bind, read, id } = setup()
+    const panel = bind()
+    panel.onUpdate(id, { nextAction: '先核对报送渠道' })
+    panel.onUpdate(id, { title: '打印申请材料' })
+    expect(read().items[0].suggestion).toMatchObject({ title: '打印申请材料', nextAction: '先核对报送渠道' })
+  })
+
+  it('显式提交的动作优先，改名、拒绝及撤销后仍可读回', () => {
+    const { bind, read, id, notices, reopen } = setup()
+    const panel = bind()
+    panel.onUpdate(id, { title: '上传材料', nextAction: '先核对申请人信息' })
+    panel.onUpdate(id, { title: '' })
+    panel.onUpdate(id, { title: '上传材料清单' })
+    bind().onReject(id)
+    notices.at(-1)?.undo?.()
+    reopen()
+    expect(read().items[0]).toMatchObject({ status: '待确认', suggestion: { title: '上传材料清单', nextAction: '先核对申请人信息' } })
+  })
+
+  it('补充步骤先改下一步，再改名时保留人工动作', () => {
+    const { bind, read, id, reopen } = setup()
+    bind().onSplitTask(id)
+    bind().onSplitTask(read().items[1].id)
+    const addition = read().items[2]
+    expect(addition.suggestion.title).toBe('补充步骤（请编辑）')
+    bind().onUpdate(addition.id, { nextAction: '核对回执号码' })
+    reopen()
+    bind().onUpdate(addition.id, { title: '保存回执' })
+    expect(read().items[2].suggestion).toMatchObject({ title: '保存回执', nextAction: '核对回执号码' })
+  })
+
+  it('同批连续输入标题，在动作未手改时跟随最新文字', () => {
+    const { bind, read, id } = setup()
+    const panel = bind()
+    for (const title of ['', '上', '上传', '上传申请表']) panel.onUpdate(id, { title })
+    expect(read().items[0].suggestion).toMatchObject({ title: '上传申请表', nextAction: '上传申请表' })
+  })
+
+  it('标题输入中途与手改动作相同，不得重新绑定', () => {
+    const { bind, read, id, reopen } = setup()
+    bind().onUpdate(id, { nextAction: '打印' })
+    bind().onUpdate(id, { title: '打印' })
+    bind().onUpdate(id, { priority: '高' })
+    reopen()
+    bind().onUpdate(id, { title: '打印交流材料' })
+    expect(read().items[0].suggestion).toMatchObject({ title: '打印交流材料', nextAction: '打印' })
+  })
+
+  it('拆分原有任务保留手改动作，新拆出的任务使用自身标题', () => {
+    const { bind, read, id, reopen } = setup()
+    bind().onUpdate(id, { nextAction: '给申请人打电话' })
+    reopen()
+    bind().onSplitTask(id)
+    expect(read().items.map(i => [i.suggestion.title, i.suggestion.nextAction])).toEqual([
+      ['提交报名表', '给申请人打电话'], ['提交授权书', '提交授权书'],
+    ])
+  })
+
+  it('标题和动作都为空时，手动清空的动作不会被推断为跟随', () => {
+    const { bind, read, id } = setup()
+    bind().onUpdate(id, { nextAction: '' })
+    bind().onUpdate(id, { title: '' })
+    bind().onUpdate(id, { title: '修改材料' })
+    expect(read().items[0].suggestion.nextAction).toBe('')
+  })
+
   it('applies rapid changes and undo to the latest draft while preserving the original', () => {
     const { bind, read, id, notices, feedback } = setup()
     const original = read()
