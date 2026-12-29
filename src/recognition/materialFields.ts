@@ -1,3 +1,4 @@
+import { isFormPreparation, isOptionalEndorsement } from './formEndorsement'
 import { canRoute, labeledRoute } from './deliveryChannel'
 import { conditionPattern, namedForm, optionalPattern } from './localActions'
 import { roleHeading } from './noticeActor'
@@ -89,15 +90,15 @@ function enclosureOwner(items: ScopedAction[], subject: string) {
 }
 
 // A repeated document name is unambiguous only along one explicit
-// fill → optional printing and signing → submit chain. Separate hand-ins must stay unresolved.
+// fill → preparation → submit chain. Separate hand-ins must stay unresolved.
 function namedOwners(items: ScopedAction[], subject: string) {
   const matches = items.filter(item => item.object === subject || item.materials.some(m => m.name === subject))
   const last = matches.at(-1)
   if (matches.length < 2 || !last || !canRoute(last) || !namedForm(subject)
     || !/^(?:填写|填报)$/u.test(matches[0].verb)
-    || matches.length > 4 || matches.slice(1, -1).some(step => !['打印', '签署'].includes(step.verb))) return matches
+    || matches.length > 5 || matches.slice(1, -1).some(step => !isFormPreparation(step.verb))) return matches
   for (const [i, step] of matches.entries()) {
-    if (step.object !== subject || step.optional || step.conditional || step.inferred || step.reviewWithdrawal
+    if (step.object !== subject || step.optional && !isOptionalEndorsement(step) || step.conditional || step.inferred || step.reviewWithdrawal
       || step.stage !== last.stage || step.roleQuote !== last.roleQuote) return matches
     if (i && (step.after?.title !== matches[i - 1].title || step.after.quote !== matches[i - 1].quote
       || items[items.indexOf(step) - 1] !== matches[i - 1])) return matches

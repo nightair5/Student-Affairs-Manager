@@ -1,3 +1,4 @@
+import { withdrawnEndorsement } from './formEndorsement'
 import { effectiveDates } from './dateCorrection'
 import { sameDeliveryVerb } from './deliveryEmphasis'
 import { revisionPattern, startingDelivery } from './localActions'
@@ -50,7 +51,7 @@ export function restrictionAfter(source: string, start: number, cursor: number, 
   const tail = rest[1].trim().replace(/^上述/u, '以上')
   const action = tail.startsWith(name) ? tail.slice(name.length) : tail.endsWith(name) ? tail.slice(0, -name.length) : tail
   const waiver = /^(?:暂不|无需|无须|不必|不用|可不|不再)(提交|上交|递交|报送|上传|交回|交付|补交|交|打印|填写|填报|(?:本人)?签字|签署|签名)(?:[至到](.{2,48}))?$/u.exec(action)
-  const waived = waiver?.[1].replace(/^(?:本人签字|签字|签名)$/u, '签署')
+  const waived = withdrawnEndorsement(action) || waiver?.[1].replace(/^(?:本人签字|签字|签名)$/u, '签署')
   const restricted = waived
     || /^以上(?:均|都)?(?:已经|已)?(?:取消|作废|撤销)$/u.test(tail)
     || hasFields && /^(?:改为|更正为|现改为)/u.test(tail)

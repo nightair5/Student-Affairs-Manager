@@ -1,5 +1,6 @@
 import { conditionPattern, endingFill, fillVerb, isBackground, namedForm, startingDelivery, optionalPattern, readAction, type LocalAction } from './localActions'
 import { requirementEnd, restrictionAfter } from './formChanges'
+import { isFormPreparation, requestEndorsement } from './formEndorsement'
 import { deliveryRoute } from './deliveryChannel'
 import { singleDelivery } from './deliveryEmphasis'
 import { materialName } from './materialGroups'
@@ -106,15 +107,16 @@ export function earlierForms(source: string, readTimes: (s: string) => LocalTime
 // Follow only contiguous, individually dated preparation steps for one form.
 // Each predecessor must be proven by its title and exact source span.
 export function formPreparations(chain: ScopedAction[], separator: string, removed: Set<ScopedAction>) {
-  if (chain.length < 2 || chain.length > 3 || !/^[，,]$/u.test(separator)) return
+  if (chain.length < 2 || chain.length > 4 || !/^[，,]$/u.test(separator)) return
   const [fill] = chain
   if (!endingFill.test(fill.verb) || !singleDelivery(fill) || chain.some(t => removed.has(t) || t.reviewWithdrawal)) return
   const completed = new Set<string>()
   for (const [index, current] of chain.slice(1).entries()) {
     const prior = chain[index]
-    if (!['打印', '签署'].includes(current.verb) || current.object !== fill.object || current.stage !== fill.stage
+    if (!isFormPreparation(current.verb) || current.object !== fill.object || current.stage !== fill.stage
       || current.after?.title !== prior.title || current.after.quote !== prior.quote || !current.quote.startsWith(prior.quote)
-      || !singleDelivery({ ...current, after: undefined }) || completed.has(current.verb)) return
+      || !singleDelivery({ ...current, after: undefined, optional: false }) || completed.has(current.verb)) return
+    if (current.optional && (current !== chain.at(-1) || !current.verb.startsWith('请'))) return
     completed.add(current.verb)
     if (current.combinedVerb?.includes('打印')) completed.add('打印')
   }
@@ -146,7 +148,8 @@ function canPassForm(first: ScopedAction, intermediate: boolean) {
 // A separate date belongs to the hand-in, never to the earlier fill-in.
 export function formHandoff(first: ScopedAction, text: string, join: string, times: ScopedAction['times'],
   body: string, preparations: ReadonlySet<string> | undefined, channel?: string) {
-  if (times.length > 1 || !canPassForm(first, !!preparations)) return
+  const optionalStep = !!preparations && first.optional
+  if (times.length > 1 || !canPassForm(optionalStep ? { ...first, optional: false } : first, !!preparations)) return
   const tail = withoutDestination(text, channel)
   const [a] = first.times
   const [b] = times
@@ -156,21 +159,24 @@ export function formHandoff(first: ScopedAction, text: string, join: string, tim
   const predicate = tail.replace(/^并(?:且|同时)?/u, '').replace(stepPrefix, '')
   const statement = clock?.rawText.startsWith('当天') ? predicate.replace(/^当天(?:之?前)?/u, '') : predicate
   const bare = statement.endsWith(first.object) ? statement.slice(0, -first.object.length) : statement
+  const endorsement = channel ? undefined : requestEndorsement(statement, first.object)
+  if (endorsement && preparations?.has(endorsement.verb)) return
   const print = !channel && !preparations?.has('打印') && bare === '打印'
   const sign = !channel && !preparations?.has('签署')
     && /^(?:打印并)?(?:由?本人)?(?:手写)?(?:签字(?:确认)?|签名|签署)(?:并打印)?$/u.test(bare)
   if (sign && bare.includes('打印') && (preparations?.has('打印') || bare.indexOf('打印') !== bare.lastIndexOf('打印'))) return
   const moved = /^[把将]/u.test(statement) && statement.slice(1).startsWith(first.object)
   const match = startingDelivery.exec(moved ? statement.slice(first.object.length + 1) : statement)
-  if (!print && !sign && (!match || match[2] && (moved || match[2] !== first.object))) return
+  if (optionalStep && (print || sign || endorsement)) return
+  if (!print && !sign && !endorsement && (!match || match[2] && (moved || match[2] !== first.object))) return
   const verb = sign ? '签署' : moved && channel && match?.[1] === '交' ? '提交' : match?.[1] ?? '打印'
   // Each separate preparation needs its own ordered deadline.
-  if (!pendingYear && (print || sign || preparations) && (!a?.normalizedValue || !b?.normalizedValue || a.normalizedValue >= b.normalizedValue
+  if (!pendingYear && (print || sign || endorsement || preparations) && (!a?.normalizedValue || !b?.normalizedValue || a.normalizedValue >= b.normalizedValue
     || a.normalizedValue.slice(0, 10) === b.normalizedValue.slice(0, 10) && (!a.hasClock || !b.hasClock))) return
   const shared = !b ? !a || join.startsWith('并') : !clock && !!a?.normalizedValue && a.normalizedValue === b.normalizedValue
   if (!pendingYear && b && !clock && (!b.normalizedValue || a?.normalizedValue && b.normalizedValue < a.normalizedValue)) return
   const combinedVerb = sign && bare.includes('打印') ? (bare.startsWith('打印') ? '打印并签署' : '签署并打印') : undefined
-  const action: LocalAction = { kind: 'task', verb, object: first.object, combinedVerb, title: (combinedVerb ?? verb) + first.object }
+  const action: LocalAction = endorsement ?? { kind: 'task', verb, object: first.object, combinedVerb, title: (combinedVerb ?? verb) + first.object }
   const format = sign && bare.includes('手写') ? bare.slice(bare.indexOf('手写')).replace(/并打印$/u, '') : undefined
   return { action, shared, clock, format }
 }
