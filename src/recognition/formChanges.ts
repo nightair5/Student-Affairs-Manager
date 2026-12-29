@@ -1,0 +1,127 @@
+import { effectiveDates } from './dateCorrection'
+import { sameDeliveryVerb } from './deliveryEmphasis'
+import { revisionPattern, startingDelivery } from './localActions'
+import type { LocalTimeMatch } from './localTime'
+import type { ScopedAction } from './noticeScope'
+import { holdForReview } from './timingNotes'
+import type { WithdrawalNote } from './withdrawn'
+
+// Only step across clauses already attributed to this submission. Inspect
+// the following clause separately so a later correction still blocks it.
+export function requirementEnd(item: ScopedAction, source: string, start: number, end: number) {
+  const [primary, ...extra] = item.materials
+  const fields = new Set(primary.fieldQuotes ?? [])
+  for (const file of extra) {
+    if (file.choice || file.conditional || !file.quote.includes(file.name)
+      || !/^(?:另附|须附|需附|附上|随表附|并附|请附|一并附)/u.test(file.quote)) return
+    fields.add(file.quote)
+  }
+  let cursor = end
+  for (const part of source.slice(end, end + 245).matchAll(/[，,]([^，,。；;！!？?\r\n]+)/gu)) {
+    if (end + part.index !== cursor) break
+    const clause = part[1].trim()
+    const counted = primary.quantity && primary.quote.endsWith(part[0].trimEnd()) && /^一式.+份$/u.test(clause)
+    if (!counted && !fields.has(clause)) break
+    cursor += part[0].length
+  }
+  if (cursor - start > 430 || extra.some(file => !source.slice(end, cursor).includes(file.quote))) return
+  return cursor
+}
+
+// Distinguish a waiver for one action from a restriction on the whole
+// sequence. The same document can still be due when no signature is needed.
+export function restrictionAfter(source: string, start: number, cursor: number, name: string, hasFields = false) {
+  const rest = /^(?:[，,]|[。；;]\s*(?=以上|上述))\s*([^，,。；;！？!?\r\n]{1,60})/u.exec(source.slice(cursor, cursor + 64))
+  if (!rest) return
+  const tail = rest[1].trim().replace(/^上述/u, '以上')
+  const action = tail.startsWith(name) ? tail.slice(name.length) : tail.endsWith(name) ? tail.slice(0, -name.length) : tail
+  const waived = /^(?:暂不|无需|无须|不必|不用|可不|不再)(提交|上交|递交|报送|上传|交|打印|填写|填报)$/u.exec(action)?.[1]
+  const restricted = waived
+    || /^以上(?:均|都)?(?:已经|已)?(?:取消|作废|撤销)$/u.test(tail)
+    || hasFields && /^(?:改为|更正为|现改为)/u.test(tail)
+    || /^以上(?:时间|日期|要求).*(?:待定|暂定|取消)$/u.test(tail)
+    || /^(?:以上)?(?:均|都)?(?:由)?(?:班长|学院|老师|导师|工作人员|辅导员|任课教师|指导教师)负责$/u.test(tail)
+    || /^以上(?:均|都)?(?:无需|不必)(?:学生|同学|本人)(?:操作|办理|填写|交件|提交|上传)$/u.test(tail)
+  if (restricted) return { quote: source.slice(start, cursor + rest[0].length).trim(), all: tail.startsWith('以上'), waived }
+}
+
+const replacement = new RegExp('^(?:(?:交件|提交|上传|上交|递交|报送)?(?:截止)?(?:时间|日期))?(?:现已|现|已)?(?:'
+  + revisionPattern.source + ')[：:]?$', 'u')
+
+export function formChanges(source: string, notes: WithdrawalNote[]) {
+  // Bind in a second pass so names, copies and any attached documents
+  // have been attributed before deciding where the instructions end.
+  const forward = new Map<ScopedAction, { start: number; end: number }>()
+  function track(item: ScopedAction, start: number, end: number) {
+    forward.set(item, { start, end })
+  }
+  // A repeated hand-in can name the same form or update its destination.
+  // Resolve only direct replacements, never another subject's new date.
+  function revise(item: ScopedAction, piece: { text: string; end: number }, dates: LocalTimeMatch[],
+    channel: ScopedAction['channel']) {
+    const position = forward.get(item)
+    const [prior] = item.times
+    if (!position || !prior || !startingDelivery.test(item.verb) || item.reviewWithdrawal
+      || dates.length !== 1 || !dates[0].hasDate || /[？?]/u.test(source.charAt(piece.end))) return false
+    const [date] = dates
+    const prefix = piece.text.slice(0, date.start).replace(/\s+/gu, '')
+    if (!replacement.test(prefix)) return false
+    const after = piece.text.slice(date.end).replace(/\s+/gu, '').replace(/^之?前/u, '')
+    const place = channel?.name.replace(/\s+/gu, '')
+    const predicate = place && (after.endsWith('至' + place) || after.endsWith('到' + place))
+      ? after.slice(0, -place.length - 1) : after
+    const delivery = startingDelivery.exec(predicate)
+    if (predicate && !delivery) return false
+    const quote = source.slice(position.start, piece.end).trim()
+    if (delivery && (!sameDeliveryVerb(delivery[1], item.verb) || delivery[2] && delivery[2] !== item.object)) {
+      item.reviewWithdrawal = { deliveryQuote: quote }
+      notes.push({ field: '提交要求', quote, message: '交件要求有变，请核对新的材料和交件方式。' })
+      return false
+    }
+    const { current } = effectiveDates(piece.text, dates, false, prior)
+    const suffix = piece.text.slice(date.end).match(/^\s*(?:之前|前)/u)?.[0] ?? ''
+    item.times = current.map(t => ({ ...t, rawText: t.rawText + suffix }))
+    item.previousDates = [...(item.previousDates ?? []), prior.rawText.replace(/\s*(?:之前|前)$/u, '')]
+    item.quote = quote
+    if (channel) item.channel = channel
+    position.end = piece.end
+    return true
+  }
+  function checkTail(item: ScopedAction, index: number, items: ScopedAction[]) {
+    const position = forward.get(item)
+    if (!position || !item.materials.length) return
+    if (item.previousDates?.length && item.after) {
+      const earlier = items[index - 1]?.times[0]
+      const current = item.times[0]
+      if (!current?.normalizedValue || earlier?.normalizedValue && (earlier.normalizedValue >= current.normalizedValue
+        || earlier.normalizedValue.slice(0, 10) === current.normalizedValue.slice(0, 10) && (!current.hasClock || !earlier.hasClock))) {
+        item.times = item.times.map(holdForReview)
+        item.reviewWithdrawal = { deliveryQuote: item.quote }
+        notes.push({ field: '提交要求', quote: item.quote, message: '新期限与前一步或改期方向有冲突，请核对后再选择。' })
+      }
+    }
+    const { start, end } = position
+    const cursor = requirementEnd(item, source, start, end) ?? end
+    const limit = restrictionAfter(source, start, cursor, item.object, cursor > end)
+    if (!limit) return
+    const { quote, all, waived } = limit
+    const steps = [item]
+    let link = item.after
+    for (let i = index - 1; i >= 0 && link; i--) {
+      const current = items[i]
+      if (current.quote !== link.quote || current.title !== link.title || current.object !== item.object) break
+      steps.push(current)
+      link = current.after
+    }
+    const target = waived ? steps.find(step => sameDeliveryVerb(waived, step.verb)
+      || waived === '提交' && startingDelivery.test(step.verb)) : item
+    if (!target) return
+    const message = all ? '请核对这组步骤是否仍适用以及由谁办理。' : '请核对是否仍须“' + target.title + '”。'
+    notes.push({ field: '提交要求', quote, message })
+    for (const step of all ? steps : [target]) step.reviewWithdrawal = { deliveryQuote: quote }
+    // A waived intermediate step cannot remain a mandatory prerequisite.
+    const dependent = steps[steps.indexOf(target) - 1]
+    if (dependent && !all) dependent.after = target.after
+  }
+  return { revise, track, checkTail, isStep: (item: ScopedAction) => forward.has(item) }
+}

@@ -12,7 +12,8 @@ import { adjacentOptions, maskFormats, materialName, materialParts, noticeClause
 import { deadlineBlocks } from './deadlineBlocks'
 import { actorContext, audienceText } from './actorContext'
 import { meetingTiming } from './afterMeeting'
-import { earlierForms, formHandoff, orderedAfter, orderedClauses, prerequisite } from './orderedActions'
+import { formChanges } from './formChanges'
+import { delegatedHandIn, earlierForms, formHandoff, orderedAfter, orderedClauses, prerequisite, printedForm } from './orderedActions'
 import { citeDelivery, deliveryEmphasis, questionDelivery, repeatsDelivery, singleDelivery } from './deliveryEmphasis'
 import { withdrawal, type WithdrawalNote } from './withdrawn'
 import { monthHeadings } from './monthHeading'
@@ -246,6 +247,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   const readTimes = (text: string) => extractLocalTimes(text, referenceTime, zone)
   const fields = materialFields(attachments, unresolved)
   const forms = earlierForms(source, readTimes, notes)
+  const formSteps = formChanges(source, notes)
   const groups = groupedDeadlines(source, documentName, notes)
   const deadlines = deadlineBlocks(source, readTimes)
   const months = monthHeadings(clauses(source, readTimes), readTimes)
@@ -358,9 +360,11 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       }
     }
     const label = labeledRoute(line, previous?.channel)
-    if (label) {
+    const deliveryStep = previous && formSteps.isStep(previous)
+    // “改为4月30日前交到教务处” changes more than the destination.
+    if (label && !(deliveryStep && readTimes(line).length)) {
       if (previous && canRoute(previous) && previous.materials.length
-        && items.length === sentenceAt + 1 && /^[，,]\s*$/u.test(piece.breakBefore) && lastEnd === piece.start - piece.breakBefore.length) {
+        && (items.length === sentenceAt + 1 || deliveryStep) && /^[，,]\s*$/u.test(piece.breakBefore) && lastEnd === piece.start - piece.breakBefore.length) {
         previous.channel = label.name ? { name: label.name, quote: line } : undefined
         previous.channelReview = label.name ? undefined : line
         lastEnd = piece.end
@@ -395,7 +399,9 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const status = submissionAudience(text)
     const inherited = !actor.reset && /^[，,]\s*$/u.test(piece.breakBefore) ? pendingStatus : undefined
     pendingStatus = undefined
-    if (actor.heading || actor.role === 'staff' || completedStatement(text)) {
+    const delegated = channel && delegatedHandIn(text)
+    if (delegated && text.includes('班长')) notes.push({ field: '提交要求', quote: line, message: '该步骤由班长交件，请核对是否适用于你。' })
+    if (delegated || actor.heading || actor.role === 'staff' || completedStatement(text)) {
       // A reported date cannot anchor a later, otherwise undated clock.
       priorDate = undefined
       conditionStart = undefined
@@ -483,13 +489,22 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       conditionStart = undefined
       continue
     }
+    const step = deliveryStep && !removed.has(previous) && previous.stage === stage
+      && lastEnd === piece.start - piece.breakBefore.length && /^[，,]$/u.test(piece.breakBefore)
+      && piece.end - lastStart <= 450 ? previous : undefined
+    if (step && !provisional && !route.review && conditionStart === undefined && formSteps.revise(step, piece, times, channel)) {
+      lastEnd = piece.end
+      priorDate = step.times[0]?.normalizedValue?.slice(0, 10)
+      continue
+    }
     const routed = channel && extraDelivery(withoutTimes(body, allTimes), neighbor)
     if (routed === null) {
       notes.push({ field: '提交要求', quote: line, message: '通知要求另交一份，请核对要交的材料和渠道。' })
       conditionStart = undefined
       continue
     }
-    if (!active.length && !piece.delivery && neighbor && canRoute(neighbor)
+    const requirementOwner = neighbor ?? step
+    if (!active.length && !piece.delivery && requirementOwner && canRoute(requirementOwner)
       && (/[？?]/u.test(punctuation) || /[吗么呢]$/u.test(line))
       && /格式|命名|文件名|(?:必须|另|须|需|随表|并|请)附|附上/u.test(line)
       && !/(?:核对|确认|回复|告知|填写|提交|上传)/u.test(line)) {
@@ -499,10 +514,10 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       conditionStart = undefined
       continue
     }
-    if (!active.length && !piece.delivery && neighbor && conditionStart === undefined && !/[？?]/u.test(punctuation)
-      && adjacentRequirement(neighbor, line)) {
+    if (!active.length && !piece.delivery && requirementOwner && conditionStart === undefined && !/[？?]/u.test(punctuation)
+      && adjacentRequirement(requirementOwner, line)) {
       lastEnd = piece.end
-      neighbor.quote = source.slice(lastStart, piece.end).trim()
+      requirementOwner.quote = source.slice(lastStart, piece.end).trim()
       continue
     }
     if (!active.length && !piece.delivery && fields.collect(line, piece.start, piece.end, source, conditionStart)) {
@@ -573,14 +588,21 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const permission = (piece.checkAttendance || previous?.kind === 'event' && !hardBreak) && optionalCarry((linked ? piece.breakBefore : '') + line)
     const optional = !!wording?.optional || permission || voluntaryMaterial(quote) || !!((joined || ordered) && previous?.optional)
     const conditional = !!stage?.audience || !!meeting?.restricted || actor.role === 'restricted' || addressed || !!piece.response || !!piece.checkAttendance || conditionStart !== undefined || conditionPattern.test(text) || !!((joined || ordered) && previous?.conditional)
-    const form = previous && endingFill.test(previous.verb) && !conditional && !optional && !actor.reset && !inline && !route.review && !previousDates.length
+    const printed = !!previous && items.length === sentenceAt + 2 && !removed.has(items[sentenceAt])
+      && !removed.has(previous) && previous.stage === stage && printedForm(items[sentenceAt], previous, piece.breakBefore)
+    // Identify the omitted object from the original step. Only the corrected
+    // date is active. Check its order against the prerequisite after binding.
+    const revised = previousDates.length && piece.subjectText && allTimes[0]?.hasDate && !provisional
+    const form = previous && (printed || endingFill.test(previous.verb)) && !conditional && !optional
+      && !actor.reset && !inline && !route.review && (!previousDates.length || revised)
       && !/[？?]/u.test(source.charAt(piece.end)) && lastEnd === piece.start - piece.breakBefore.length
-      && (neighbor || ((joined && !linked) || ordered) && !removed.has(previous)) && piece.end - lastStart <= 450
-      && formHandoff(previous, text, piece.breakBefore, active, body, channel?.name)
+      && (neighbor || printed || ((joined && !linked) || ordered) && !removed.has(previous)) && piece.end - lastStart <= 450
+      && formHandoff(previous, text, piece.breakBefore, revised ? [allTimes[0]] : active, body, printed, channel?.name)
     if (form && form.shared && previous) {
       Object.assign(previous, completedForm(form.action.verb, form.action.object, previous.verb))
       if (channel) previous.channel = channel
       citeDelivery(previous, source.slice(lastStart, piece.end).trim())
+      formSteps.track(previous, lastStart, piece.end)
       lastEnd = piece.end
       continue
     }
@@ -593,7 +615,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       previous.materials.push(...attachments(joinedAttachment[1], previous.quote, conditional || optional, true))
       continue
     }
-    const extraFile = neighbor && canRoute(neighbor) && !/[？?]/u.test(punctuation)
+    const extraFile = requirementOwner && canRoute(requirementOwner) && !/[？?]/u.test(punctuation)
       ? /^(?:并附|请附)(?!件|带|上)(.+)$/u.exec(text) : null
     const attached = extraFile && documentName.exec(extraFile[1])?.[3] === '' ? extraFile : adjunct.exec(text)
     if (attached && !times.length && previous?.kind === 'task' && !/^(?:条件|要求)(?:如下)?$/u.test(attached[1])
@@ -796,6 +818,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     } else {
       lastStart = start
     }
+    if (form) formSteps.track(item, start, piece.end)
     fields.add(item)
     forms.collect(item, sentenceStart, piece)
     deadlines?.add(piece.start, item)
@@ -812,5 +835,6 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   staged.bind(kept)
   const routed = groups.bindChannels(kept)
   fields.bind(routed)
+  routed.forEach(formSteps.checkTail)
   return bindEventContext(source, routed.flatMap(groups.expand).flatMap(forms.expand), readTimes)
 }
