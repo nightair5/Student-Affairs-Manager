@@ -20,7 +20,7 @@ import { dailyHeadingScope } from './uncertainFacts'
 import { attachAttribute, holdForReview, inlineAttribute, pendingAttribute, pendingEvent, tentativeClock } from './timingNotes'
 import { changeAdjacentMeeting, correctionClauses, effectiveDates, implicitDeadline, linkedMeeting, reviseShift, shiftBoundary, shiftDeadline } from './dateCorrection'
 import { carriedItems, choiceSuffix, linkedClauses, readLinkedAction } from './linkedActions'
-import { completedForm, sharesForm, courseDocumentSuffix, writtenTitle, deliveryContrast, completedStatement, scopedSubmission, submissionAudience, candidateAudience, conditionPattern, isPremise, isBackground, readAction, type LocalAction } from './localActions'
+import { completedForm, endingFill, startingDelivery, sharesForm, courseDocumentSuffix, writtenTitle, deliveryContrast, completedStatement, scopedSubmission, submissionAudience, candidateAudience, conditionPattern, isPremise, isBackground, readAction, type LocalAction } from './localActions'
 import { applicationAt } from './applicationScope'
 import { detachedDeadline, extractLocalTimes, type LocalTimeMatch } from './localTime'
 import { bindFormatObjects } from './scopeObject'
@@ -186,16 +186,19 @@ function clauses(source: string, readTimes: (text: string) => LocalTimeMatch[]) 
         if (!clocks.some(t => t.start === offset && (t.hasClock || t.hasDate))
           || !clocks.some(t => t.start >= cursor && t.end <= join.index)) continue
         const first = clause.slice(cursor, join.index)
-        const leftText = withoutTimes(first, readTimes(first))
+        const leftTimes = readTimes(first)
+        const leftText = withoutTimes(first, leftTimes)
         if (isBackground(leftText) || /(?:合|归|兼)$|^(?:如|若|当|凡)|是否|能否|要不要/u.test(leftText)) continue
-        const left = readAction(leftText, true)
-        if (!left && (!parallel || !/填写$/u.test(leftText))) continue
+        const short = leftText.includes('填') && deliveryWording(first, leftTimes, '', documentName)
+        const left = readAction(short ? short.route.text : leftText, true)
+        if (!left && (!parallel || !endingFill.test(leftText))) continue
         if (left?.inferred || !parallel && left?.kind !== 'task') continue
         const stamps = readTimes(next)
         const rightText = withoutTimes(next, stamps)
-        if (!left && !/^(?:之?前)?(?:提交|上传)/u.test(rightText)) continue
+        const handIn = startingDelivery.exec(rightText.replace(/^(?:之?前)/u, ''))
+        if (!left && !handIn) continue
         const right = readAction(rightText, true)
-        const form = parallel && left?.verb === '填写' && /^(?:之?前)?(?:提交|上传)$/u.test(rightText)
+        const form = parallel && left && endingFill.test(left.verb) && handIn?.[2] === ''
         if (!form && (!right || right.inferred || !parallel && right.kind !== 'event')
           && !meetingTiming(next, stamps, withoutTimes)) continue
       }
@@ -554,12 +557,12 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const permission = (piece.checkAttendance || previous?.kind === 'event' && !hardBreak) && optionalCarry((linked ? piece.breakBefore : '') + line)
     const optional = !!wording?.optional || permission || voluntaryMaterial(quote) || !!((joined || ordered) && previous?.optional)
     const conditional = !!stage?.audience || !!meeting?.restricted || actor.role === 'restricted' || addressed || !!piece.response || !!piece.checkAttendance || conditionStart !== undefined || conditionPattern.test(text) || !!((joined || ordered) && previous?.conditional)
-    const form = previous?.verb === '填写' && !conditional && !optional && !actor.reset && !inline && !route.review && !previousDates.length
+    const form = previous && endingFill.test(previous.verb) && !conditional && !optional && !actor.reset && !inline && !route.review && !previousDates.length
       && !/[？?]/u.test(source.charAt(piece.end)) && lastEnd === piece.start - piece.breakBefore.length
       && (neighbor || ((joined && !linked) || ordered) && !removed.has(previous)) && piece.end - lastStart <= 450
-      && formHandoff(previous, text, piece.breakBefore, active, channel?.name)
+      && formHandoff(previous, text, piece.breakBefore, active, body, channel?.name)
     if (form && form.shared && previous) {
-      Object.assign(previous, completedForm(form.action.verb, form.action.object))
+      Object.assign(previous, completedForm(form.action.verb, form.action.object, previous.verb))
       if (channel) previous.channel = channel
       citeDelivery(previous, source.slice(lastStart, piece.end).trim())
       lastEnd = piece.end
@@ -707,7 +710,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     }
     const shared = !meeting && previous?.kind === action.kind && joined && !active.length && previous.times.length === 1
     const eventInterval = action.kind === 'event' && !active.length && !bullet ? interval : undefined
-    const selectedTimes = active.length || previousDates.length ? active : header && bullet ? [header.time] : shared ? previous.times : []
+    const selectedTimes = form && form.clock ? [form.clock] : active.length || previousDates.length ? active : header && bullet ? [header.time] : shared ? previous.times : []
     const start = extra || form ? lastStart : procedureDeadline && procedure ? procedure.start : header && bullet ? header.start : shared || linked || joined && conditional ? lastStart : eventInterval?.start ?? quoteStart
     const item: ScopedAction = {
       ...action, quote: source.slice(start, piece.end).trim(), times: eventInterval?.times ?? selectedTimes,

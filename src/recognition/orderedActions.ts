@@ -1,4 +1,4 @@
-import { conditionPattern, isBackground, namedForm, optionalPattern, readAction, type LocalAction } from './localActions'
+import { conditionPattern, endingFill, fillVerb, isBackground, namedForm, startingDelivery, optionalPattern, readAction, type LocalAction } from './localActions'
 import { singleDelivery } from './deliveryEmphasis'
 import { materialName } from './materialGroups'
 import type { ScopedAction } from './noticeScope'
@@ -8,14 +8,26 @@ import { noticeActor } from './noticeActor'
 
 type Clause = { text: string; start: number; end: number; breakBefore: string }
 
+// A bare second clock can borrow the date only when the two clock times
+// establish a clear order. Never move a reversed clock to tomorrow silently.
+function handoffClock(first: LocalTimeMatch | undefined, later: LocalTimeMatch | undefined, text: string) {
+  if (!first?.hasDate || !first.hasClock || !first.normalizedValue || !later?.hasClock || later.hasDate
+    || later.needsConfirmation || !later.normalizedValue) return
+  const prefix = text.slice(0, later.start).match(/当天\s*$/u)?.[0] ?? ''
+  const stamp = { ...later, start: later.start - prefix.length, rawText: prefix + later.rawText }
+  if (first.normalizedValue < later.normalizedValue) return stamp
+  return { ...stamp, normalizedValue: null, needsConfirmation: true, precision: 'vague' as const,
+    calendarIssue: '没有给出独立日期，按同一天计算不能排在填写之后' }
+}
+
 // The form is named only in the second clause. Wait until actors, later
 // corrections and file fields have been resolved before adding a prerequisite.
 export function earlierForms(source: string, readTimes: (s: string) => LocalTimeMatch[], notes: WithdrawalNote[]) {
   const starts = new Map<ScopedAction, { head: string; start: number; end: number }>()
   function collect(item: ScopedAction, start: number, piece: Clause) {
-    if (item.verb !== '提交' && item.verb !== '上传' || piece.start <= start || piece.end - start > 240) return
-    const head = /^([^，,。；;！？!?\r\n]+?填写)\s*(?:[，,]|并(?:且|同时)?)\s*$/u.exec(source.slice(start, piece.start))
-    if (head && item.quote === piece.text.trim()) starts.set(item, { head: head[1], start, end: piece.end })
+    if (startingDelivery.exec(item.verb)?.[2] !== '' || piece.start <= start || piece.end - start > 240) return
+    const head = /^([^，,。；;！？!?\r\n]+?)\s*(?:[，,]|并(?:且|同时)?)\s*$/u.exec(source.slice(start, piece.start))
+    if (head && endingFill.test(head[1]) && item.quote === piece.text.trim()) starts.set(item, { head: head[1], start, end: piece.end })
   }
 
   let added = 0
@@ -33,7 +45,8 @@ export function earlierForms(source: string, readTimes: (s: string) => LocalTime
     const [first] = times
     if (times.length !== 1) return [item]
     const left = (head.slice(0, first.start) + '@' + head.slice(first.end)).replace(/\s+/gu, '')
-    const right = item.quote.replace(later.rawText, '@').replace(/\s+/gu, '')
+    const clock = handoffClock(first, later, item.quote)
+    const right = item.quote.replace(clock?.rawText ?? later.rawText, '@').replace(/\s+/gu, '')
     const quote = source.slice(start, end).trim()
     const rest = /^(?:[，,]|[。；;]\s*(?=以上))\s*([^，,。；;！？!?\r\n]{1,60})/u.exec(source.slice(end, end + 64))
     const tail = rest?.[1].trim()
@@ -52,42 +65,50 @@ export function earlierForms(source: string, readTimes: (s: string) => LocalTime
     }
     const label = right.replace(/^(?:并(?:且|同时)?|再)?(?:请|应|需|须)?(?:于|在)?@(?:再)?/u, '')
     const target = item.verb + item.object
-    if (!/^(?:请(?:大家)?|务必|必须|须|应|需|先)*(?:于|在)?@(?:之?前)?(?:先)?填写$/u.test(left)
+    const ending = endingFill.exec(left)
+    if (!ending || !/^(?:请(?:大家)?|务必|必须|须|应|需|先)*(?:于|在)?@(?:之?前)?(?:先)?$/u.test(left.slice(0, ending.index))
       || label === right || !(label === target || item.channel && (label === target + '至' + item.channel.name || label === target + '到' + item.channel.name))
       || !/^\s*(?:[。！!；;\r\n]|$)/u.test(source.slice(end, end + 12)) || items.length + added >= 20
-      || !first.hasDate || !later.hasDate || first.needsConfirmation || later.needsConfirmation || later.proposed
-      || !first.normalizedValue || !later.normalizedValue || first.normalizedValue >= later.normalizedValue
+      || !first.hasDate || !later.hasDate && !clock || first.needsConfirmation || later.needsConfirmation || later.proposed
+      || !first.normalizedValue || !later.normalizedValue || !clock && first.normalizedValue >= later.normalizedValue
       || first.normalizedValue.slice(0, 10) === later.normalizedValue.slice(0, 10) && (!first.hasClock || !later.hasClock)) return [item]
     const rawText = first.rawText + (head.slice(first.end).match(/^\s*(?:之前|前)/u)?.[0] ?? '')
-    const title = '填写' + name
-    const fill: ScopedAction = { kind: 'task', title, verb: '填写', object: name, quote, conditional: false,
+    const verb = fillVerb(ending[0])
+    const title = verb + name
+    const fill: ScopedAction = { kind: 'task', title, verb, object: name, quote, conditional: false,
       optional: false, times: [{ ...first, rawText }], stage: item.stage,
       materials: [{ name, quote, conditional: false, format: [] }] }
     added++
-    return [fill, { ...item, after: { title, quote } }]
+    const relative = clock || /^(?:同日|当日|次日|第二天)/u.test(later.rawText)
+    return [fill, { ...item, times: clock ? [clock] : item.times, ...(relative ? { contextQuote: quote } : {}),
+      after: { title, quote } }]
   }
   return { collect, expand }
 }
 
 // Resolve an omitted form only across an immediate, affirmative instruction.
 // A separate date belongs to the hand-in, never to the earlier fill-in.
-export function formHandoff(first: ScopedAction, text: string, join: string, times: ScopedAction['times'], channel?: string) {
-  if (first.verb !== '填写' || !singleDelivery(first) || first.channel || first.channelReview || first.reviewWithdrawal
+export function formHandoff(first: ScopedAction, text: string, join: string, times: ScopedAction['times'], body: string, channel?: string) {
+  if (!endingFill.test(first.verb) || !singleDelivery(first) || first.channel || first.channelReview || first.reviewWithdrawal
     || first.materials[0].choice || !namedForm(first.object) || times.length > 1) return
   const prefix = /^(?:请|务必|需要|应|需|须|先|再|然后|于|在|之?前)*/u
   const when = first.times[0]?.rawText.replace(/\s+/gu, '')
   const line = first.quote.replace(/\s+/gu, '')
-  if ((when ? line.replace(when, '') : line).replace(prefix, '') !== first.title) return
+  const source = (when ? line.replace(when, '') : line).replace(prefix, '')
+  const word = source.slice(0, -first.object.length)
+  if (!source.endsWith(first.object) || word !== '填' && endingFill.exec(word)?.index !== 0 || fillVerb(word) !== first.verb) return
   const tail = channel && text.endsWith(channel) ? text.slice(0, -channel.length).replace(/[至到]$/u, '') : text
-  const match = /^(提交|上传)(.*)$/u.exec(tail.replace(/^并(?:且|同时)?/u, '').replace(prefix, ''))
-  if (!match || match[2] && match[2] !== first.object) return
   const [a] = first.times
   const [b] = times
   if (a?.needsConfirmation || b?.needsConfirmation || a?.proposed || b?.proposed) return
-  const shared = !b ? !a || join.startsWith('并') : !!a?.normalizedValue && a.normalizedValue === b.normalizedValue
-  if (b && (!b.normalizedValue || a?.normalizedValue && b.normalizedValue < a.normalizedValue)) return
+  const clock = handoffClock(a, b, body)
+  const predicate = tail.replace(/^并(?:且|同时)?/u, '').replace(prefix, '')
+  const match = startingDelivery.exec(clock?.rawText.startsWith('当天') ? predicate.replace(/^当天(?:之?前)?/u, '') : predicate)
+  if (!match || match[2] && match[2] !== first.object) return
+  const shared = !b ? !a || join.startsWith('并') : !clock && !!a?.normalizedValue && a.normalizedValue === b.normalizedValue
+  if (b && !clock && (!b.normalizedValue || a?.normalizedValue && b.normalizedValue < a.normalizedValue)) return
   const action: LocalAction = { kind: 'task', verb: match[1], object: first.object, title: match[1] + first.object }
-  return { action, shared }
+  return { action, shared, clock }
 }
 
 // Only a separate, named action on each side supports an ordered pair.

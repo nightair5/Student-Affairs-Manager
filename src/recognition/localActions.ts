@@ -40,7 +40,7 @@ export function isPremise(text: string) {
 export const optionalPattern = /自愿|可选|选做|按需|任选|二选一|可自行|可自带|有意者|有需要|有就放|不作强制|非必需|非必须/u
 export const revisionPattern = /改(?:期)?(?:至|为|到)|(?:推迟|延期|延长|顺延|延后|延迟|提前)(?:至|到)|调整(?:为|至|到)|更正(?:为|至)|变更(?:为|至)|现在是/u
 
-const action = /提交|上传|交付|报送|递交|交回|上交|补交|发送|交至|交到|发到|发至|传到|传至|填写|填报|完成|准备|核对|确认|联系|回复|阅读|看完|下载|打印|盖章|签字|领取|整理|撰写|制作|报名(?!表|单|材料|信息|费|资格|者)|登记(?!表)|申请(?!表|人|书|材料)|确定|形成|弄好|复习|办理|办好|预约|修改|参加|出席|携带|携(?=[\u4e00-\u9fff])|带(?:来|上)?|出示|说明(?=.{1,16}进度)|报告(?=.{1,16}进度)|汇报|签到|缴纳|缴费|交(?!流|换|互|通|易)|传(?=扫|文|材|照|报|原)|定(?=研究|调查)|拿(?=.{1,12}单)/u
+const action = /提交|上传|交付|报送|递交|交回|上交|补交|发送|交至|交到|发到|发至|传到|传至|填写|填报|完成|准备|核对|确认|联系|回复|阅读|看完|下载|打印|盖章|签字|领取|整理|撰写|制作|报名(?!表|单|材料|信息|费|资格|者)|登记(?!表)|申请(?!表|人|书|材料)|确定|形成|弄好|复习|办理|办好|预约|修改|参加|出席|携带|携(?=[\u4e00-\u9fff])|带(?:来|上)?|出示|说明(?=.{1,16}进度)|报告(?=.{1,16}进度)|汇报|签到|缴纳|缴费|交接(?!收|单|表)|交(?!流|换|互|通|易)|传(?=扫|文|材|照|报|原)|定(?=研究|调查)|拿(?=.{1,12}单)/u
 // The same deliverable may be both a material and the object of a date modifier.
 const written = /(?:计划|心得(?:体会)?|总结|笔记)/u
 export const courseDocumentSuffix = new RegExp('(?:作业|讲义|截图|纪要|课件|' + written.source + ')', 'u')
@@ -93,7 +93,16 @@ export function scopedSubmission(request: string, object: string) {
   return verb + object
 }
 
-const formDelivery = /(填写好?|填好|填报)并(?:且|同时)?(提交|上传|上交|递交|报送|交(?!换|流|接|通|互|易))/u
+// Use the same verbs for a shared predicate and for two separately timed
+// steps. Avoid treating the beginning of 交流 or 交接 as a hand-in.
+const fillWord = /填写好?|填好|填报/u.source
+const sendWord = /提交|上传|上交|递交|报送|交(?!换|流|接|通|互|易)/u.source
+const formDelivery = new RegExp('(' + fillWord + ')并(?:且|同时)?(' + sendWord + ')', 'u')
+export const endingFill = new RegExp('(?:' + fillWord + ')$', 'u')
+export const startingDelivery = new RegExp('^(' + sendWord + ')(.*)$', 'u')
+export function fillVerb(word: string) {
+  return word === '填报' ? word : '填写'
+}
 const handIn = new RegExp(formDelivery.source + '|提交|上传|上交|补交|递交|报送|交(?!换|流|接|通|互|易)', 'u')
 export function sharesForm(left: string, right: string) {
   const head = left.trimEnd().slice(-3)
@@ -172,7 +181,7 @@ function task(verb: string, object: string, inferred = false): LocalAction | nul
 
 // Keep the delivery verb available for channel, deadline and cancellation rules.
 export function completedForm(verb: string, object: string, fill = '填写'): LocalAction {
-  const combinedVerb = (fill === '填报' ? fill : '填写') + '并' + verb
+  const combinedVerb = fillVerb(fill) + '并' + verb
   return { kind: 'task', verb, combinedVerb, object, title: (combinedVerb + object).slice(0, 80) }
 }
 
