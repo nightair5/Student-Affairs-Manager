@@ -347,7 +347,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     }
     // A date before “的同学” can describe the status being checked.
     const times = status ? allTimes.filter(time => time.start > piece.text.indexOf(status.boundary)) : allTimes
-    const meeting = meetingTiming(body, times, withoutTimes)
+    const meeting = meetingTiming(body, times, withoutTimes, piece.reply?.verb)
     if (meeting?.ignored) { conditionStart = undefined; priorDate = undefined; continue }
     if (meeting) text = meeting.text
     const { current, previousDates } = effectiveDates(piece.text, applyHeading(piece.text, meeting?.times ?? times, piece.breakBefore), piece.withdrawn)

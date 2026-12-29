@@ -1,4 +1,5 @@
 import { audienceText, type ReplyLead } from './actorContext'
+import { meetingRequest } from './afterMeeting'
 import { isBackground, readAction, type LocalAction } from './localActions'
 import { noticeActor, roleHeading } from './noticeActor'
 import type { LocalTimeMatch } from './localTime'
@@ -97,6 +98,23 @@ function frontedReply<T extends Clause>(first: T, next: T | undefined, plain: (s
   return follow(object) ?? (intro ? { ...first, replyLead, text: intro, reply: reply('确认', object) } : null)
 }
 
+// Keep the response object opaque to date parsing. "会前确认" is
+// a timing instruction, not the name of the activity being asked about.
+function relativeReply(text: string, plain: (s: string) => string) {
+  const match = answer.exec(text)
+  if (!match) return
+  const head = text.slice(0, match.index + match[0].length)
+  const object = text.slice(head.length).trim()
+  if (!question.test(object) || object.length > 78 || isBackground(head)
+    || /的(?:同学|学生|人员|队伍|团队|申请人)/u.test(object)) return
+  const instruction = meetingRequest(head)
+  if (!instruction) return
+  const actor = noticeActor(plain(instruction))
+  if (actor.role === 'staff') return null
+  const command = actor.mention ? actor.text.replace(actor.mention, '') : actor.text
+  if (request.test(command.replace(/^再/u, ''))) return { text: head, reply: reply(match[0], object) }
+}
+
 /** Only the outer request supplies a reply deadline. Keep the whole question
  * as the action object and the original source span as evidence, including
  * any suggested changes to the activity being discussed. */
@@ -129,6 +147,9 @@ export function responseClauses<T extends Clause>(pieces: T[], readTimes: (s: st
         }
       }
     }
+    const relative = relativeReply(first.text, plain)
+    if (relative === null) continue
+    if (relative) { result.push({ ...first, ...relative }); continue }
     const front = frontedReply(first, next, plain, readTimes)
     if (front === null) continue
     if (front) {

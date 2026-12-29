@@ -181,3 +181,66 @@ describe('times in a question describe what to answer, not when to answer', () =
     expect(g.timePoints).toEqual([])
   })
 })
+
+describe('reply questions before or after a scheduled meeting', () => {
+  it.each([
+    '确认是否参加',
+    '回复能否出席后天15点的说明会',
+    '告知是否参加后天15点的班会',
+    '确认是否需要携带后天15点的讲座材料',
+    '回复是否改为后天开会',
+    '回复是否需要后天12点前提交报告',
+  ])('does not use the meeting or the question as a deadline for %s', command => {
+    const quote = '明天18点开会后' + command
+    const g = read(quote + '。')
+    expect(g.tasks).toMatchObject([{ title: command, description: quote, selected: true, timePointTempIds: [] }])
+    expect(g.timePoints).toEqual([])
+    expect(g.events).toEqual([])
+    expect(g.materials).toEqual([])
+  })
+
+  it.each([
+    ['明天18点开会前', '确认是否参加', '明天18点', '2026-03-09T18:00:00+08:00'],
+    ['明天18点开会后请于20点前', '回复能否出席后天15点的培训', '20点前', '2026-03-09T20:00:00+08:00'],
+    ['明天18点开会前请于明天16点前', '确认能否出席后天15点的培训', '明天16点前', '2026-03-09T16:00:00+08:00'],
+    ['明天18点开会后请于后天9点前', '确认是否需要提交后天12点截止的报告', '后天9点前', '2026-03-10T09:00:00+08:00'],
+  ])('uses the single outer deadline in %s%s', (prefix, title, rawText, normalizedValue) => {
+    const g = read(prefix + title)
+    expect(g.tasks).toMatchObject([{ title, description: prefix + title, timePointTempIds: [g.timePoints[0]?.tempId] }])
+    expect(g.timePoints).toMatchObject([{ type: 'task_deadline', rawText, normalizedValue, selected: true }])
+    expect(g.events).toEqual([])
+    expect(g.materials).toEqual([])
+  })
+
+  it.each([
+    ['明天18点开会前两小时', '开会前两小时'],
+    ['明天18点开会后两小时内', '开会后两小时内'],
+    ['明天18点开会后请于今天17点前', '今天17点前'],
+  ])('requires review for a lead time or a conflict in %s', (prefix, rawText) => {
+    const g = read(prefix + '确认能否出席后天15点的培训')
+    expect(g.timePoints).toMatchObject([{ rawText, normalizedValue: null, needsConfirmation: true, selected: false }])
+  })
+
+  it('does not transfer a different assignment deadline to the reply', () => {
+    const g = read('今天16点提交报告并明天18点开会后确认是否参加。')
+    expect(g.tasks).toMatchObject([
+      { title: '提交报告', timePointTempIds: [g.timePoints[0]?.tempId] },
+      { title: '确认是否参加', timePointTempIds: [] },
+    ])
+    expect(g.timePoints).toMatchObject([{ rawText: '今天16点', selected: true }])
+  })
+
+  it('does not turn a restricted audience into a mandatory reply', () => {
+    const g = read('明天18点开会后入围者确认是否参加。')
+    expect(g.tasks).toMatchObject([{ title: '确认是否参加', selected: false }])
+    expect(g.timePoints).toEqual([])
+    const condition = read('明天18点开会后回复是否参加的同学请提交申请表。')
+    expect(condition.tasks).toMatchObject([{ title: '提交申请表', selected: false }])
+  })
+
+  it.each(['老师回复', '请老师确认', '无需确认'])('does not assign %s to the reader', verb => {
+    const g = read('明天18点开会后' + verb + '是否参加后天15点的培训。')
+    expect(g.tasks).toEqual([])
+    expect(g.events).toEqual([])
+  })
+})
