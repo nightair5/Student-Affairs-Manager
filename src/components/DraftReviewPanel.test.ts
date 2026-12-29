@@ -12,7 +12,8 @@ import { draftItemActions } from './draftItemActions'
 import { DraftReviewPanel } from './DraftReviewPanel'
 
 function view(content: string, selected: boolean[], timeSelection?: boolean,
-  decisions: Array<[number, 'ignored' | 'restored']> = [], legacy = false, edit?: (draft: ExtractionDraft) => void) {
+  decisions: Array<[number, 'ignored' | 'restored']> = [], legacy = false, edit?: (draft: ExtractionDraft) => void,
+  source: ComponentProps<typeof DraftReviewPanel>['source'] = null) {
   const createdAt = '2026-03-08T00:00:00.000Z'
   const result = buildLocalRecognition({
     content, sourceType: 'text', sourceTitle: '匿名通知', referenceTime: new Date(createdAt), timezone: 'Asia/Shanghai', projects: [],
@@ -40,7 +41,7 @@ function view(content: string, selected: boolean[], timeSelection?: boolean,
   const noop = vi.fn()
   const props: ComponentProps<typeof DraftReviewPanel> = {
     feedback, onApplyDaySchedule: noop, onApplyReplyDeadline: noop, onEventTime: noop, onClearDependency: noop,
-    savedEvents: [], confirming: false, notice: null, onDismissNotice: noop, draft, source: null,
+    savedEvents: [], confirming: false, notice: null, onDismissNotice: noop, draft, source,
     onArchive: noop, onClose: noop, onEditItem: noop, onConfirm: noop, onItemNotice: noop, onConfirmAll: noop,
     projectWillCreate: false, projects: [], onProjectChoice: noop, onKeepExplicit: noop, onMoveTask: noop,
     onEventDecision: noop, onToggleRecognitionEntity: noop, onToggleTaskSelected: noop,
@@ -52,6 +53,25 @@ function view(content: string, selected: boolean[], timeSelection?: boolean,
   const boxes = timeBox.match(/<input type="checkbox"[^>]*>/gu) ?? []
   return { boxes, html, plan: reviewPlanInput(draft, [], undefined, feedback) }
 }
+
+describe('核对材料时的格式原文', () => {
+  it.each(['PDF或DOCX', 'PDF和DOCX', 'PDF、DOCX任选其一'])('只在关联原文可核实时展示 %s', phrase => {
+    const text = '请于4月7日前提交申请表（' + phrase + '）和成绩单（PDF）。'
+    const source = { type: 'text', title: '匿名通知', createdAt: '2026-03-08T00:00:00Z',
+      extractionStatus: '待确认', contentPreview: text } as const
+    const labels = (id: string, rawText?: string) => {
+      const { html } = view(text, [], undefined, [], false, undefined, { ...source, id, rawText })
+      return html.split('<h3>材料</h3>')[1].split('</section>')[0]
+    }
+    const verified = labels('original', text)
+    expect(verified).toContain('原文“' + phrase + '”')
+    expect(verified.match(/type="checkbox"/gu)).toHaveLength(2)
+    for (const other of [labels('wrong-source', text), labels('original'), labels('original', '更正后的通知')]) {
+      expect(other).not.toContain('原文“')
+      expect(other).toContain('格式涉及 PDF、DOCX（请核对原文）')
+    }
+  })
+})
 
 it('explains a conflicting reschedule until the user supplies a replacement deadline', () => {
   const text = '请于4月30日16点前提交报告，截止顺延至1日14点。'

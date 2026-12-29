@@ -17,6 +17,7 @@ import { reviewDependencyIssues } from '../recognition/reviewDependencies'
 import { ignoredEvents, materialChoices, pendingEvents, reviewPlanInput } from '../recognition/reviewState'
 import type { TimePointSuggestionV2 } from '../recognition/types'
 
+import { reviewFormatLabels } from './reviewFormatLabels'
 import { ReviewMaterialField } from './ReviewMaterialField'
 import { createMaterialEditor, type MaterialInput, type MaterialIntent } from './reviewMaterialInput'
 import { draftItemActions, type DraftItemBindings } from './draftItemActions'
@@ -146,6 +147,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
     .filter(Boolean).join('、')
   useDialogFocusTrap(panelRef, () => finish('close'))
   const sourceText = source?.content ?? source?.rawText ?? source?.contentPreview ?? '原文暂不可用'
+  const formatSource = source && source.id === draft.sourceId ? source.content ?? source.rawText ?? '' : ''
   const evidenceIndex = activeEvidence ? sourceText.indexOf(activeEvidence) : -1
   const recognition = draft.recognitionResult
   const pendingMaterials = recognition?.materials.filter(material =>
@@ -308,7 +310,8 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
               const group = groups.find(options => options.some(option => option.tempId === material.tempId))
               const constraints = [
                 ...(material.quantity == null ? [] : [material.quantity + ' 份']),
-                ...material.formatRequirements, ...material.namingRequirements.map(name => '命名为“' + name + '”'),
+                ...reviewFormatLabels(material, recognition.evidence, formatSource),
+                ...material.namingRequirements.map(name => '命名为“' + name + '”'),
               ].join('、')
               return <label key={material.tempId}>
                 <input type={group ? 'radio' : 'checkbox'} name={group && 'choice-' + group[0].tempId} disabled={!enabled || !!materialError} checked={enabled && material.selected !== false} onChange={event => onToggleRecognitionEntity('material', material.tempId, event.target.checked)} />
