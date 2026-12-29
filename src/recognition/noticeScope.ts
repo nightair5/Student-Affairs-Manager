@@ -738,6 +738,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   const kept = items.filter(item => !removed.has(item))
   deadlines?.bind(kept)
   staged.bind(kept)
-  fields.bind(kept)
-  return bindEventContext(source, kept.flatMap(groups.expand), readTimes)
+  const routed = groups.bindChannels(kept)
+  fields.bind(routed)
+  return bindEventContext(source, routed.flatMap(groups.expand), readTimes)
 }

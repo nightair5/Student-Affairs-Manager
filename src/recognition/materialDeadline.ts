@@ -41,7 +41,10 @@ export function materialDeadline(
   if (!object && !/截止|期限/u.test(text)) return
   const parts = documentName.exec(object ?? text.split(/截止|期限|@/u)[0])
   if (!parts) return
-  if (!object || parts[3] || !adjacent || !singleDelivery(previous) || previous.reviewWithdrawal || previous.channelReview
+  // A repeated collection name such as 论文集 may extend the document
+  // suffix. It still has to match this exact, already requested object.
+  const collection = parts[3] === '集' && object === previous.object
+  if (!object || (parts[3] && !collection) || !adjacent || !singleDelivery(previous) || previous.reviewWithdrawal || previous.channelReview
     || previous.materials[0].choice || active.length !== 1 || !time.hasDate
     || !time.normalizedValue || time.needsConfirmation || time.proposed || time.isRangeEnd
     || !/^[\p{Script=Han}A-Za-z0-9]{2,30}$/u.test(object) || /[和及与或]|是否|可选|自愿|仅供|参考|模板|示例|格式|命名|^(?:附件|文件|材料|问题|说明)$/u.test(object)

@@ -1,4 +1,5 @@
 import { deliveryRoute } from './deliveryChannel'
+import { materialField } from './materialFields'
 import { materialDeadline } from './materialDeadline'
 import type { ScopedAction } from './noticeScope'
 import type { WithdrawalNote } from './withdrawn'
@@ -11,11 +12,30 @@ interface Field {
   note: WithdrawalNote
 }
 
+const compact = (value: string) => value.replace(/[ \t\u3000]/gu, '').replace(/,/gu, '，')
+
+function plainDelivery(item: ScopedAction) {
+  return item.kind === 'task' && /^(?:提交|上交|递交|报送|交)$/u.test(item.verb)
+    && !item.optional && !item.conditional && !item.inferred && !item.roleQuote && !item.after
+    && !item.channelReview && !item.reviewWithdrawal && !item.previousDates?.length
+}
+
+function namedDestination(item: ScopedAction) {
+  if (!item.channel || !plainDelivery(item) || item.times.length || item.materials.length !== 1
+    || item.materials[0].name !== item.object || item.channel.quote !== item.quote) return false
+  const destination = compact(item.channel.name)
+  const text = compact(item.quote)
+  return !/[与和及、另再]/u.test(destination) && text.startsWith(item.object) && text.endsWith(destination)
+    && /^(?:提|上|递)?交[至到]$/u.test(text.slice(item.object.length, -destination.length))
+}
+
 // Splitting is safe only when the original instruction itself requests both
 // files. Having two attachments does not establish that (e.g. 另附 or 二选一).
 function requestedBoth(item: ScopedAction) {
   const request = deliveryRoute(item.quote, item.quote.replace(/\s+/gu, '')).text
-  if (request.replace(/^(?:请)?(?:务必|必须|须|需)?/u, '') !== item.verb + item.object) return false
+  const body = request.replace(/^(?:请)?(?:务必|必须|须|需)?/u, '')
+  const date = item.times[0]?.rawText
+  if ((date ? body.replace(/^(?:于|在)/u, '') : body) !== compact(date ?? '') + item.verb + item.object) return false
   const parts = item.object.split(/[和与及、]/u)
   return parts.length === 2 && item.materials.length === 2 && item.materials[0].name !== item.materials[1].name
     && item.materials.every((m, i) => !m.conditional && !m.choice && m.channel !== null
@@ -31,6 +51,50 @@ export function groupedDeadlines(source: string, documentName: RegExp, notes: Wi
     const list = groups.get(item)
     if (list) list.push(field)
     else if (adjacent) groups.set(item, [field])
+  }
+
+  // A pair of bare, named destinations can qualify the two files in a
+  // single request. Keep independent actions unless the complete pair matches.
+  function bindChannels(items: ScopedAction[]) {
+    const details = new Set<ScopedAction>()
+    for (const [index, owner] of items.entries()) {
+      if (owner.materials.length !== 2 || owner.times.length > 1 || owner.channel || !plainDelivery(owner)
+        || !requestedBoth(owner) || owner.materials.some(file => file.channel !== undefined)) continue
+      const routes = items.slice(index + 1, index + 3)
+      if (routes.length !== 2 || !routes.every(namedDestination) || routes[0].object === routes[1].object) continue
+      const matched = owner.materials.map(file => routes.find(route => file.name === route.object)?.channel)
+      if (!matched[0] || !matched[1]) continue
+      const dates = groups.get(owner) ?? []
+      if (dates.length && dates.length !== 2) continue
+      const sequence = [owner.quote, ...dates.map(field => field.note.quote), ...routes.map(route => route.quote)]
+      const rest = compact(source).split(compact(sequence.join('，')))
+      if (rest.length !== 2 || /[？?]/u.test(source)) continue
+      let outside = rest.join('。')
+      const independent = new Set<string>()
+      for (const other of items) {
+        if (other.after || owner.materials.some(file => other.quote.includes(file.name))) continue
+        const quote = compact(other.quote)
+        if (other.kind === 'event') outside = outside.replace(quote, '')
+        // Only ignore a separate, complete sentence with its own named
+        // material and deadline. An unlabeled follow-up can revise this pair.
+        else if (other.times.length === 1 && other.times[0].normalizedValue && !other.times[0].needsConfirmation
+          && other.materials.length === 1 && other.materials[0].name === other.object
+          && !other.conditional && !other.optional && !other.inferred && !other.reviewWithdrawal
+          && /^(?:提交|上交|上传|交|递交|报送)$/u.test(other.verb)) {
+          independent.add(quote)
+        }
+      }
+      const remainder = outside.split(/[。！!；;\r\n]/u).filter(line => !independent.has(line))
+      if (!remainder.flatMap(line => line.split('，')).every(line => {
+        if (!line) return true
+        const field = materialField(line)
+        return field && (field.kind === 'format' || field.kind === 'naming')
+          && owner.materials.some(file => file.name === field.subject)
+      })) continue
+      owner.materials.forEach((file, i) => { file.channel = matched[i] })
+      routes.forEach(route => details.add(route))
+    }
+    return items.filter(item => !details.has(item))
   }
 
   let expanded = 0
@@ -72,5 +136,5 @@ export function groupedDeadlines(source: string, documentName: RegExp, notes: Wi
     expanded++
     return split
   }
-  return { collect, expand }
+  return { collect, bindChannels, expand }
 }
