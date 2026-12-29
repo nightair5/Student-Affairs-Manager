@@ -1,5 +1,5 @@
 import { suppliesDeliveryTime, windowSubject, windowTitle } from './deliveryWindow'
-import { canRoute, deliveryAction, deliveryRoute, labeledRoute, type DeliveryChannel } from './deliveryChannel'
+import { asksAboutDelivery, canRoute, deliveryAction, deliveryRoute, extraDelivery, labeledRoute, type DeliveryChannel } from './deliveryChannel'
 import { stageClauses, type NoticeStage } from './stageClauses'
 import { allMustAttend, roleHeading, selectionSchedule } from './noticeActor'
 import { materialFields } from './materialFields'
@@ -417,6 +417,14 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       conditionStart = undefined
       continue
     }
+    if (!piece.reply && !piece.response && asksAboutDelivery(line, source.charAt(piece.end))) {
+      const end = piece.end + (/[？?]/u.test(source.charAt(piece.end)) ? 1 : 0)
+      notes.push({ field: '提交要求', quote: source.slice(piece.start, end).trim(),
+        message: '通知在询问交件要求，请核对是否需要按该渠道提交。' })
+      conditionStart = undefined
+      priorDate = undefined
+      continue
+    }
     if (isBackground(text)) {
       if (previous && /^[，,]$/u.test(piece.breakBefore) && lastEnd === piece.start - piece.breakBefore.length) {
         const end = piece.end + (/^[？?]$/u.test(source[piece.end]) ? 1 : 0)
@@ -426,6 +434,12 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
         if (meeting && removed.has(meeting)) priorDate = undefined
         if (note) notes.push(note)
       }
+      conditionStart = undefined
+      continue
+    }
+    const extra = channel && extraDelivery(withoutTimes(body, allTimes), neighbor)
+    if (extra === null) {
+      notes.push({ field: '提交要求', quote: line, message: '通知要求另交一份，请核对要交的材料和渠道。' })
       conditionStart = undefined
       continue
     }
@@ -549,6 +563,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const inMeeting = !hardBreak && (previous?.kind === 'event'
       || previous?.kind === 'task' && /^(?:携带|带|带上|出示)$/u.test(previous.verb) && items.length - sentenceAt >= 2 && items.at(-2)?.kind === 'event')
     function resolveAction(): LocalAction | null {
+      if (extra) return extra
       if (piece.reply) return piece.reply
       if (piece.response) return piece.response.action
       const delayed = !active.length && pendingEvent(text, source, piece.end, inline?.timing)
@@ -602,7 +617,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const shared = !meeting && previous?.kind === action.kind && joined && !active.length && previous.times.length === 1
     const eventInterval = action.kind === 'event' && !active.length && !bullet ? interval : undefined
     const selectedTimes = active.length || previousDates.length ? active : header && bullet ? [header.time] : shared ? previous.times : []
-    const start = procedureDeadline && procedure ? procedure.start : header && bullet ? header.start : shared || linked || joined && conditional ? lastStart : eventInterval?.start ?? quoteStart
+    const start = extra ? lastStart : procedureDeadline && procedure ? procedure.start : header && bullet ? header.start : shared || linked || joined && conditional ? lastStart : eventInterval?.start ?? quoteStart
     const item: ScopedAction = {
       ...action, quote: source.slice(start, piece.end).trim(), times: eventInterval?.times ?? selectedTimes,
       ...(route.review && canRoute(action) ? { channelReview: line } : {}),
@@ -613,6 +628,11 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       ...(actor.roleQuote || stage?.audience ? { roleQuote: actor.roleQuote ?? stage?.audience } : {}),
       optional: optional || action.kind === 'event' && /^可以?(?:[于在].{0,24}?)?(?:参加|出席)/u.test(text),
       conditional, materials: [], ...(previousDates.length ? { previousDates } : {}),
+    }
+    if (extra) {
+      item.reviewWithdrawal = { deliveryQuote: item.quote }
+      notes.push({ field: '提交要求', quote: item.quote,
+        message: '通知未重复写明材料名称，请核对另交的是否为“' + item.object + '”。' })
     }
     if (!conditional && action.kind === 'event' && selectionSchedule(action.title, actor.role)) {
       item.conditional = true
@@ -632,8 +652,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       const question = /^(?:回复|确认|告知)$/u.test(action.verb) && /是否|能否|可否|要不要/u.test(action.object)
       if (!piece.reply && !question && !application && !bound && !listWithDeadline.length && !pendingDelivery && (handoff || artifact.test(action.object))) {
         const carry = (inMeeting || !!piece.checkAttendance) && carriedItems(action)
-        const context = materialContext(action, carry, handoff)
-        item.materials.push(...attachments(action.object, quote, false, false, context))
+        const context = extra ? 'submission' : materialContext(action, carry, handoff)
+        item.materials.push(...attachments(action.object, extra ? item.quote : quote, false, false, context))
       }
     }
     const inheritsWindow = previous && !removed.has(previous) && lastEnd === piece.start - piece.breakBefore.length

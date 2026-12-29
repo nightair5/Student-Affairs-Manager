@@ -1,7 +1,17 @@
 import { readAction, type LocalAction } from './localActions'
+import type { ScopedAction } from './noticeScope'
+import { singleDelivery } from './deliveryEmphasis'
 
 const label = /^(?:提交|递交|报送|上传)(?:渠道|地点|方式|地址|平台)(?:(?:现已|现|已)?(?:改为|变更为|调整为)|为|是|[：:]|另行通知|待定)/u
 const submits = /^(?:递交|提交|交|上传|交付|发送|上交|补交|报送|交至|交到|发至|发到|传到|传至)$/u
+// An object after the verb distinguishes “交报告到…” from “把报告交到…”.
+// The first 交 in 交接单、交通卡 etc. is part of the name.
+const routeVerb = /(?:提交|上传|递交|发送|报送|上交|补交|交付|交(?!接|通|流|易|互|换|到|至))/u
+const followingObject = new RegExp(routeVerb.source + '.+$', 'u')
+const alternative = new RegExp('^(?:在|通过)?(.{2,36}?)' + routeVerb.source, 'u')
+const beforeVerb = new RegExp(/(?:通过|在|登录)((?:(?!通过|在|登录|\d{1,2}月|\d{1,2}日).){2,48}?)(?:中|上|里|内)??/.source
+  + '(?=\\s*' + routeVerb.source + ')', 'u')
+const requestedReply = /(?:回复|确认(?!表|书|单)|核对|告知|说明是否|答复)/u
 const routeEnd = /(?:系统|网站|平台|邮箱|小程序|网盘|客户端|办公室|教务处|服务中心|窗口|前台|(?:楼|中心|处|办公室|大厅|馆|室)[A-Za-z]?\d{1,4}(?:室|号|窗口)?)$/u
 const compact = (s: string) => s.replace(/\s+/gu, '')
 
@@ -34,20 +44,22 @@ export function canRoute(action: LocalAction) {
 /** A preposition phrase before the verb is context, not a document name or
  * the governing action. Preserve the exact source spelling for the student. */
 export function deliveryRoute(line: string, text: string) {
+  const verb = routeVerb.exec(text)
+  if (verb && requestedReply.test(text.slice(0, verb.index))) return { text }
   if (/或/u.test(line)) {
     const [left, right] = text.split(/或者?/u)
     const a = /(?:到|至|在|通过)(.{2,36})$/u.exec(left)
-    const b = /^(?:在|通过)?(.{2,36}?)(?:提交|上传|发送|交付|递交|报送|上交|补交).*$/u.exec(right)
+    const b = alternative.exec(right)
     if (right && a && destination(a[1]) && destination(b?.[1] ?? right)) {
       const first = compact(left)
       const base = first.slice(0, first.length - compact(a[0]).length)
       const body = /^(?:通过|在)/u.test(a[0]) && b
         ? base + compact(right).replace(/^(?:在|通过)?/u, '').slice(compact(b[1]).length)
-        : /(?:提交|上传|递交|发送|报送|上交|补交|交付).+$/u.test(base) ? base : first
+        : followingObject.test(base) ? base : first
       return { text: body, review: true }
     }
   }
-  const prefix = /(?:通过|在|登录)((?:(?!通过|在|登录|\d{1,2}月|\d{1,2}日).){2,48}?)(?:中|上|里|内)?(?=\s*(?:提交|上传|发送|交付|递交|报送|上交|补交))/u.exec(line)
+  const prefix = beforeVerb.exec(line)
   const before = prefix && destination(prefix[1])
   const suffix = /(?:至|到)\s*([^至到，,。；;]{2,48})$/u.exec(line)
   const after = suffix && destination(suffix[1])
@@ -58,8 +70,28 @@ export function deliveryRoute(line: string, text: string) {
   // With “提交申请表至…”, it would otherwise be included in the object.
   const tail = compact(suffix[0])
   const base = text.endsWith(tail) ? text.slice(0, -tail.length) : ''
-  const postfix = /(?:提交|上传|递交|发送|报送|上交|补交|交付).+$/u.test(base)
+  const postfix = followingObject.test(base)
   return { text: postfix ? base : text, name: after }
+}
+
+// An additional copy has its own channel and time. Only the object may be
+// inferred, never a deadline or the first submission's file requirements.
+export function extraDelivery(text: string, previous?: ScopedAction): LocalAction | null | undefined {
+  const match = /^(?:请)?另(?:请)?(?:于|在)?(?:之前|前)?(交|提交|上交|递交)(?:一份)?(?:到|至)(.+)$/u.exec(text)
+  if (!match || !destination(match[2])) return
+  if (!previous || !canRoute(previous) || !singleDelivery(previous) || previous.reviewWithdrawal || previous.channelReview) return null
+  const verb = match[1]
+  return { kind: 'task', verb, object: previous.object, title: verb + previous.object, inferred: true }
+}
+
+export function asksAboutDelivery(line: string, punctuation: string) {
+  const particle = /[吗么]$/u.test(line)
+  const verb = /(?:提交|上交|上传|递交|报送|交(?!接|通|流|易|互|换))/u.exec(line)
+  if (!verb || requestedReply.test(line.slice(0, verb.index))) return false
+  if (!particle && !/[？?]/u.test(punctuation) && !/是否|能否|可否/u.test(line.slice(0, verb.index))) return false
+  const body = line.replace(/[吗么]$/u, '')
+  const delivery = deliveryRoute(body, compact(body))
+  return !!(delivery.name || delivery.review)
 }
 
 // A correction can repeat the object or elide it. Only inherit the original

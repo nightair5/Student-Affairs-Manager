@@ -137,3 +137,103 @@ describe('literal delivery routes scoped to individual documents', () => {
     expect(r.materials).toEqual([])
   })
 })
+
+describe('追加一份时核对省略的对象', () => {
+  it.each(['另交一份到学院办公室', '另交至学院办公室', '另于后天17点前交一份到学院办公室'])('只根据紧邻的唯一明确材料提出推断 %s', part => {
+    const content = '请于明天16点前在教务系统交报告，' + part
+    const r = buildLocalRecognition({ content, sourceType: 'text', sourceTitle: '匿名材料通知',
+      projects: [], timezone: 'Asia/Shanghai', referenceTime: new Date('2026-03-08T08:00:00+08:00') })
+    expect(isRecognitionResult(r)).toBe(true)
+    const tasks = tasksOf(r)
+    expect(tasks).toMatchObject([
+      { actionObject: '报告', selected: true },
+      { actionObject: '报告', selected: false, inferenceLevel: 'strong_inference', description: content },
+    ])
+    expect(r.materials).toMatchObject([
+      { name: '报告', submissionChannel: '教务系统', selected: true, relatedTaskTempIds: [tasks[0].tempId] },
+      { name: '报告', submissionChannel: '学院办公室', selected: false, relatedTaskTempIds: [tasks[1].tempId] },
+    ])
+    expect(r.evidence.filter(e => r.materials[1].evidenceIds.includes(e.id)).map(e => e.quote)).toContain(content)
+    expect(r.timePoints.map(t => [t.rawText, t.selected])).toEqual(part.includes('后天')
+      ? [['明天16点前', true], ['后天17点前', false]] : [['明天16点前', true]])
+  })
+  it.each(['请提交报告和申请表，', '请提交报告。', '请打印报告，', '入围团队请提交报告，',
+    '请提交报告，另附成绩单，', '请提交报告，报告可以不交，'])('存在其他解释时不自动套用 %s', prefix => {
+    const r = read(prefix + '另交一份到学院办公室。')
+    expect(r.titles).toHaveLength(1)
+    expect(r.materials.some(m => m[1] === '学院办公室')).toBe(false)
+    expect(r.notes.map(n => n.field)).toContain('提交要求')
+  })
+  it('单独提问不当作追加', () => {
+    const r = read('请在学院网站交报告，另交一份到学院办公室吗？')
+    expect(r.materials).toEqual([['报告', '学院网站']])
+    expect(r.titles).toHaveLength(1)
+  })
+})
+
+describe('短动词交与渠道', () => {
+  it.each([
+    '请在教务系统交报告，另在学院办公室交报告。',
+    '请在教务系统交报告，另交报告至学院办公室。',
+    '请在教务系统提交报告，另交一份报告到学院办公室。',
+    '请在教务系统提交报告，报告必须交到学院办公室。',
+    '请交报告到教务系统，另交报告到学院办公室。',
+    '请于明天17点前在教务系统交报告，另于明天17点前在学院办公室交报告。',
+  ])('不同渠道都保留独立提交 %s', body => {
+    const result = read(body)
+    expect(result.materials).toEqual([['报告', '教务系统'], ['报告', '学院办公室']])
+    expect(result.selected).toEqual([true, true])
+    expect(result.titles.every(title => /^(?:提交|交)报告$/u.test(title))).toBe(true)
+  })
+  it.each([
+    ['请交报告到学院办公室，现改为教务处。', '报告', '教务处'],
+    ['请交交通卡到学院办公室。', '交通卡', '学院办公室'],
+    ['请将交接单交到学院办公室。', '交接单', '学院办公室'],
+    ['请交交接单到学院办公室。', '交接单', '学院办公室'],
+    ['报告另交至学院办公室。', '报告', '学院办公室'],
+    ['纸质报告请于后天18点前交到学院办公室。', '纸质报告', '学院办公室'],
+    ['请通过教学平台交课程作业。', '课程作业', '教学平台'],
+    ['请交 报名表 到 综合楼 A203 室。', '报名表', '综合楼 A203 室'],
+    ['请在教学平台上交成绩单。', '成绩单', '教学平台'],
+  ])('渠道不污染材料名 %s', (body, name, channel) => {
+    const result = read(body)
+    expect(result.materials).toEqual([[name, channel]])
+    expect(result.selected).toEqual([true])
+    expect(result.titles[0].endsWith(name)).toBe(true)
+  })
+  it.each(['请交报告到教务处或学院办公室。', '请在教务系统或教学平台交报告。', '请通过甲平台或通过乙平台交报告。'])('不擅自决定二选一 %s', body => {
+    const result = read(body)
+    expect(result.materials).toEqual([['报告', null]])
+    expect(result.notes.map(n => n.field)).toContain('提交渠道')
+  })
+  it.each(['另交报告至学院办公室吗？', '另交报告至学院办公室？', '是否另在学院办公室交报告？', '还要交报告到学院办公室么'])('不默认添加询问中的第二个渠道 %s', question => {
+    const r = read('请在教务系统提交报告，' + question)
+    expect(r.selected).toEqual([true])
+    expect(r.materials).toEqual([['报告', '教务系统']])
+    expect(r.notes.map(n => n.field)).toContain('提交要求')
+  })
+  it.each(['请回复是否另交报告至学院办公室。', '请确认是否在教务系统交报告。'])('保留明确回复与确认动作 %s', body => {
+    const r = read(body)
+    expect(r.titles).toHaveLength(1)
+    expect(r.titles[0]).toMatch(/^(?:回复|确认)/u)
+  })
+  it.each(['请在教学平台交流学习经验。', '请在教学平台交换意见。', '请勿在教务系统交报告。', '报告不必交至学院办公室。', '我已在教务系统交报告。'])('没有新增的提交任务 %s', body => {
+    expect(read(body).titles).toEqual([])
+  })
+  it.each(['请在学院网站交是否参会登记表。', '请提交是否参会登记表至学院网站。'])('材料名内的是否不构成提问 %s', body => {
+    const r = read(body)
+    expect(r.selected).toEqual([true])
+    expect(r.materials).toEqual([['是否参会登记表', '学院网站']])
+  })
+  it('不能把回复的内容缩成另一件事', () => {
+    const r = read('请确认是否在教务系统交报告。')
+    expect(r.titles).toEqual(['确认是否在教务系统交报告'])
+  })
+  it('保留倒装中真正的两个截止时间', () => {
+    const r = read('报告明天17点前交，登记表后天18点前另交。')
+    expect(r.titles).toEqual(['交报告', '交登记表'])
+    expect(r.points.map(p => [p.normalizedValue, p.relatedTaskTempIds])).toEqual([
+      ['2026-03-09T17:00:00+08:00', ['task-1']], ['2026-03-10T18:00:00+08:00', ['task-2']],
+    ])
+  })
+})

@@ -30,6 +30,7 @@ function openQuestion(text: string, mark: string) {
   return /(?:参加|参会|出席|答辩|开会|会议|说明会|讲座|培训|班会)/u.test(text)
     && /(?:参加|参会|出席|携带|带)/u.test(text)
     && !/(?:回复|确认|告知|填写|提交|下载|上传|核对|阅读)/u.test(text)
+    && !/交\s*是否.{1,24}(?:表|单|回执)/u.test(text)
     && (/[？?]/u.test(mark) || /(?:吗|呢|么)$|是否|能否|要不要|需不需要/u.test(text))
 }
 

@@ -245,7 +245,7 @@ export function readAction(value: string, timed: boolean): LocalAction | null {
   if (/^.{1,48}申请材料(?:包括|为|有|如下|清单)/u.test(text)) return null
   const purpose = text.match(/(?:时|需|须|应)(出示|携带|提交|上传)(.+)$/u)
   if (purpose) return task(purpose[1], purpose[2])
-  const reordered = text.match(/^(?:.*?(?:把|将))?(.{1,45}?)(?:必须|务必|必|须|应|需|记得|要|均须|要在|仍在|于|在|前)*(提交|上传|报送|交付|上交|递交|交|阅读|看完|确定|携带|带来|带上|领取|准备|办理|办结|确认)(?:好|填写)?$/u)
+  const reordered = text.match(/^(?:.*?(?:把|将))?(.{1,45}?)(?:务必|必|须|应|需|记得|还要|另|要|均须|要在|仍在|于|在|前)*(提交|上传|报送|交付|上交|递交|交|阅读|看完|确定|携带|带来|带上|领取|准备|办理|办结|确认)(?:好|填写)?$/u)
   if (reordered && !/^(?:提交|上传|回复|确认|参加|办理|完成)/u.test(text)) {
     const object = tidy(reordered[1]).replace(/(?:(?<!申)请|仍在|要在|应在|须在|须于|应于|最晚|同日|当日|原定|期限|截止|到|先)+$/u, '')
     if (object && !/^(?:到|先|并|请|在|后|另外|截止|需|要|于|办理|日前)$/u.test(object)) return task(reordered[2], object)
@@ -278,7 +278,10 @@ export function readAction(value: string, timed: boolean): LocalAction | null {
     return null
   }
   const verb = match[0]
-  const before = tidy(text.slice(0, match.index))
+  // Strip a request before tidy() can turn 报告必须交到… into 报告必.
+  const subject = text.slice(0, match.index)
+  const before = tidy(/^(?:交至|交到)$/u.test(verb)
+    ? subject.replace(/(?:(?<!申)请|务必|必|须|应|需|还要|另|要|于|在|前)+$/u, '') : subject)
   const tail = text.slice(match.index + verb.length)
   const after = (delivery.test(verb) || /^(?:携带|携|带来|带上|带|出示|打印|交回)$/u.test(verb) ? tail.trim() : tidy(tail)).replace(/^(?:一下|好)/u, '')
   if (before && /^(?:提交|上传|发送|交付)$/u.test(verb) && /^(?:到|至|给)/u.test(after)) {
