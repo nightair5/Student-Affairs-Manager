@@ -3,6 +3,7 @@ import { createGoldenWorkspaceV8 } from '../domain/v2/fixtures'
 import { workspaceV8ToLegacyView } from '../domain/v2/legacyView'
 import { CanonicalWorkspaceRepository, MemoryWorkspaceRecordStore } from '../domain/v2/repository'
 import type { WorkspaceData } from '../types'
+import { withReviewReminders } from './reviewReminders'
 import { withReviewDeadlines } from './reviewDeadlines'
 import { createReviewPersistence } from './reviewPersistence'
 import { withMaterialEdits } from './taskEditHistory'
@@ -237,6 +238,39 @@ describe('confirmed task date changes through review persistence', () => {
       expect(saved.timePoints.filter(p => p.legacyData?.reviewDeadlineFor === id)).toHaveLength(1)
       expect(saved.reminderRecords).toEqual(before.reminderRecords)
       writer.loaded(current)
+    }
+  })
+})
+
+describe('reminder edits and history persist together', () => {
+  it.each(['email', 'browser'] as const)('saves one editable %s plan without modifying previous deliveries', async channel => {
+    const { writer, before, repository } = await setup()
+    const old = before.reminderRecords[0]
+    const taskId = old.taskId
+    before.reminderRecords.push({ ...old, id: 'delivered', channel, status: 'sent', sentAt: editedAt })
+    await repository.save(before)
+    let rows = workspaceV8ToLegacyView(before)
+    rows.tasks = withReviewReminders(rows.tasks, before.reminderRecords)
+    writer.loaded(rows)
+    for (const [i, enabled] of [true, false, true].entries()) {
+      const plan = { id: 'local-plan', channel, enabled, scheduledAt: '2027-01-30T14:30' }
+      const edited = { ...rows, tasks: rows.tasks.map(task => task.id === taskId
+        ? updateTaskWithHistory(task, { reminders: [...task.reminders.filter(r => r.id !== plan.id), plan] }, editedAt)
+        : task) }
+      await writer.save(render(edited), edited)
+      await writer.save(render(edited), edited)
+      const saved = (await repository.load())!
+      expect(saved.historyRecords.length).toBe(before.historyRecords.length + i + 1)
+      expect(saved.reminderRecords.slice(0, -1)).toEqual(before.reminderRecords)
+      expect(saved.reminderRecords.at(-1)).toMatchObject({
+        id: plan.id, taskId, channel, status: enabled && channel === 'browser' ? 'scheduled' : 'draft', sentAt: null,
+      })
+      rows = workspaceV8ToLegacyView(saved)
+      rows.tasks = withReviewReminders(rows.tasks, saved.reminderRecords)
+      const reminders = rows.tasks.find(t => t.id === taskId)!.reminders
+      expect(reminders.filter(r => r.id === plan.id)).toEqual([plan])
+      expect(reminders.some(r => r.id === 'delivered')).toBe(false)
+      writer.loaded(rows)
     }
   })
 })

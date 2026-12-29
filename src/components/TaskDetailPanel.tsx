@@ -14,7 +14,7 @@ import {
   Save,
   X,
 } from 'lucide-react'
-import { useId, useRef, useState, type FormEvent } from 'react'
+import { Fragment, useId, useRef, useState, type FormEvent } from 'react'
 import {
   isMaterialSatisfied,
   materialStatusFromLegacy,
@@ -22,6 +22,8 @@ import {
 import { isDateOnly } from '../lib/timeSemantics'
 import { formatDeadline, formatDuration } from '../lib/taskLogic'
 import {
+  defaultReminderTime,
+  validReminderTime,
   toDateTimeLocalValue,
   type BrowserNotificationPermission,
 } from '../lib/notifications'
@@ -158,68 +160,79 @@ export function TaskDetailPanel({
     })
   }
 
-  const emailReminder = task.reminders.find(
-    (reminder) => reminder.channel === 'email',
-  )
-  const browserReminder = task.reminders.find(
-    (reminder) => reminder.channel === 'browser',
-  )
-
-  const updateBrowserReminder = (enabled: boolean, scheduledAt?: string) => {
-    const defaultTime = new Date(new Date(task.deadline).getTime() - 60 * 60 * 1000)
-    const defaultScheduledAt = toDateTimeLocalValue(defaultTime)
-    const nextReminder = {
-      id: browserReminder?.id ?? `${task.id}-browser-reminder`,
-      channel: 'browser' as const,
-      scheduledAt: scheduledAt ?? browserReminder?.scheduledAt ?? defaultScheduledAt,
-      enabled,
-    }
-    onUpdate(task.id, {
-      reminders: [
-        ...task.reminders.filter((reminder) => reminder.channel !== 'browser'),
-        nextReminder,
-      ],
-    })
-  }
-
-  const handleBrowserReminderToggle = async (enabled: boolean) => {
-    if (!enabled) {
-      updateBrowserReminder(false)
-      setNotificationFeedback('浏览器提醒已关闭。')
-      return
-    }
-    const permission = notificationPermission === 'granted'
-      ? 'granted'
-      : await onRequestNotificationPermission()
-    if (permission !== 'granted') {
-      setNotificationFeedback(
-        permission === 'denied'
-          ? '通知权限已被拒绝，请在浏览器的网站设置中手动开启。'
-          : permission === 'unsupported'
-            ? '当前浏览器不支持系统通知。'
-            : '需要授权后才能启用浏览器提醒。',
+  const reminderControls = (channel: 'browser' | 'email') => {
+    const browser = channel === 'browser'
+    const plans = task.reminders.filter(plan => plan.channel === channel)
+    const blocked = browser && (notificationPermission === 'denied' || notificationPermission === 'unsupported')
+    const completed = task.status === '已完成'
+    return (plans.length ? plans : [undefined]).map((plan, index) => {
+      const suffix = plans.length > 1 ? ' ' + (index + 1) : ''
+      const at = plan?.scheduledAt ?? defaultReminderTime(task.deadline, channel)
+      const valid = validReminderTime(at)
+      const enabled = !!plan?.enabled
+      const update = (checked: boolean, scheduledAt: string) => {
+        const next = {
+          id: plan?.id ?? crypto.randomUUID(), channel, scheduledAt,
+          enabled: checked && validReminderTime(scheduledAt),
+        }
+        onUpdate(task.id, {
+          reminders: plan ? task.reminders.map(r => r.id === plan.id ? next : r) : [...task.reminders, next],
+        })
+      }
+      const toggle = async (checked: boolean) => {
+        if (checked && (!valid || Date.parse(at) <= Date.now())) {
+          setNotificationFeedback('请先选择未来的提醒时间。')
+          return
+        }
+        if (checked && browser && notificationPermission !== 'granted') {
+          const permission = await onRequestNotificationPermission()
+          if (permission !== 'granted') {
+            setNotificationFeedback('需要浏览器通知授权才能启用提醒。')
+            return
+          }
+        }
+        update(checked, at)
+        setNotificationFeedback('')
+      }
+      return (
+        <Fragment key={channel + index}>
+          <div className="reminder-option">
+            <div>
+              <span className="reminder-icon">{browser ? <MonitorCheck size={17} /> : <Mail size={17} />}</span>
+              <span>
+                <strong>{browser ? '浏览器本地提醒' : '邮件提醒'}{suffix}</strong>
+                <small>{!browser ? '只保存本机计划，邮件发送服务尚未接通。'
+                  : notificationPermission === 'denied' ? '权限已拒绝，请在浏览器网站设置中开启。'
+                  : notificationPermission === 'unsupported' ? '当前浏览器不支持系统通知。'
+                  : notificationPermission === 'granted' ? '已授权，只有本页面保持打开时才会提醒。'
+                  : '首次启用会请求通知权限。仅在页面打开时提醒。'}</small>
+              </span>
+            </div>
+            <div className="reminder-option-actions">
+              {!browser && <span className="coming-badge">未接通</span>}
+              <label className="switch">
+                <span className="sr-only">{browser ? '启用浏览器本地提醒' : '保存邮件提醒计划'}{suffix}</span>
+                <input type="checkbox" checked={enabled} disabled={!enabled && (blocked || completed || !valid)}
+                  onChange={event => void toggle(event.target.checked)} />
+                <i />
+              </label>
+            </div>
+          </div>
+          {(!blocked || enabled) && !completed && (
+            <label className="field reminder-time">
+              <span><CalendarClock size={15} />{browser ? '浏览器提醒时间' : '邮件提醒时间'}{suffix}</span>
+              <input type="datetime-local" value={valid ? toDateTimeLocalValue(new Date(at)) : ''}
+                onChange={event => {
+                  const time = event.target.value
+                  const future = validReminderTime(time) && Date.parse(time) > Date.now()
+                  update(enabled && future, time)
+                  setNotificationFeedback(enabled && !future ? '这条计划已停用。请选择未来的提醒时间后重新开启。' : '')
+                }} />
+              {!enabled && <small>{valid ? '打开开关后启用此计划。' : '请先选择提醒时间，再打开开关。'}</small>}
+            </label>
+          )}
+        </Fragment>
       )
-      return
-    }
-    updateBrowserReminder(true)
-    setNotificationFeedback('已启用；提醒仅在本页面保持打开时触发。')
-  }
-
-  const updateEmailReminder = (enabled: boolean, scheduledAt?: string) => {
-    const nextReminder = {
-      id: emailReminder?.id ?? `${task.id}-email-reminder`,
-      channel: 'email' as const,
-      scheduledAt:
-        scheduledAt ??
-        emailReminder?.scheduledAt ??
-        toDateTimeLocalValue(new Date(task.deadline)),
-      enabled,
-    }
-    onUpdate(task.id, {
-      reminders: [
-        ...task.reminders.filter((reminder) => reminder.channel !== 'email'),
-        nextReminder,
-      ],
     })
   }
 
@@ -453,87 +466,10 @@ export function TaskDetailPanel({
               <h3>提醒设置</h3>
               <BellRing size={18} />
             </div>
-            <div className="reminder-option">
-              <div>
-                <span className="reminder-icon">
-                  <MonitorCheck size={17} />
-                </span>
-                <span>
-                  <strong>浏览器本地提醒</strong>
-                  <small>
-                    {notificationPermission === 'granted'
-                      ? '已授权；仅当前页面保持打开时真实触发。'
-                      : notificationPermission === 'denied'
-                        ? '权限已拒绝，请在浏览器网站设置中开启。'
-                        : notificationPermission === 'unsupported'
-                          ? '当前浏览器不支持系统通知。'
-                          : '首次启用会请求浏览器通知权限。'}
-                  </small>
-                </span>
-              </div>
-              <label className="switch">
-                <span className="sr-only">启用浏览器本地提醒</span>
-                <input
-                  type="checkbox"
-                  checked={browserReminder?.enabled ?? false}
-                  disabled={notificationPermission === 'denied' || notificationPermission === 'unsupported'}
-                  onChange={(event) => void handleBrowserReminderToggle(event.target.checked)}
-                />
-                <i />
-              </label>
-            </div>
+            {task.status === '已完成' && <p className="reminder-feedback">任务已完成，浏览器提醒已暂停。</p>}
+            {reminderControls('browser')}
+            {reminderControls('email')}
             {notificationFeedback && <p className="reminder-feedback" role="status">{notificationFeedback}</p>}
-            {browserReminder?.enabled && (
-              <label className="field reminder-time">
-                <span>
-                  <CalendarClock size={15} />
-                  浏览器提醒时间
-                </span>
-                <input
-                  type="datetime-local"
-                  value={browserReminder.scheduledAt.slice(0, 16)}
-                  onChange={(event) => updateBrowserReminder(true, event.target.value)}
-                />
-              </label>
-            )}
-            <div className="reminder-option">
-              <div>
-                <span className="reminder-icon">
-                  <Mail size={17} />
-                </span>
-                <span>
-                  <strong>邮件提醒</strong>
-                  <small>只保存提醒计划；邮件发送服务尚未接通。</small>
-                </span>
-              </div>
-              <div className="reminder-option-actions">
-                <span className="coming-badge">未接通</span>
-                <label className="switch">
-                  <span className="sr-only">保存邮件提醒计划</span>
-                  <input
-                    type="checkbox"
-                    checked={emailReminder?.enabled ?? false}
-                    onChange={(event) => updateEmailReminder(event.target.checked)}
-                  />
-                  <i />
-                </label>
-              </div>
-            </div>
-            {emailReminder?.enabled && (
-              <label className="field reminder-time">
-                <span>
-                  <CalendarClock size={15} />
-                  提醒时间
-                </span>
-                <input
-                  type="datetime-local"
-                  value={emailReminder.scheduledAt.slice(0, 16)}
-                  onChange={(event) =>
-                    updateEmailReminder(true, event.target.value)
-                  }
-                />
-              </label>
-            )}
             <div className="phone-export-card">
               <div><strong>手机日历与待办</strong><small>生成标准 ICS，由你在手机系统中确认导入；网页不会静默修改原生闹钟。</small></div>
               <div className="phone-export-actions">

@@ -68,9 +68,10 @@ function displayValue(
           : item.channel === 'email'
             ? '邮件计划（未接通）'
             : '微信（待接入）'
-        return `${channel} · ${item.enabled ? item.scheduledAt : '已关闭'}`
+        const time = item.scheduledAt?.replace('T', ' ')
+        return [channel, item.enabled ? '已开启' : '已关闭', time].filter(Boolean).join(' · ')
       })
-      .join('；')
+      .join('，')
   }
 
   if (key === 'estimatedMinutes') return `${String(value)} 分钟`
