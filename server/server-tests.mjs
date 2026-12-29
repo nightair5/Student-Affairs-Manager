@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { randomInt } from 'node:crypto'
+import { EventEmitter, once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import os from 'node:os'
@@ -20,6 +22,54 @@ const workspace = {
   savedAt: '2026-08-01T00:00:00.000Z',
 }
 
+// Bind the fixture itself in the dynamic/private range, outside Fetch's blocked ports.
+async function listenForFetch(server) {
+  for (let attempt = 1; ; attempt += 1) {
+    const port = randomInt(49152, 65536)
+    try {
+      await once(server.listen(port, '127.0.0.1'), 'listening')
+      return `http://127.0.0.1:${port}`
+    } catch (error) {
+      // Windows can report an excluded or exclusively held port as EACCES.
+      const unavailable = error.code === 'EADDRINUSE' || (process.platform === 'win32' && error.code === 'EACCES')
+      if (!unavailable || attempt === 8) throw error
+    }
+  }
+}
+
+test('fixture chooses loopback dynamic ports and retries binding only on conflicts', async () => {
+  const fixture = new EventEmitter()
+  let calls = 0
+  fixture.listen = (port, host) => {
+    calls++
+    assert.equal(host, '127.0.0.1')
+    assert.ok(Number.isInteger(port) && port >= 49152 && port <= 65535)
+    queueMicrotask(() => {
+      if (calls === 1) fixture.emit('error', Object.assign(new Error('occupied'), { code: 'EADDRINUSE' }))
+      else fixture.emit('listening')
+    })
+    return fixture
+  }
+  assert.equal(new URL(await listenForFetch(fixture)).hostname, '127.0.0.1')
+  assert.equal(calls, 2)
+  assert.deepEqual(fixture.eventNames(), [])
+})
+
+test('fixture propagates other errors and stops after repeated binding conflicts', async () => {
+  for (const [code, limit] of [['EADDRNOTAVAIL', 1], ['EADDRINUSE', 8]]) {
+    const fixture = new EventEmitter()
+    let calls = 0
+    fixture.listen = () => {
+      calls++
+      queueMicrotask(() => fixture.emit('error', Object.assign(new Error('bind failed'), { code })))
+      return fixture
+    }
+    await assert.rejects(listenForFetch(fixture), { code })
+    assert.equal(calls, limit)
+    assert.deepEqual(fixture.eventNames(), [])
+  }
+})
+
 async function withServer(configPatch, run) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'student-affairs-test-'))
   const config = {
@@ -30,12 +80,11 @@ async function withServer(configPatch, run) {
     ...configPatch,
   }
   const server = createServer(createRequestHandler(config, new FileWorkspaceStore(path.join(directory, 'workspace.json'))))
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const address = server.address()
   try {
-    await run(`http://127.0.0.1:${address.port}`)
+    const baseUrl = await listenForFetch(server)
+    await run(baseUrl)
   } finally {
-    await new Promise((resolve) => server.close(resolve))
+    if (server.listening) await new Promise((resolve) => server.close(resolve))
     await rm(directory, { recursive: true, force: true })
   }
 }
