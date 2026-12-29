@@ -12,6 +12,16 @@ const material = /(?:表|单|卡|证|证明|报告|照片|文件|文档|作业|�
 const ending = /(?:就行了?|即可)$/u
 const companion = /(?:集合|例会|会议|班会|培训|讲座|答辩|开会)((?:后|时)?(?:请|需|须|应|要|务必)|后|时)((?:完成)?签到|(?:汇报|说明|报告|说一下).{1,20}(?:进度|进展|结果|情况))$/u
 
+const carryDirective = /(?:开(?:个|一[场个次])?(?:小)?会|班会|例会|会议)(\s*(?:时\s*)?(?:请(?:务必)?|需(?:要)?|须|应|要|务必|记得)\s*|\s*时\s*)((?:携带|带).{1,60})$/u
+
+/** A list governed by 带 can contain stationery in addition to documents.
+ * Never promote bare stationery names elsewhere to deliverables. */
+export function carriedItems(action: LocalAction) {
+  return /^(?:携带|带(?:上|来)?)$/u.test(action.verb)
+    && action.object.split(/[、和及与]/u).every(name => !/^(?:的|队)|或|截止|最晚|上传|提交/u.test(name)
+      && (material.test(name) || /^(?:笔记本(?:电脑)?|记录本|签字笔|中性笔|纸笔)$/u.test(name)))
+}
+
 const reminderPrefix = /^(?:请)?(?:别忘(?:了|记)?|记得)\s*(.{2,48})$/u
 const meeting = /例会|会议|班会|开会|座谈会|研讨会|交流会|说明会|答辩|培训/u
 
@@ -51,15 +61,15 @@ function handoffAction(text: string) {
 
 /** Split only an independently expressed verb and object. Keep the text and
  * source positions of every piece intact, including intervening list items. */
-export function linkedClauses<T extends Clause>(pieces: T[], hasTime: (value: string) => boolean) {
-  const result: Array<T & { linked?: boolean; contextStart?: number }> = []
+export function linkedClauses<T extends Clause>(pieces: T[], timedBody: (value: string) => string | undefined, source: string) {
+  const result: Array<T & { linked?: boolean; meetingCarry?: boolean; contextStart?: number }> = []
   for (let i = 0; i < pieces.length; i++) {
     let piece: T & { contextStart?: number } = pieces[i]
     const next = pieces[i + 1]
     const previous = pieces[i - 1]
     if (previous && /^[，,；;]$/u.test(piece.breakBefore) && meeting.test(previous.text)
       && reminderKind(piece.text.trim()) && !isBackground(previous.text)
-      && readAction(previous.text, hasTime(previous.text))?.kind === 'event') continue
+      && readAction(previous.text, timedBody(previous.text) !== undefined)?.kind === 'event') continue
     if (/^(?:申请|办理).{1,22}时$/u.test(piece.text.trim()) && !isBackground(piece.text)
       && next && /^[，,]\s*$/u.test(next.breakBefore) && /^(?:请|应|需|须)?(?:出示|携带|提交|递交)/u.test(next.text.trim())
       && handoffAction(next.text)) {
@@ -67,13 +77,23 @@ export function linkedClauses<T extends Clause>(pieces: T[], hasTime: (value: st
       i++
     }
     if (isBackground(piece.text)) { result.push(piece); continue }
-    const directive = companion.exec(piece.text.trimEnd())
+    const carry = carryDirective.exec(piece.text.trimEnd())
+    const directive = carry ?? companion.exec(piece.text.trimEnd())
     if (directive) {
       const end = piece.text.trimEnd().length - directive[1].length - directive[2].length
       const event = piece.text.slice(0, end)
-      if (hasTime(event) && readAction(event, true)?.kind === 'event') {
+      const body = timedBody(event)
+      // A reference to a past meeting, a question or a document label
+      // does not independently direct the student to attend or bring anything.
+      if (carry && /^(?:上次|前次|上回|上一次)(?:会议|例会|班会)$/u.test(body ?? event.trim())) continue
+      if (body !== undefined && (carry ? readLinkedAction(body, true, false, false) : readAction(event, true))?.kind === 'event') {
+        if (carry) {
+          if (/[？?]/u.test(source[piece.end]) || /(?:吗|么|呢)$/u.test(carry[2]) || /^(?:携带|带)的/u.test(carry[2])) continue
+          const action = readAction(carry[2].replace(ending, ''), false)
+          if (!action || !carriedItems(action)) { result.push(piece); continue }
+        }
         result.push({ ...piece, end: piece.start + end, text: event })
-        result.push({ ...piece, start: piece.start + end + directive[1].length, text: directive[2], breakBefore: directive[1], linked: true })
+        result.push({ ...piece, start: piece.start + end + directive[1].length, text: directive[2], breakBefore: directive[1], linked: true, meetingCarry: !!carry })
         continue
       }
     }
@@ -106,7 +126,7 @@ export function readLinkedAction(text: string, timed: boolean, afterEvent: boole
   }
   if (afterEvent && !timed) {
     // In 带上月记录, 上 belongs to the period rather than the verb 带上.
-    const carry = text.match(reminderPrefix)?.[1].match(/^带(上(?:月|周|学期|季度|学年|年度|次).+)$/u)
+    const carry = (text.match(reminderPrefix)?.[1] ?? text).match(/^带(上(?:月|周|学期|季度|学年|年度|次).+)$/u)
     if (carry && material.test(carry[1])) return { kind: 'task', verb: '带', object: carry[1], title: carry[0] }
     if (/^签到(?:表|处|地点|时间|名单|记录|方式|码|要求|链接)/u.test(text)) return null
     const speech = text.match(/^(?:会上|现场|会中)?(?:还要|应|请|务必|需要|需|须|要)?(说一下|汇报|说明|报告)(.{1,20}(?:进度|进展|结果|情况))$/u)
@@ -120,7 +140,7 @@ export function readLinkedAction(text: string, timed: boolean, afterEvent: boole
 export function meetingAudience(source: string, actions: Array<LocalAction & { optional: boolean }>) {
   if (!actions.some(a => a.kind === 'event') || actions.length < 2
     || actions.some(a => a.optional || a.kind === 'task' && a.object !== '签到'
-      && !/^(?:说明|报告|汇报|说)$/u.test(a.verb))) return
+      && !/^(?:说明|报告|汇报|说)$/u.test(a.verb) && !carriedItems(a))) return
   const schedule = source.trim().match(/^([^。！？!?\r\n]{1,400})(?:。(仅(?:限|由)?[^。！？!?\r\n]{2,30}(?:执行|参加|参与)))?。?$/u)
   if (!schedule) return
   const head = schedule[1].match(/^([^，,；;：:]{1,22}?(?:同学|学生|人员|志愿者|团队|队伍))(?:看这里)?(?:[：:]|[应须需请要])/u)

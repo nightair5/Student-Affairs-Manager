@@ -10,7 +10,7 @@ import { withdrawal, type WithdrawalNote } from './withdrawn'
 import { dailyHeadingScope } from './uncertainFacts'
 import { attachAttribute, holdForReview, inlineAttribute, pendingAttribute, pendingEvent, tentativeClock } from './timingNotes'
 import { correctionClauses, effectiveDates, implicitDeadline } from './dateCorrection'
-import { linkedClauses, readLinkedAction } from './linkedActions'
+import { carriedItems, linkedClauses, readLinkedAction } from './linkedActions'
 import { completedStatement, scopedSubmission, submissionAudience, candidateAudience, conditionPattern, isPremise, isBackground, optionalPattern, readAction, type LocalAction } from './localActions'
 import { applicationAt } from './applicationScope'
 import { detachedDeadline, extractLocalTimes, type LocalTimeMatch } from './localTime'
@@ -163,12 +163,16 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   const formatted = bindFormatObjects(steps, readTimes)
   const pieces = bindShiftResponses(source, formatted, readTimes, withoutTimes)
   let lastEnd = -1
+  let carrying: { event: ScopedAction; task: ScopedAction; start: number } | undefined
   let previousEnd = 0
   const applyHeading = dailyHeadingScope()
   let resolveActor = actorContext()
   let previousStage: NoticeStage | undefined
   let unclearAudience: ScopedAction | undefined
-  const linkedPieces = linkedClauses(pieces, text => readTimes(text).length > 0)
+  const linkedPieces = linkedClauses(pieces, text => {
+    const times = readTimes(text)
+    return times.length ? withoutTimes(text, times) : undefined
+  }, source)
   for (const piece of correctionClauses(source, linkedPieces, readTimes, withoutTimes)) {
     const stage = staged.at(piece.start)
     const newSection = stage !== previousStage
@@ -190,6 +194,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     pendingInterval = undefined
     if (/[。！？!?；;\r\n]/u.test(piece.breakBefore)) { sentenceAt = items.length; sentenceStart = piece.start }
     const previous = newSection ? undefined : items.at(-1)
+    // If the meeting was excluded (e.g. staff only), so is its instruction.
+    if (piece.meetingCarry && (previous?.kind !== 'event' || lastEnd !== piece.start - piece.breakBefore.length)) continue
     const hardBreak = newSection || /[。！？!?\n]/u.test(piece.breakBefore)
     const line = piece.text.trim()
     const bullet = /^(?:[-*•]|\d+[、.]|[（(]\d+[）)])/u.test(line)
@@ -203,8 +209,18 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     }
     if (previous && !removed.has(previous) && lastEnd === piece.start - piece.breakBefore.length
       && /^[，,]$/u.test(piece.breakBefore) && piece.end - lastStart <= 500) {
-      if (/^(?:只限|仅限|仅|限)/u.test(line) && roleHeading(line) === 'restricted'
+      // A linked carry task does not become the owner of the meeting venue.
+      const pair = carrying?.task === previous && !removed.has(carrying.event) && piece.end - carrying.start <= 500
+        ? carrying : undefined
+      const event = pair?.event ?? (previous.kind === 'event' ? previous : undefined)
+      const audience = event ? line.replace(/(?:参加|出席|参与)$/u, '') : line
+      if (/^(?:只限|仅限|仅|限)/u.test(line) && roleHeading(audience) === 'restricted'
         && !/[：:]$/u.test(line) && /^\s*(?:[。！？!?；;\r\n]|$)/u.test(source.slice(piece.end))) {
+        if (pair) {
+          pair.event.conditional = true
+          pair.event.roleQuote = line
+          pair.event.quote = source.slice(pair.start, piece.end).trim()
+        }
         previous.conditional = true
         unclearAudience = undefined
         previous.roleQuote = line
@@ -220,17 +236,19 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
         unclearAudience = undefined
         continue
       }
-      const place = previous.kind === 'event' && labelledVenue(line)
-      if (place) {
-        bindVenue(previous, place, line)
-        previous.quote = source.slice(lastStart, piece.end).trim()
+      const attribute = event && /会/u.test(event.title) ? line.replace(/^会议(?=地点|时间|日期)/u, '') : line
+      const place = event && labelledVenue(attribute)
+      if (event && place) {
+        bindVenue(event, place, line)
+        event.quote = source.slice(pair?.start ?? lastStart, piece.end).trim()
         lastEnd = piece.end
         continue
       }
-      const field = pendingAttribute(line, previous)
+      const field = pendingAttribute(attribute, event ?? previous)
       if (field) {
-        attachAttribute(previous, field)
-        previous.quote = source.slice(lastStart, piece.end).trim()
+        const owner = event && (field.venue || field.timing && !/截止/u.test(attribute)) ? event : previous
+        attachAttribute(owner, { ...field, note: line })
+        owner.quote = source.slice(owner === event && pair ? pair.start : lastStart, piece.end).trim()
         lastEnd = piece.end
         if (field.timing) priorDate = undefined
         continue
@@ -249,7 +267,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     }
     const inline = piece.subjectText ? undefined : inlineAttribute(piece.text)
     const body = inline?.body ?? piece.text
-    const allTimes = extractLocalTimes(body, referenceTime, zone, priorDate)
+    // The verified object in 带4月5日记录 contains a date, not a deadline.
+    const allTimes = piece.meetingCarry ? [] : extractLocalTimes(body, referenceTime, zone, priorDate)
     const route = deliveryRoute(piece.subjectText ?? body.trim(), piece.meetingLabel ?? withoutTimes(piece.subjectText ?? body, allTimes))
     const channel = piece.revisedChannel ?? (route.name ? { name: route.name, quote: line } : undefined)
     let text = allTimes.length ? route.text.replace(/[（(][）)]/gu, '') : route.text
@@ -495,12 +514,16 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       if (!application && !bound && !listWithDeadline.length && !pendingDelivery && (submission.test(action.verb) || artifact.test(action.object))) {
         // “提交作业” names a deliverable. A reception window alone names a procedure.
         const assignment = !action.inferred && submission.test(action.verb) && action.object.endsWith('作业')
-        item.materials.push(...attachments(action.object, quote, false, assignment))
+        item.materials.push(...attachments(action.object, quote, false, assignment || inMeeting && carriedItems(action)))
       }
     }
     const inheritsWindow = previous && !removed.has(previous) && lastEnd === piece.start - piece.breakBefore.length
       && /^[，,]\s*$/u.test(piece.breakBefore) && piece.end - lastStart <= 450
       && suppliesDeliveryTime(previous, item, text)
+    carrying = previous?.kind === 'event' && item.kind === 'task' && !item.times.length && carriedItems(item)
+      && !removed.has(previous) && lastEnd === piece.start - piece.breakBefore.length
+      && (piece.meetingCarry || /^[，,]\s*$/u.test(piece.breakBefore))
+      ? { event: previous, task: item, start: lastStart } : undefined
     if (inheritsWindow) {
       item.times = previous.times
       item.title = windowTitle(previous.object, item)
