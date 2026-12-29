@@ -1,3 +1,4 @@
+import { citeDelivery, questionDelivery, sameDeliveryVerb, singleDelivery } from './deliveryEmphasis'
 import type { LocalTimeMatch } from './localTime'
 import type { ScopedAction } from './noticeScope'
 
@@ -43,36 +44,31 @@ function refersTo(item: ScopedAction, rawTarget: string) {
 // Compare the raw clauses as well as the parsed object. A later audience
 // restriction or date can have been stripped before the background check.
 function deliveryUpdate(item: ScopedAction, text: string, quote: string, removed: Set<ScopedAction>): WithdrawalNote | undefined {
-  const [material] = item.materials
-  if (item.kind !== 'task' || !delivered.test(item.verb) || item.conditional || item.optional || item.inferred
-    || item.after || item.roleQuote || item.previousDates?.length || item.times.length > 1 || removed.has(item)
-    || item.materials.length !== 1 || material.name !== item.object || material.conditional
-    || !text.startsWith(item.object)) return
-  const clauses = quote.replace(/[？?]$/u, '').split(/[，,]/u)
-  if (clauses.length !== 2 || clauses[0].trim() !== item.quote || clauses[1].replace(/\s+/gu, '') !== text) return
+  if (!singleDelivery(item) || !delivered.test(item.verb) || removed.has(item) || !text.startsWith(item.object)) return
+  const separator = Math.max(quote.lastIndexOf('，'), quote.lastIndexOf(','))
+  if (separator < 0 || quote.slice(0, separator).trim() !== item.quote
+    || quote.slice(separator + 1).replace(/[？?]$/u, '').replace(/\s+/gu, '') !== text) return
 
   const update = /^(是否|能否|可否)?(可以?不|免于?|无需|无须|不必|不用|暂不|暂缓|暂停|不再)(提交|交|上交|上传|递交|报送|交付)([吗么])?$/u.exec(text.slice(item.object.length))
   if (!update) return
   const [, ask, mode, verb, particle] = update
-  const submit = /^(?:交|提交|上交|递交)$/u
-  if (verb !== item.verb && !(submit.test(verb) && submit.test(item.verb))) return
+  if (!sameDeliveryVerb(verb, item.verb)) return
 
   const question = ask || particle || /[？?]$/u.test(quote)
   if (!question && mode === '不再') {
     removed.add(item)
     return { quote, message: '“' + item.title + '”的要求已取消。本次建议已移除，已确认的事项保持不变。' }
   }
+  if (question) return questionDelivery(item, quote)
   item.reviewWithdrawal = { deliveryQuote: quote }
-  item.quote = quote
-  material.quote = quote
+  citeDelivery(item, quote)
   const field = '提交要求'
-  if (question) return { quote, field, message: '通知在询问“' + item.title + '”的要求，请核对后再选择。' }
   if (mode.startsWith('暂')) {
     item.times = []
     return { quote, field, message: '“' + item.title + '”已暂缓，请核对后续安排和截止时间。' }
   }
   item.optional = true
-  material.conditional = true
+  item.materials[0].conditional = true
   return { quote, field, message: '“' + item.title + '”不作强制要求，可自行决定是否提交。' }
 }
 

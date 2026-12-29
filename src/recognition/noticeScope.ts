@@ -8,6 +8,7 @@ import { deadlineBlocks } from './deadlineBlocks'
 import { actorContext, audienceText } from './actorContext'
 import { meetingTiming } from './afterMeeting'
 import { orderedAfter, orderedClauses, prerequisite } from './orderedActions'
+import { citeDelivery, deliveryEmphasis, questionDelivery, repeatsDelivery, singleDelivery } from './deliveryEmphasis'
 import { withdrawal, type WithdrawalNote } from './withdrawn'
 import { dailyHeadingScope } from './uncertainFacts'
 import { attachAttribute, holdForReview, inlineAttribute, pendingAttribute, pendingEvent, tentativeClock } from './timingNotes'
@@ -399,6 +400,23 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       rawText: time.rawText + (piece.text.slice(time.end).match(/^\s*(?:之前|前)/u)?.[0] ?? ''),
     }))
     const active = provisional ? resolved.map(holdForReview) : resolved
+    const neighbor = previous && items.length === sentenceAt + 1 && !removed.has(previous)
+      && lastEnd === piece.start - piece.breakBefore.length && /^[，,]$/u.test(piece.breakBefore)
+      && piece.end - lastStart <= 450 && previous.stage === stage ? previous : undefined
+    const emphasis = !times.length && deliveryEmphasis(line, source[piece.end])
+    if (emphasis && neighbor && repeatsDelivery(neighbor, emphasis)) {
+      const end = piece.end + (/[？?]/u.test(source.charAt(piece.end)) ? 1 : 0)
+      const combined = source.slice(lastStart, end).trim()
+      if (emphasis.question) notes.push(questionDelivery(neighbor, combined))
+      else citeDelivery(neighbor, combined)
+      lastEnd = piece.end
+      conditionStart = undefined
+      continue
+    }
+    if (emphasis && emphasis.question) {
+      conditionStart = undefined
+      continue
+    }
     if (isBackground(text)) {
       if (previous && /^[，,]$/u.test(piece.breakBefore) && lastEnd === piece.start - piece.breakBefore.length) {
         const end = piece.end + (/^[？?]$/u.test(source[piece.end]) ? 1 : 0)
@@ -628,7 +646,12 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     if (carrying && linkedMeeting(carrying.event, item, line, !!piece.meetingCarry)) {
       carriedMeetings.set(item, carrying.event)
     }
-    if (inheritsWindow) {
+    if (neighbor && !neighbor.times.length && singleDelivery(neighbor) && !neighbor.channel && !neighbor.channelReview
+      && !neighbor.reviewWithdrawal && !/[？?]/u.test(source.charAt(piece.end))
+      && repeatsDelivery(item, deliveryEmphasis(neighbor.quote))) {
+      citeDelivery(item, source.slice(lastStart, piece.end).trim())
+      items.pop()
+    } else if (inheritsWindow) {
       item.times = previous.times
       item.title = windowTitle(previous.object, item)
       item.quote = source.slice(lastStart, piece.end).trim()
