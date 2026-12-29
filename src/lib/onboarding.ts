@@ -7,7 +7,11 @@ export interface OnboardingStorage {
 
 function browserStorage(): OnboardingStorage | null {
   if (typeof window === 'undefined') return null
-  return window.localStorage
+  try {
+    return window.localStorage
+  } catch {
+    return null
+  }
 }
 
 export function shouldShowOnboarding(storage: OnboardingStorage | null = browserStorage()): boolean {

@@ -2,7 +2,6 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { OnboardingGuide } from './components/OnboardingGuide'
 import { PageLoadBoundary, PanelLoadBoundary } from './components/PageLoadBoundary'
 import { Sidebar } from './components/Sidebar'
-import { demoSources, demoTasks } from './data/demo'
 import { DashboardPage } from './pages/DashboardPage'
 import { IndexedDbWorkspaceRepository } from './lib/repository'
 import {
@@ -11,7 +10,7 @@ import {
   scheduleBrowserNotifications,
   type BrowserNotificationPermission,
 } from './lib/notifications'
-import { loadWorkspace } from './lib/storage'
+import { openWorkspace } from './lib/openWorkspace'
 import { updateTaskWithHistory } from './lib/taskUpdates'
 import { createIntakeResult, type IntakeInput } from './lib/intake'
 import { ProxyDeepSeekExtractionService } from './lib/deepseekExtraction'
@@ -77,16 +76,33 @@ const ReportsPage = lazy(() => import('./pages/ReportsPage').then((module) => ({
 const ServicesPage = lazy(() => import('./pages/ServicesPage').then((module) => ({ default: module.ServicesPage })))
 const PrivacyPage = lazy(() => import('./pages/PrivacyPage').then((module) => ({ default: module.PrivacyPage })))
 
+type OpeningState = 'loading' | 'failed' | 'legacy-unreadable'
+
+export function WorkspaceOpening({ state }: { state: OpeningState }) {
+  if (state === 'loading') return <main className="page page-loading" role="status">正在恢复本机工作区…</main>
+  // A repository can cache a failed open promise. Reload to reconnect from scratch.
+  return (
+    <main className="page page-load-error" role="alert">
+      <div>
+        <h1>本机工作区未能打开</h1>
+        <p>{state === 'legacy-unreadable'
+          ? '旧版记录无法完整读取，已暂停导入。请勿清除网站数据，请先保留原记录并检查备份。'
+          : '已暂停录入和修改。请检查浏览器是否允许本网站使用本机存储，然后重试。'}</p>
+        <button type="button" className="primary-button" onClick={() => window.location.reload()}>重新加载工作区</button>
+      </div>
+    </main>
+  )
+}
+
 function App() {
   const [persistence] = useState(() => createReviewPersistence(canonicalWorkspaceRepository, view => workspaceRepository.save(view)))
-  const [initialWorkspace] = useState(() => loadWorkspace(demoTasks, demoSources))
   const [currentPage, setCurrentPage] = useState<PageId>('today')
   const [venueChecks, setVenueChecks] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [eventNotes, setEventNotes] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [stageLabels, setStageLabels] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [channelsByMaterial, setChannelsByMaterial] = useState<ReadonlyMap<string, string>>(() => new Map())
-  const [tasks, setTasks] = useState<Task[]>(initialWorkspace.tasks)
-  const [sources, setSources] = useState<Source[]>(initialWorkspace.sources)
+  const [tasks, setTasks] = useState<Task[]>([])
+  const [sources, setSources] = useState<Source[]>([])
   const [drafts, setDrafts] = useState<ExtractionDraft[]>([])
   const [projects, setProjects] = useState<Project[]>([])
   const [courseBlocks, setCourseBlocks] = useState<CourseBlock[]>([])
@@ -97,10 +113,11 @@ function App() {
   const [migrationLog, setMigrationLog] = useState<MigrationRecord[]>([])
   const [recognitionFeedback, setRecognitionFeedback] = useState<RecognitionFeedbackRecord[]>([])
   const [legacyData, setLegacyData] = useState<Record<string, unknown>>({})
-  const [workspaceReady, setWorkspaceReady] = useState(false)
+  const [opening, setOpening] = useState<OpeningState | 'ready'>('loading')
+  const workspaceReady = opening === 'ready'
   const [storageError, setStorageError] = useState(false)
   const [intakeOpen, setIntakeOpen] = useState(false)
-  const [guideOpen, setGuideOpen] = useState(() => shouldShowOnboarding())
+  const [guideOpen, setGuideOpen] = useState(false)
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
   const [selectedDraftId, setSelectedDraftId] = useState<string | null>(null)
   const [notice, setNotice] = useState<{ text: string; undo?: () => void; restore?: string[]; selectionError?: boolean } | null>(null)
@@ -152,37 +169,28 @@ function App() {
   }, [persistence])
 
   useEffect(() => {
+    if (!workspaceReady) return
     let active = true
     void deepSeekExtractionService.status().then((status) => {
       if (active) setSmartExtractionStatus(status.configured ? 'connected' : 'unavailable')
     })
     return () => { active = false }
-  }, [])
+  }, [workspaceReady])
 
   useEffect(() => {
     let active = true
-    const hydrate = async () => {
-      try {
-        const saved = await loadReviewWorkspace()
-        if (!active) return
-        if (saved) {
-          applyWorkspaceView(saved)
-        } else {
-          await workspaceRepository.save(
-            createWorkspaceData(initialWorkspace.tasks, initialWorkspace.sources),
-          )
-        }
-      } catch {
-        if (active) setStorageError(true)
-      } finally {
-        if (active) setWorkspaceReady(true)
-      }
-    }
-    void hydrate()
-    return () => {
-      active = false
-    }
-  }, [applyWorkspaceView, initialWorkspace.sources, initialWorkspace.tasks])
+    void openWorkspace(loadReviewWorkspace, initial => workspaceRepository.save(initial), () => active)
+      .then(saved => {
+        if (!active || !saved) return
+        applyWorkspaceView(saved)
+        setGuideOpen(shouldShowOnboarding())
+        setOpening('ready')
+      })
+      .catch((error: unknown) => {
+        if (active) setOpening(error instanceof Error && error.message === 'LEGACY_WORKSPACE_UNREADABLE' ? 'legacy-unreadable' : 'failed')
+      })
+    return () => { active = false }
+  }, [applyWorkspaceView])
 
   useEffect(() => {
     if (!workspaceReady || storageError) return
@@ -190,6 +198,7 @@ function App() {
   }, [persistEdits, storageError, workspaceReady])
 
   useEffect(() => {
+    if (!workspaceReady) return
     const openIntake = (event: KeyboardEvent) => {
       if (
         event.key.toLowerCase() === 'n' &&
@@ -203,14 +212,14 @@ function App() {
     }
     window.addEventListener('keydown', openIntake)
     return () => window.removeEventListener('keydown', openIntake)
-  }, [])
+  }, [workspaceReady])
 
   useEffect(() => {
-    if (notificationPermission !== 'granted') return
+    if (!workspaceReady || notificationPermission !== 'granted') return
     return scheduleBrowserNotifications(tasks, deliveredNotifications.current, () => {
       setNotice({ text: '浏览器通知发送失败，请检查网站通知权限。' })
     })
-  }, [notificationPermission, tasks])
+  }, [notificationPermission, tasks, workspaceReady])
 
   useEffect(() => {
     const refreshPermission = () => {
@@ -784,6 +793,8 @@ function App() {
     }
   }
 
+  if (opening !== 'ready') return <WorkspaceOpening state={opening} />
+
   return (
     <div className="app-shell">
       <a className="skip-link" href="#main-content">跳到主要内容</a>
@@ -802,7 +813,6 @@ function App() {
         </PageLoadBoundary>
       </div>
 
-      {!workspaceReady && <div className="workspace-status" role="status">正在恢复本机工作区…</div>}
       {storageError && <div className="workspace-status error" role="alert">本机数据库暂不可用；本次更改可能无法在刷新后保留。</div>}
       {notice && !selectedDraft && <div className="app-toast" role="status"><span>{notice.text}</span>{notice.restore && <button type="button" onClick={() => void handleArchiveDrafts(notice.restore ?? [], false)}>撤销</button>}{notice.undo && <button type="button" onClick={() => { notice.undo?.(); setNotice(null) }}>撤销</button>}<button type="button" onClick={() => setNotice(null)} aria-label="关闭提示">×</button></div>}
 
