@@ -1,5 +1,5 @@
 import { addDateOnlyDays, instantToWallClock, isDateOnly, zonedLocalDateTimeToInstant } from '../lib/timeSemantics'
-import { eventNoun } from './localActions'
+import { courseDocumentSuffix, eventNoun } from './localActions'
 import type { TimePointSuggestionV2 } from './types'
 
 export interface LocalTimeMatch extends Pick<TimePointSuggestionV2,
@@ -95,6 +95,7 @@ function* timeTokens(text: string) {
 }
 
 const documentVerb = /(?:提交|上交|递交|报送|上传|下载|核对|打印|复印|整理|出示|准备|携带|带来|带上?|领取|制作|撰写|填写|发送)[ \t]*$/u
+const datedDocument = new RegExp(String.raw`^[ \t]*([\p{Script=Han}A-Za-z]{0,26}?)(?:名单|记录|表|清单|报告|照片|材料|文件|证明|申请书|论文|${courseDocumentSuffix.source})(?=$|[\s、，,。；;：:！!？?（(]|和|及|与|或|并|至|截止|请|须|需)`, 'u')
 const rangeJoin = /^\s*(?:至|到|[-–—~～])\s*$/u
 
 // Keep the end of a named document for an adjacent list item. A bare
@@ -105,7 +106,7 @@ function documentEnd(text: string, start: number, end: number, previous: number)
   const joined = previous >= 0 && start - previous <= 12 && /^[ \t]*(?:[、和及与]|或者?)[ \t]*$/u.test(text.slice(previous, start))
   const governed = joined || documentVerb.test(before) || /确认[ \t]*$/u.test(before)
   if (!governed && before.trim()) return
-  const name = /^[ \t]*([\p{Script=Han}A-Za-z]{0,26}?)(?:名单|记录|纪要|表|清单|报告|照片|材料|文件|讲义|课件|证明|申请书|作业|论文)(?=$|[\s、，,。；;：:！!？?（(]|和|及|与|或|并|至|截止|请|须|需)/u.exec(after)
+  const name = datedDocument.exec(after)
   if (!name || /^(?:之?前|截止|最迟|需要?|应|须|请)|[或并及和与]|提交|上传|完成|回复|参加|结束后|开始前/u.test(name[1])) return
   if (!governed && !/^(?:请|须|需)(?:于|在)[^。；，,;\n]{1,24}前(?:提交|上传|递交|报送)/u.test(after.slice(name[0].length))) return
   if (name[1].startsWith('的') || eventNoun.test(name[1])) return end + name[0].length

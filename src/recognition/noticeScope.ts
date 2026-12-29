@@ -12,7 +12,7 @@ import { dailyHeadingScope } from './uncertainFacts'
 import { attachAttribute, holdForReview, inlineAttribute, pendingAttribute, pendingEvent, tentativeClock } from './timingNotes'
 import { changeAdjacentMeeting, correctionClauses, effectiveDates, implicitDeadline, linkedMeeting } from './dateCorrection'
 import { carriedItems, choiceSuffix, linkedClauses, readLinkedAction } from './linkedActions'
-import { completedStatement, scopedSubmission, submissionAudience, candidateAudience, conditionPattern, isPremise, isBackground, optionalPattern, readAction, type LocalAction } from './localActions'
+import { courseDocumentSuffix, completedStatement, scopedSubmission, submissionAudience, candidateAudience, conditionPattern, isPremise, isBackground, optionalPattern, readAction, type LocalAction } from './localActions'
 import { applicationAt } from './applicationScope'
 import { detachedDeadline, extractLocalTimes, type LocalTimeMatch } from './localTime'
 import { bindFormatObjects } from './scopeObject'
@@ -54,14 +54,26 @@ export interface ScopedAction extends LocalAction {
 const adjunct = /(?:随(?:表|文|件|申请|材料|报名表)?(?:一并)?附(?:上|带)?|一并附(?:上)?|附带|另附|须附|需附|附上)(.+)$/u
 const listIntro = /(?:附件材料清单|所需材料|材料清单|附件材料|附件说明|交付物|交付内容|交付件|补录材料|材料|包括|须交|要用|含)(?:列明|包括|含|是|为|有|如下)?[：:]?(.*)$/u
 const artifact = /表(?:单)?|单|证(?:书|明)?|报告|说明|稿|文稿|文件|文档|录音|视频|PPT|幻灯片|记录|协议|问卷|图表|流程图|设计图|海报|卡|票据|复印件|链接|提纲|问题|授权书|简历|材料|名单|论文|代码|压缩包|综述|声明|摘要|件|成片|反思|方案|数据|作品|陈述|文书|同意书|函|照片|书|扫描版|信/iu
-const submission = /^(?:提交|上传|填写|打印|下载|交付|附|递交|交|报送|制作|撰写|携带|出示|带|带来|带上|领取|发送|上交|补交)$/u
+const courseDocument = new RegExp(courseDocumentSuffix.source + '$', 'u')
+const submission = /^(?:提交|上传|填写|打印|下载|交付|附|递交|交回|交|报送|制作|撰写|携带|出示|带|带来|带上|领取|发送|上交|补交)$/u
 const conjunction = /(?<=.)(?:并(?:且|同时)?|之后再|然后|后再|再)/gu
 const joinedLead = /^(?:另|请|于|在|按|把|将|提交|上传|交|发送|参加|回复|确认|报告|准备|携|带|签到|完成|附(?!件))/u
 
-function attachments(object: string, quote: string, conditional: boolean, explicitList = false, carry = false): Attachment[] {
+function attachments(object: string, quote: string, conditional: boolean, explicitList = false,
+  context?: 'carry' | 'submission'): Attachment[] {
+  // Check each object independently. A concrete course document does not
+  // turn a neighbouring action or a request for information into a file.
+  const recognized = (name: string) => {
+    if (context === 'carry') return true
+    if (name.endsWith('信息')) return false
+    if (artifact.test(name.replace(/信息/gu, ''))) return true
+    if (context !== 'submission' || name.includes('或') || !courseDocument.test(name)) return false
+    const join = name.indexOf('并')
+    return join < 0 || !readAction(name.slice(join + 1), false)
+  }
   const cleaned = object.replace(choiceSuffix, '')
   const alternatives = cleaned.split(/或者|或/u)
-  const differentMaterials = alternatives.length > 1 && (carry || alternatives.every(name => artifact.test(name)))
+  const differentMaterials = alternatives.length > 1 && alternatives.every(recognized)
   const parts = differentMaterials ? alternatives : cleaned.split(/[、和及与]/u)
   const choose = differentMaterials || cleaned !== object && parts.length > 1
   return parts.flatMap(part => {
@@ -71,7 +83,7 @@ function attachments(object: string, quote: string, conditional: boolean, explic
       .replace(/(?:各一份|均须提供|都要一份|缺一不可|都要有|为可选材料|可选|不作强制要求|由申请人自愿附上|有就放|是办理所需|一式\d+份|格式|等材料)$/u, '')
       .replace(/(?:PDF|DOCX?|A[0-5]|竖版|横版)/giu, '').replace(/(?:交至|发至|上传至|到系统|至平台|至邮箱|至指定).*/u, '')
       .replace(/^\d+(?:字|分钟|页)/u, '').trim()
-    if (!name || name.length > 50 || /^(?:材料|附件|格式|文件|电子版|参加|报名|签到|是否参加|至.*|需.*)$/u.test(name) || !explicitList && !carry && !artifact.test(name)) return []
+    if (!name || name.length > 50 || /^(?:材料|附件|格式|文件|电子版|参加|报名|签到|是否参加|至.*|需.*)$/u.test(name) || !explicitList && !recognized(name)) return []
     return [{ name, quote, conditional: conditional || choose, choice: choose && !conditional, format }]
   })
 }
@@ -122,7 +134,8 @@ function clauses(source: string, readTimes: (text: string) => LocalTimeMatch[]) 
       const after = join.index + join[0].length
       const next = clause.slice(after)
       const parallel = join[0].startsWith('并')
-      if (!parallel || !joinedLead.test(next)) {
+      const print = /^打印(?!机)./u.test(next) && clause[join.index - 1] !== '合' && !isBackground(clause)
+      if (!parallel || !joinedLead.test(next) && !print) {
         // Split before the second clock, so a later “开会后” cannot
         // absorb both dates into the first action in orderedClauses.
         if (clause.length > 240 || /的(?:同学|学生|团队|队伍|申请人|人员)|或(?:者)?|任选|二选一|仅供|供参考/u.test(clause)) continue
@@ -558,10 +571,12 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       if (piece.response?.form) item.materials.push({ name: piece.response.form, quote, conditional: true, format: [] })
       pending = []
       procedure = undefined
-      if (!piece.reply && !application && !bound && !listWithDeadline.length && !pendingDelivery && (submission.test(action.verb) || artifact.test(action.object))) {
-        // “提交作业” names a deliverable. A reception window alone names a procedure.
-        const assignment = !action.inferred && submission.test(action.verb) && action.object.endsWith('作业')
-        item.materials.push(...attachments(action.object, quote, false, assignment, (inMeeting || !!piece.checkAttendance) && carriedItems(action)))
+      const handoff = submission.test(action.verb) || canRoute(action)
+      const question = /^(?:回复|确认|告知)$/u.test(action.verb) && /是否|能否|可否|要不要/u.test(action.object)
+      if (!piece.reply && !question && !application && !bound && !listWithDeadline.length && !pendingDelivery && (handoff || artifact.test(action.object))) {
+        const carry = (inMeeting || !!piece.checkAttendance) && carriedItems(action)
+        const context = carry ? 'carry' : !action.inferred && handoff ? 'submission' : undefined
+        item.materials.push(...attachments(action.object, quote, false, false, context))
       }
     }
     const inheritsWindow = previous && !removed.has(previous) && lastEnd === piece.start - piece.breakBefore.length

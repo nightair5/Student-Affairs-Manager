@@ -103,3 +103,89 @@ describe('独立材料说明按明确名称核对归属', () => {
     expect(choice.ambiguities.find(a => a.field === '材料选择')?.options).toEqual(['视频', '海报'])
   })
 })
+
+describe('独立交件动作中的课程材料', () => {
+  it('会后提交的讲义单独归属，不借用报告截止时间', () => {
+    const report = '2027年2月2日16点提交课程报告'
+    const handout = '2027年2月3日18点开会后提交复习讲义'
+    const r = read(report + '并' + handout + '。')
+    expect(r.titles).toEqual(['提交课程报告', '提交复习讲义'])
+    expect(r.materials).toHaveLength(2)
+    expect(r.owned('提交课程报告')).toMatchObject([{ name: '课程报告', selected: true }])
+    const [item] = r.owned('提交复习讲义')
+    expect(item).toMatchObject({ name: '复习讲义', selected: true, required: true })
+    expect(r.evidence.some(e => item.evidenceIds.includes(e.id) && e.quote === handout)).toBe(true)
+    expect(r.timePoints).toMatchObject([{ rawText: '2027年2月2日16点', relatedMaterialTempIds: [r.materials[0].tempId] }])
+  })
+
+  it.each(['截图', '讲义', '纪要', '课件', '作业'])('材料标题的日期只作名称，保留单独的提交期限 %s', suffix => {
+    const name = '4月8日的答辩' + suffix
+    const r = read('请于明天17点前提交' + name + '。')
+    expect(r.titles).toEqual(['提交' + name])
+    expect(r.owned('提交' + name)).toMatchObject([{ name, selected: true }])
+    expect(r.timePoints.map(item => item.normalizedValue)).toEqual(['2026-03-09T17:00:00+08:00'])
+    expect(r.events).toEqual([])
+  })
+
+  it('保留明确的上传渠道、讲义格式和打印材料', () => {
+    const r = read('请在课程平台上传复习讲义。复习讲义格式为PDF。请打印讲义和答题卡。')
+    expect(r.owned('上传复习讲义')).toMatchObject([
+      { name: '复习讲义', submissionChannel: '课程平台', formatRequirements: ['PDF'] },
+    ])
+    expect(r.owned('打印讲义和答题卡').map(m => [m.name, m.submissionChannel])).toEqual([['讲义', null], ['答题卡', null]])
+  })
+
+  it.each(['如果参加培训，请打印复习讲义。', '入围团队请上传复习讲义。', '可选提交复习讲义。'])('有条件或可选的材料不预选 %s', quote => {
+    const r = read(quote)
+    expect(r.materials).toMatchObject([{ name: '复习讲义', selected: false }])
+  })
+
+  it('只在完整的材料选项之间提供选择', () => {
+    const r = read('请提交讲义或课程报告（二选一）。')
+    expect(r.materials.map(m => [m.name, m.selected, m.required])).toEqual([['讲义', false, false], ['课程报告', false, false]])
+    expect(r.ambiguities.find(a => a.field === '材料选择')?.options).toEqual(['讲义', '课程报告'])
+  })
+
+  it.each([
+    ['提交申请和讲义', ['讲义']], ['提交报名信息和作业', ['作业']],
+    ['提交信息表和推荐信', ['信息表', '推荐信']], ['提交个人信息和申请书', ['申请书']],
+    ['打印讲义和报名信息', ['讲义']], ['提交PDF讲义', ['讲义']],
+  ] as const)('逐个识别交件对象 %s', (body, names) => {
+    expect(read(body).materials.map(m => m.name)).toEqual(names)
+  })
+
+  it.each([
+    '提交申请', '提交报名', '提交个人信息', '上传信息', '打印报名信息', '请上传至教学平台',
+    '提交讲义申请', '确认是否需要打印讲义', '回复是否收到报告', '回复是否需要提交复习讲义',
+    '开会后无需提交讲义', '讲义格式为PDF', '老师统一上传讲义',
+  ])('不把流程、信息、渠道或询问内容当成交件材料 %s', body => {
+    expect(read(body).materials).toEqual([])
+  })
+})
+
+describe('明确的并列打印与上传', () => {
+  it('不会把申请和打印合成材料名', () => {
+    const r = read('提交申请并打印复习讲义。')
+    expect(r.titles).toEqual(['提交申请', '打印复习讲义'])
+    expect(r.owned('提交申请')).toEqual([])
+    expect(r.owned('打印复习讲义')).toMatchObject([{ name: '复习讲义' }])
+  })
+
+  it('打印与上传各自归属，合并打印保留原句', () => {
+    const r = read('上传讲义并打印课程报告。')
+    expect(r.owned('上传讲义')).toMatchObject([{ name: '讲义' }])
+    expect(r.owned('打印课程报告')).toMatchObject([{ name: '课程报告' }])
+    expect(read('请合并打印讲义。').evidence.some(e => e.quote === '请合并打印讲义')).toBe(true)
+  })
+
+  it('信息接收人不是材料，信息截图是明确文件', () => {
+    expect(read('请上传个人信息给班长。').materials).toEqual([])
+    expect(read('请上传课程信息截图。').materials).toMatchObject([{ name: '课程信息截图' }])
+  })
+})
+
+it('不把否定或背景中的并列打印拆成义务，保留并行课程名称', () => {
+  expect(read('无需提交申请并打印讲义。').titles).toEqual([])
+  expect(read('通知仅供查询：提交报名并打印讲义。').titles).toEqual([])
+  expect(read('请打印并行计算讲义。').materials).toMatchObject([{ name: '并行计算讲义' }])
+})
