@@ -67,13 +67,15 @@ const replacement = new RegExp('^(?:(?:交件|提交|上传|上交|递交|报送
 // A waiver can remove one part of a preparation without cancelling the
 // hand-in. Only a complete, adjacent statement can override the earlier text.
 function waivePreparation(item: ScopedAction, word: string, source: string, start: number, cursor: number) {
-  const match = /^[，,]\s*(?:无需|无须|不必|不用|不再)(打印|(?:本人|导师|老师|指导教师)?签字|(?:学院)?盖章)\s*(?=$|[。；;！!\r\n])/u
+  const match = /^[，,]\s*(?:无需|无须|不必|不用|不再)(打印|(?:本人|导师|老师|指导教师)?(?:签字|签名|签署)|(?:学院)?盖章)\s*(?=$|[。；;！!\r\n])/u
     .exec(source.slice(cursor))
-  if (!match || !word.includes(match[1])) return false
+  if (!match) return false
+  const waived = match[1].replace(/签名|签署/u, '签字')
+  if (!word.replace(/签名|签署/u, '签字').replace('统一', '').includes(waived)) return false
   const quote = source.slice(start, cursor + match[0].length).trim()
   const file = item.materials[0]
   if (item.combinedVerb) {
-    const remaining = word.replace(match[1], '').replace(/并|本人/gu, '')
+    const remaining = word.replace(waived, '').replace(/并|本人/gu, '')
     item.combinedVerb = remaining ? remaining + '并' + item.verb : undefined
     item.title = (item.combinedVerb ?? item.verb) + item.object
   } else {

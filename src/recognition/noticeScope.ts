@@ -13,8 +13,9 @@ import { deadlineBlocks } from './deadlineBlocks'
 import { actorContext, audienceText } from './actorContext'
 import { meetingTiming } from './afterMeeting'
 import { delegatedEndorsement, optionalEndorsement, skipOptionalEndorsements, withdrawnEndorsement } from './formEndorsement'
+import { datedSignature, signatureRequirements, studentDelivery } from './staffEndorsement'
 import { formChanges } from './formChanges'
-import { delegatedHandIn, earlierForms, formHandoff, orderedAfter, orderedClauses, preparedDelivery, prerequisite, formPreparations } from './orderedActions'
+import { delegatedHandIn, monitorHandIn, earlierForms, formHandoff, orderedAfter, orderedClauses, preparedDelivery, prerequisite, formPreparations } from './orderedActions'
 import { citeDelivery, deliveryEmphasis, questionDelivery, repeatsDelivery, singleDelivery } from './deliveryEmphasis'
 import { withdrawal, type WithdrawalNote } from './withdrawn'
 import { monthHeadings } from './monthHeading'
@@ -252,6 +253,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   const fields = materialFields(attachments, unresolved)
   const forms = earlierForms(source, readTimes, notes)
   const preparedChecks = new Map<ScopedAction, string>()
+  const signatures = signatureRequirements()
+  let pendingSignature: ReturnType<typeof datedSignature>
   const formSteps = formChanges(source, notes)
   const groups = groupedDeadlines(source, documentName, notes)
   const deadlines = deadlineBlocks(source, readTimes)
@@ -275,6 +278,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   const corrected = correctionClauses(source, linkedPieces, readTimes, withoutTimes)
   const replies = responseClauses(corrected, readTimes, withoutTimes)
   for (const piece of attendanceClauses(source, replies, s => withoutTimes(s, readTimes(s)))) {
+    const precedingSignature = pendingSignature
+    pendingSignature = undefined
     const stage = staged.at(piece.start)
     const newSection = stage !== previousStage
     previousStage = stage
@@ -404,7 +409,19 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const status = submissionAudience(text)
     const inherited = !actor.reset && /^[，,]\s*$/u.test(piece.breakBefore) ? pendingStatus : undefined
     pendingStatus = undefined
-    const delegated = channel && delegatedHandIn(text) || delegatedEndorsement(text)
+    const neighbor = previous && items.length === sentenceAt + 1 && !removed.has(previous)
+      && lastEnd === piece.start - piece.breakBefore.length && /^[，,]$/u.test(piece.breakBefore)
+      && piece.end - lastStart <= 450 && previous.stage === stage ? previous : undefined
+    if (neighbor && !inline && !channel && !piece.delivery && !piece.subjectText && !piece.withdrawn && !piece.tentative
+      && conditionStart === undefined && !stage?.audience && actor.role !== 'restricted' && !/[？?]/u.test(punctuation)) {
+      pendingSignature = datedSignature(neighbor, route.text, allTimes, line, piece.end)
+      if (pendingSignature) {
+        signatures.remember(pendingSignature)
+        priorDate = undefined
+        continue
+      }
+    }
+    const delegated = monitorHandIn(text) || channel && delegatedHandIn(text) || delegatedEndorsement(text)
     if (delegated && text.includes('班长')) notes.push({ field: '提交要求', quote: line, message: '该步骤由班长交件，请核对是否适用于你。' })
     if (delegated || actor.heading || actor.role === 'staff' || completedStatement(text)) {
       // A reported date cannot anchor a later, otherwise undated clock.
@@ -443,9 +460,6 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       rawText: time.rawText + (piece.text.slice(time.end).match(/^\s*(?:之前|前)/u)?.[0] ?? ''),
     }))
     const active = provisional ? resolved.map(holdForReview) : resolved
-    const neighbor = previous && items.length === sentenceAt + 1 && !removed.has(previous)
-      && lastEnd === piece.start - piece.breakBefore.length && /^[，,]$/u.test(piece.breakBefore)
-      && piece.end - lastStart <= 450 && previous.stage === stage ? previous : undefined
     if (neighbor && neighbor.times[0]?.calendarShift && reviseShift(neighbor, piece.text, times,
       source.slice(lastStart, piece.end).trim(), source.slice(piece.end, piece.end + 452), readTimes)) {
       priorDate = undefined
@@ -620,11 +634,17 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     // Identify the omitted object from the original step. Only the corrected
     // date is active. Check its order against the prerequisite after binding.
     const handoff = route.review && text === route.text && active.length === 1 ? route.handoff : undefined
+    const student = studentDelivery(route.text)
+    const signed = precedingSignature && precedingSignature.origin === previous && !removed.has(previous)
+      && previous.stage === stage && /^[，,]$/u.test(piece.breakBefore) && precedingSignature.end === piece.start - piece.breakBefore.length
+      && handoffDates.length === 1 && handoffDates[0].hasDate && !provisional && !voluntarySign
+      ? precedingSignature : undefined
     const form = prepared?.step || previous && (preparations || endingFill.test(previous.verb)) && !conditional && (!optional || voluntarySign)
-      && !actor.reset && !inline && (!route.review || handoff) && (!previousDates.length || revised)
-      && !/[？?]/u.test(source.charAt(piece.end)) && lastEnd === piece.start - piece.breakBefore.length
-      && (neighbor || preparations || ((joined && !linked) || ordered) && !removed.has(previous)) && piece.end - lastStart <= 450
-      && formHandoff(previous, voluntarySign || handoff || text, piece.breakBefore, handoffDates, body, preparations, channel?.name)
+      && (!actor.reset || !!student && actor.role === 'students') && !inline && (!route.review || handoff) && (!previousDates.length || revised)
+      && !/[？?]/u.test(source.charAt(piece.end)) && piece.end - lastStart <= 450
+      && (signed || lastEnd === piece.start - piece.breakBefore.length
+        && (neighbor || preparations || ((joined && !linked) || ordered) && !removed.has(previous)))
+      && formHandoff(previous, voluntarySign || handoff || student || text, piece.breakBefore, handoffDates, body, preparations, channel?.name, !!signed)
     // A signature page is a document, and “签字吗” is a question.
     // Neither supplies the missing object of a signing instruction.
     if (!form && /^(?:请|于|在|之?前|本人)*(?:签字|签名)(?:页|照片|图片|样本|扫描件|复印件|原件|吗|呢|么)$/u.test(text)) {
@@ -858,7 +878,9 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     } else {
       lastStart = start
     }
-    if (form || parallel) formSteps.track(item, start, piece.end, parallel ? previous : undefined, prepared?.word)
+    const signature = signed && form && item.materials[0]?.name === signed.origin.object ? signed : undefined
+    if (signature) signatures.bind(signature, item, !!student)
+    if (form || parallel) formSteps.track(item, start, piece.end, parallel ? previous : undefined, prepared?.word ?? signature?.quote)
     fields.add(item)
     forms.collect(item, sentenceStart, piece)
     deadlines?.add(piece.start, item)
@@ -876,6 +898,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   const routed = groups.bindChannels(kept)
   fields.bind(routed)
   routed.forEach(formSteps.checkTail)
+  signatures.check(preparedChecks)
   skipOptionalEndorsements(routed)
   for (const [item, message] of preparedChecks) {
     if (item.reviewWithdrawal || !routed.includes(item)) continue

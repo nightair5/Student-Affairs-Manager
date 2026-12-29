@@ -32,6 +32,10 @@ function handoffClock(first: LocalTimeMatch | undefined, later: LocalTimeMatch |
 }
 
 // A destination can make an actor look like the document in “由班长交到…”.
+export function monitorHandIn(text: string) {
+  return /^(?:请|于|在|之?前|由)*班长(?:负责|统一|请|于|在|之?前)*(?:(?:提交|上交|递交|交回|补交|上传|报送)(?!的)|交(?=到|至|$))/u.test(text)
+}
+
 export function delegatedHandIn(text: string) {
   const match = /^(?:请|于|在|之?前)*由(.{2,12}?)(?:负责|统一|请|于|在|之?前)*(?:(?:提交|上交|递交|交|上传|报送)(?:至|到)|交回)/u.exec(text)
   return !!match && (match[1] === '班长' || roleHeading(match[1]) === 'staff')
@@ -139,7 +143,7 @@ function withoutDestination(text: string, channel?: string) {
     ? text.slice(0, -destination.length - 1) : text
 }
 
-function canPassForm(first: ScopedAction, intermediate: boolean) {
+export function canPassForm(first: ScopedAction, intermediate: boolean) {
   return singleDelivery(intermediate ? { ...first, after: undefined } : first) && !first.channel && !first.channelReview
     && !first.reviewWithdrawal && !first.materials[0].choice && namedForm(first.object) && (intermediate || directFill(first))
 }
@@ -147,7 +151,7 @@ function canPassForm(first: ScopedAction, intermediate: boolean) {
 // Resolve an omitted form only across an immediate, affirmative instruction.
 // A separate date belongs to the hand-in, never to the earlier fill-in.
 export function formHandoff(first: ScopedAction, text: string, join: string, times: ScopedAction['times'],
-  body: string, preparations: ReadonlySet<string> | undefined, channel?: string) {
+  body: string, preparations: ReadonlySet<string> | undefined, channel?: string, afterSignature = false) {
   const optionalStep = !!preparations && first.optional
   if (times.length > 1 || !canPassForm(optionalStep ? { ...first, optional: false } : first, !!preparations)) return
   const tail = withoutDestination(text, channel)
@@ -167,14 +171,16 @@ export function formHandoff(first: ScopedAction, text: string, join: string, tim
   if (sign && bare.includes('打印') && (preparations?.has('打印') || bare.indexOf('打印') !== bare.lastIndexOf('打印'))) return
   const moved = /^[把将]/u.test(statement) && statement.slice(1).startsWith(first.object)
   const match = startingDelivery.exec(moved ? statement.slice(first.object.length + 1) : statement)
-  if (optionalStep && (print || sign || endorsement)) return
+  if ((optionalStep || afterSignature) && (print || sign || endorsement)) return
   if (!print && !sign && !endorsement && (!match || match[2] && (moved || match[2] !== first.object))) return
   const verb = sign ? '签署' : moved && channel && match?.[1] === '交' ? '提交' : match?.[1] ?? '打印'
   // Each separate preparation needs its own ordered deadline.
   if (!pendingYear && (print || sign || endorsement || preparations) && (!a?.normalizedValue || !b?.normalizedValue || a.normalizedValue >= b.normalizedValue
     || a.normalizedValue.slice(0, 10) === b.normalizedValue.slice(0, 10) && (!a.hasClock || !b.hasClock))) return
-  const shared = !b ? !a || join.startsWith('并') : !clock && !!a?.normalizedValue && a.normalizedValue === b.normalizedValue
-  if (!pendingYear && b && !clock && (!b.normalizedValue || a?.normalizedValue && b.normalizedValue < a.normalizedValue)) return
+  // A staff signature separates the two tasks even on the same day. Check
+  // all three dates together after the final hand-in has been corrected.
+  const shared = !afterSignature && (!b ? !a || join.startsWith('并') : !clock && !!a?.normalizedValue && a.normalizedValue === b.normalizedValue)
+  if (!afterSignature && !pendingYear && b && !clock && (!b.normalizedValue || a?.normalizedValue && b.normalizedValue < a.normalizedValue)) return
   const combinedVerb = sign && bare.includes('打印') ? (bare.startsWith('打印') ? '打印并签署' : '签署并打印') : undefined
   const action: LocalAction = endorsement ?? { kind: 'task', verb, object: first.object, combinedVerb, title: (combinedVerb ?? verb) + first.object }
   const format = sign && bare.includes('手写') ? bare.slice(bare.indexOf('手写')).replace(/并打印$/u, '') : undefined
