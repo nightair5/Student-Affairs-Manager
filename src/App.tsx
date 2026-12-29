@@ -32,7 +32,7 @@ import { markOnboardingComplete, shouldShowOnboarding } from './lib/onboarding'
 import { CapturePersistenceService } from './domain/v2/capture'
 import { CanonicalWorkspaceRepository } from './domain/v2/repository'
 import { commitDomainPlan } from './domain/v2/domainCommit'
-import { buildReviewPlan, pendingEvents, reviewDraft, reviewPlanInput, reviewTask, setTaskSelection } from './recognition/reviewState'
+import { buildReviewPlan, pendingEvents, reviewDraft, reviewPlanInput, reviewTask, setTaskSelection, toggleReviewMaterial } from './recognition/reviewState'
 import { reviewTaskTimePoints } from './recognition/reviewSelection'
 import { isReviewPlaceholder, mergeReviewIssue, mergeReviewItems, splitReviewIssue, splitReviewItem } from './recognition/reviewStructure'
 import { updateReviewItem } from './recognition/reviewEdits'
@@ -497,27 +497,16 @@ function App() {
   const handleToggleRecognitionEntity = (draftId: string, kind: 'event' | 'material' | 'timePoint', tempId: string, selected: boolean) => {
     setDrafts((current) => current.map((draft) => {
       if (draft.id !== draftId || !draft.recognitionResult) return draft
-      const material = kind === 'material' ? draft.recognitionResult.materials.find((item) => item.tempId === tempId) : undefined
+      if (kind === 'material') return toggleReviewMaterial(draft, tempId, selected)
       const timePoint = kind === 'timePoint' ? draft.recognitionResult.timePoints.find((item) => item.tempId === tempId) : undefined
       return {
         ...draft,
-        items: material ? draft.items.map((item) => material.relatedTaskTempIds.includes(item.suggestion.id)
-          ? {
-              ...item,
-              suggestion: {
-                ...item.suggestion,
-                materials: selected
-                  ? [...new Set([...item.suggestion.materials, material.name])]
-                  : item.suggestion.materials.filter((name) => name !== material.name),
-              },
-            }
-          : item) : timePoint ? draft.items.map((item) => reviewTaskTimePoints(draft.recognitionResult!, item.suggestion.id).some(point => point.tempId === timePoint.tempId && point.type.endsWith('_deadline'))
+        items: timePoint ? draft.items.map((item) => item.status === '待确认' && reviewTaskTimePoints(draft.recognitionResult!, item.suggestion.id).some(point => point.tempId === timePoint.tempId && point.type.endsWith('_deadline'))
             ? { ...item, suggestion: { ...item.suggestion, deadline: selected ? timePoint.normalizedValue ?? '' : '' } }
             : item) : draft.items,
         recognitionResult: {
           ...draft.recognitionResult,
           events: kind === 'event' ? draft.recognitionResult.events.map((item) => item.tempId === tempId ? { ...item, selected } : item) : draft.recognitionResult.events,
-          materials: kind === 'material' ? draft.recognitionResult.materials.map((item) => item.tempId === tempId ? { ...item, selected } : item) : draft.recognitionResult.materials,
           timePoints: kind === 'timePoint' ? draft.recognitionResult.timePoints.map((item) => item.tempId === tempId ? { ...item, selected } : item) : draft.recognitionResult.timePoints,
         },
         updatedAt: new Date().toISOString(),

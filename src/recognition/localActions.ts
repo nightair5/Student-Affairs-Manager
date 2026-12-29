@@ -56,6 +56,9 @@ export function readAction(value: string, timed: boolean): LocalAction | null {
     .replace(/^[^：:]{1,48}(?:要求|通知|提醒|如下|事项|安排|节点|时间表|注意|步骤)[：:]/u, '')
     .replace(/^(?:.*?(?:的同学|的学生|的团队|的队伍|申请人|参会人员|入围团队|候选人|各组|入围后))(?=还要|应|须|需|请|另|要|记得|在|去)/u, '')
     .replace(/^(?:\d+[｜|、.]|[（(]\d+[）)]|[-•＊*])\s*/u, '').replace(/^[｜|：:]+/u, '').trim())
+  if (/^(?:后|之后)?(?:将|就)?(?:关闭|停止)(?:上传|提交|交付|报送)(?:通道|入口|窗口)?$/u.test(text)
+    || /^(?:提交|上传|发送|上交|报送)(?:至|到|给)/u.test(text)
+    || /^(?:汇报|提交|上传|答辩)?(?:材料|文件)(?:格式|命名)(?:说明|要求)/u.test(text)) return null
   if (!text || /^(?:附件说明|材料清单|备注|格式|文件名|命名|所需材料|交付件|提交渠道|联系方式|联系人|收件地址)/u.test(text)) return null
   if (/^(?:[:：]|注意[:：])/u.test(text)) text = tidy(text.slice(text.indexOf('：') + 1))
   const marker = text.search(revisionPattern)
@@ -64,6 +67,14 @@ export function readAction(value: string, timed: boolean): LocalAction | null {
   if (/^(?:.*?)(?:自愿报名|参加自愿|自愿参加)$/u.test(text) && !eventNoun.test(text)) return null
   const restrictedWindow = text.match(/(?:不再接受|不再受理)(.{1,60}(?:核验|认证|确认|申请))$/u)
   if (timed && restrictedWindow) return task('完成', restrictedWindow[1], true)
+  // A named administrative procedure can precede its verb. Require a timed
+  // request and a specific procedure, not a generic office or closing notice.
+  if (timed) {
+    const procedure = text.match(/^(?:.*?把)?([^：:，、]{1,28}?(?:备案|复核|登记|核验|认证|签字|签章|签名))(?:手续)?(?:最晚|之前|前|务必|要在|应在|须于|于|需|应|要)*(?:办|办了|办好|办完|办结)$/u)
+    if (procedure && !/^(?:由|学院|学校|教务处|系统|主办方|办公室|已|不得)/u.test(procedure[1])) {
+      return task(/签[字章名]$/u.test(procedure[1]) ? '完成' : '办理', procedure[1])
+    }
+  }
   const signature = text.match(/(?:找|请)(.{1,14}?)(?:签字|签名|签章)$/u)
   if (signature) {
     const object = signature[1] + text.slice(-2)

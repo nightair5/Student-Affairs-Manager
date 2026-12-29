@@ -8,6 +8,7 @@ export interface LocalTimeMatch extends Pick<TimePointSuggestionV2,
   hasDate: boolean
   hasClock: boolean
   isRangeEnd: boolean
+  calendarEvidence?: string
 }
 
 // Keep OCR-confusable digits within the original span but never silently guess their value.

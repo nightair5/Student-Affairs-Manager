@@ -1,4 +1,6 @@
 import { buildDomainCommitPlan, type DomainCommitSelection } from '../domain/v2/domainCommit'
+import { setReviewMaterial } from './reviewMaterials'
+export { setTaskSelection } from './reviewMaterials'
 import { manualEntryFields } from './manualEntry'
 import { includeConfirmedPrerequisites, reviewDependencyIssues } from './reviewDependencies'
 import { isolatedReviewFacts } from './reviewShared'
@@ -57,31 +59,31 @@ export function reviewTask(task: Task, saved?: WorkspaceV8['tasks'][number]): Ta
   return task
 }
 
-export function setTaskSelection(draft: ExtractionDraft, itemId: string, selected: boolean): ExtractionDraft {
-  const item = draft.items.find(candidate => candidate.id === itemId)
-  if (!item || item.status !== '待确认') return draft
-  const now = new Date().toISOString()
-  const result = draft.recognitionResult
-  const names: string[] = []
-  const materials = result?.materials.map(material => {
-    if (!selected || !material.required || material.relatedTaskTempIds.length !== 1 || material.relatedTaskTempIds[0] !== item.suggestion.id) return material
-    names.push(material.name)
-    return { ...material, selected: true }
-  })
-  return {
-    ...draft, updatedAt: now,
-    items: draft.items.map(candidate => candidate.id !== itemId ? candidate : {
-      ...candidate, selected, updatedAt: now,
-      suggestion: { ...candidate.suggestion, materials: [...new Set([...candidate.suggestion.materials, ...names])] },
-    }),
-    recognitionResult: result && materials ? { ...result, materials } : result,
-  }
-}
-
 export function pendingEvents(draft: ExtractionDraft, events: Event[]) {
   // Event IDs follow the stable domain-commit ID contract, not the event title.
   return draft.recognitionResult?.events.filter(event =>
     !events.some(saved => saved.id === 'event:' + draft.id + ':' + event.tempId)) ?? []
+}
+
+export function materialChoices(draft: ExtractionDraft, taskId: string) {
+  const result = draft.recognitionResult
+  if (!result) return []
+  return result.ambiguities.filter(entry => entry.field === '材料选择').flatMap(entry => {
+    const choices = result.materials.filter(material => material.relatedTaskTempIds.includes(taskId)
+      && !material.required && material.evidenceIds.some(id => entry.evidenceIds.includes(id)))
+    return choices.length > 1 ? [choices] : []
+  })
+}
+
+export function toggleReviewMaterial(draft: ExtractionDraft, tempId: string, selected: boolean) {
+  const active = draft.items.filter(item => item.status === '待确认' && item.selected !== false)
+  const group = active.flatMap(item => materialChoices(draft, item.suggestion.id))
+    .find(choices => choices.some(material => material.tempId === tempId))
+  const now = new Date().toISOString()
+  const changed = setReviewMaterial(draft, tempId, selected, now)
+  if (!group || !selected || changed === draft) return changed
+  return group.reduce((current, option) => option.tempId === tempId ? current
+    : setReviewMaterial(current, option.tempId, false, now), changed)
 }
 
 export function reviewPlanInput(draft: ExtractionDraft, events: Event[], itemId?: string) {
@@ -101,6 +103,11 @@ export function reviewPlanInput(draft: ExtractionDraft, events: Event[], itemId?
     if (!suggestion.title.trim() || !suggestion.nextAction.trim()) return { error: '请填写任务名称和下一步动作。' }
     if (!Number.isInteger(suggestion.estimatedMinutes) || suggestion.estimatedMinutes < 5 || suggestion.estimatedMinutes > 10080) {
       return { error: '预计耗时应为 5 到 10080 分钟。' }
+    }
+    for (const group of materialChoices(draft, suggestion.id)) {
+      if (group.filter(material => selection.materialTempIds.includes(material.tempId)).length !== 1) {
+        return { error: '“' + suggestion.title + '”请从' + group.map(material => material.name).join('、') + '中选一项。' }
+      }
     }
     const dates = reviewTaskTimePoints(result, suggestion.id).filter(isDeadline)
     const active = dates.filter(point => selection.timePointTempIds.includes(point.tempId))

@@ -1,11 +1,15 @@
 import { conditionPattern, isBackground, optionalPattern, readAction, revisionPattern, type LocalAction } from './localActions'
 import { extractLocalTimes, type LocalTimeMatch } from './localTime'
+import { bindFormatObjects } from './scopeObject'
+import { laterSameDayClocks } from './scopeAnchor'
 
 interface Attachment {
   name: string
   quote: string
   conditional: boolean
   format: string[]
+  naming?: string[]
+  choice?: boolean
 }
 
 export interface ScopedAction extends LocalAction {
@@ -17,28 +21,35 @@ export interface ScopedAction extends LocalAction {
 }
 
 const adjunct = /(?:随(?:表|文|件|申请|材料|报名表)?(?:一并)?附(?:上|带)?|一并附(?:上)?|附带|另附|须附|需附|附上)(.+)$/u
-const listIntro = /(?:所需材料|材料清单|附件材料|附件说明|交付物|交付内容|交付件|补录材料|材料|包括|须交|要用|含)(?:列明|包括|含|是|为|有|如下)?[：:]?(.*)$/u
-const artifact = /表(?:单)?|单|证(?:书|明)?|报告|说明|稿|文稿|文件|文档|录音|视频|PPT|幻灯片|记录|协议|问卷|图表|海报|卡|票据|复印件|链接|提纲|问题|授权书|简历|材料|名单|论文|代码|压缩包|综述|声明|摘要|件|成片|反思|方案|数据|作品|陈述|文书|同意书|函|照片|书|扫描版|信/iu
+const listIntro = /(?:附件材料清单|所需材料|材料清单|附件材料|附件说明|交付物|交付内容|交付件|补录材料|材料|包括|须交|要用|含)(?:列明|包括|含|是|为|有|如下)?[：:]?(.*)$/u
+const artifact = /表(?:单)?|单|证(?:书|明)?|报告|说明|稿|文稿|文件|文档|录音|视频|PPT|幻灯片|记录|协议|问卷|图表|流程图|海报|卡|票据|复印件|链接|提纲|问题|授权书|简历|材料|名单|论文|代码|压缩包|综述|声明|摘要|件|成片|反思|方案|数据|作品|陈述|文书|同意书|函|照片|书|扫描版|信/iu
 const submission = /^(?:提交|上传|填写|打印|下载|交付|附|递交|交|报送|制作|撰写|携带|出示|带|带来|带上|领取|发送|上交|补交)$/u
 const conjunction = /(?<=.)并(?:且|同时)?(?=(?:另|请|于|在|按|把|将|提交|上传|交|发送|参加|回复|确认|报告|准备|携|带|签到|完成|附(?!件)))/gu
 
 function attachments(object: string, quote: string, conditional: boolean, explicitList = false): Attachment[] {
-  return object.split(/[、和及与]/u).flatMap(part => {
+  const cleaned = object.replace(/[（(]?(?:二选一|三选一|任选其一|任选一项|任选一种)[）)]?$/u, '')
+  const alternatives = cleaned.split(/或者|或/u)
+  const differentMaterials = alternatives.length > 1 && alternatives.every(name => artifact.test(name))
+  const parts = differentMaterials ? alternatives : cleaned.split(/[、和及与]/u)
+  const choose = differentMaterials || cleaned !== object && parts.length > 1
+  return parts.flatMap(part => {
     const format = part.match(/\b(?:PDF|DOCX?|PPTX?|ZIP|JPE?G|PNG)\b|PDF|A[0-5]|竖版|横版/giu) ?? []
-    const name = part.replace(/^(?:[各每]?(?:一份|一张|一个)|盖章后的|签字后的|签字的|好)+/u, '')
+    const name = part.replace(/^(?:PDF|DOCX?|PPTX?|ZIP|JPE?G|PNG)(?:或(?:PDF|DOCX?|PPTX?|ZIP|JPE?G|PNG))+(?:格式)?的?/iu, '')
+      .replace(/^(?:[各每]?(?:一份|一张|一个)|盖章后的|签字后的|签字的|好)+/u, '')
       .replace(/(?:各一份|均须提供|都要一份|缺一不可|都要有|为可选材料|可选|不作强制要求|由申请人自愿附上|有就放|是办理所需|一式\d+份|格式|等材料)$/u, '')
       .replace(/(?:PDF|DOCX?|A[0-5]|竖版|横版)/giu, '').replace(/(?:交至|发至|上传至|到系统|至平台|至邮箱|至指定).*/u, '')
       .replace(/^\d+(?:字|分钟|页)/u, '').trim()
     if (!name || name.length > 50 || /^(?:材料|附件|格式|文件|电子版|参加|报名|签到|是否参加|至.*|需.*)$/u.test(name) || !explicitList && !artifact.test(name)) return []
-    return [{ name, quote, conditional, format }]
+    return [{ name, quote, conditional: conditional || choose, choice: choose && !conditional, format }]
   })
 }
 
 function materialList(text: string, quote: string): Attachment[] {
   if (/(?:格式|命名|联系方式|提交|上传|审核|办理|参加|使用|时间|截止)/u.test(text)) return []
-  const list = listIntro.exec(text)?.[1]
+  if (/(?:规格|文件名|范本|示例|模板|参考资料)/u.test(text)) return []
+  const list = listIntro.exec(text)?.[1] ?? text.match(/^附件[^：:]{0,20}[：:](.+)$/u)?.[1]
   const names = list || (/(?:、|各一份|可选|自愿附上|均须提供|不作强制|缺一不可|都要有)/u.test(text) ? text : '')
-  if (!names || /^(?:藏在|须|应|需|先|不|备齐|为$)/u.test(names)) return []
+  if (!names || /^(?:藏在|见附件|须|应|需|先|不|备齐|为$)/u.test(names)) return []
   return attachments(names, quote, optionalPattern.test(text), !!list)
 }
 
@@ -79,27 +90,43 @@ function updateDates(times: LocalTimeMatch[], text: string) {
  * attachment can belong to a different clause, but is never a separate task by itself. */
 export function scopeNotice(source: string, referenceTime: Date, zone: string): ScopedAction[] {
   const items: ScopedAction[] = []
+  const sameDayClocks = laterSameDayClocks(source, referenceTime, zone)
   let priorDate: string | undefined
   let conditionStart: number | undefined
   let header: { time: LocalTimeMatch; start: number } | undefined
   let pending: Attachment[] = []
+  let procedure: { subject: string; start: number } | undefined
   let lastStart = 0
-  for (const piece of clauses(source)) {
+  const pieces = bindFormatObjects(clauses(source), value => extractLocalTimes(value, referenceTime, zone))
+  for (const piece of pieces) {
     const previous = items.at(-1)
     const hardBreak = /[。！？!?\n]/u.test(piece.breakBefore)
     const line = piece.text.trim()
     const bullet = /^(?:[-*•]|\d+[、.]|[（(]\d+[）)])/u.test(line)
     if (hardBreak && !bullet) header = undefined
-    if (hardBreak && !/同日|当日|次日|第二天/u.test(line)) priorDate = undefined
+    const sameDayAcrossLines = /[\r\n]/u.test(piece.breakBefore) && /同日|当日/u.test(line)
+    if (sameDayAcrossLines || (hardBreak && !/同日|当日|次日|第二天/u.test(line))) priorDate = undefined
     if (hardBreak) conditionStart = undefined
+    if (/[\r\n]/u.test(piece.breakBefore) && !bullet || /^(?:另一个通知|另有通知|其他事项|另行通知)/u.test(line)) {
+      pending = []
+      procedure = undefined
+    }
     const times = extractLocalTimes(piece.text, referenceTime, zone, priorDate)
     const text = withoutTimes(piece.text, times)
-    const active = updateDates(times, piece.text).map(time => ({
-      ...time, rawText: time.rawText + (piece.text.slice(time.end).match(/^\s*(?:之前|前)/u)?.[0] ?? ''),
+    const current = updateDates(times, piece.text)
+    if (times.length) priorDate = current.at(-1)?.normalizedValue?.slice(0, 10)
+    const active = current.map(time => ({
+      ...time, ...(!time.normalizedValue && sameDayClocks.get(piece.start + time.start)),
+      rawText: time.rawText + (piece.text.slice(time.end).match(/^\s*(?:之前|前)/u)?.[0] ?? ''),
     }))
-    if (times.length) priorDate = active.at(-1)?.normalizedValue?.slice(0, 10)
     if (isBackground(text)) {
       conditionStart = undefined
+      continue
+    }
+    const subject = text.match(/^([^：:、]{1,32}(?:复核|备案|认证|核验|登记))所需材料/u)?.[1]
+    if (subject) {
+      procedure = { subject, start: piece.start }
+      pending = materialList(text, line)
       continue
     }
     const revised = revisionPattern.test(text)
@@ -109,6 +136,11 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
       continue
     }
     // A premise such as "如已报名" describes applicability, not a new registration.
+    const audience = /^(?:已|未|使用|参与|参加|申请|进入|入选|入围|涉及|符合|需要|获得|选用|换过|更换|有).{1,32}的(?:同学|学生|团队|队伍|申请人)$/u.test(text)
+    if (audience && !active.length) {
+      conditionStart = piece.start
+      continue
+    }
     if (conditionStart === undefined && !active.length && conditionPattern.test(text)
       && !/(?:须|还要|需|请|务必|记得|可在|可于|随表附)/u.test(text)
       && /^(?:若|如|仅限)|(?:的|后|者|的话)$/u.test(text)) {
@@ -119,7 +151,16 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
     const quote = source.slice(quoteStart, piece.end).trim()
     if (previous && !hardBreak && /^(?:任选|二选一|任选其一|三选一)/u.test(text)) {
       previous.quote = source.slice(lastStart, piece.end).trim()
-      previous.materials.forEach(m => { m.conditional = true })
+      // Only the nearest attachment group is a choice. A form from the
+      // preceding clause is still required.
+      const last = previous.materials.at(-1)
+      const group = previous.materials.filter(m => m.quote === last?.quote)
+      if (group.length > 1) {
+        for (const material of group) {
+          material.choice = material.choice || !material.conditional
+          material.conditional = true
+        }
+      }
       continue
     }
     if (previous?.kind === 'event' && !hardBreak && !previous.times.length && active.length
@@ -130,11 +171,21 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
       continue
     }
     const joined = /并/u.test(piece.breakBefore)
-    const optional = optionalPattern.test(quote) || !!(joined && previous?.optional)
+    const optional = optionalPattern.test(quote.replace(/二选一|三选一|任选其一|任选一项|任选一种/gu, '')) || !!(joined && previous?.optional)
     const conditional = conditionStart !== undefined || conditionPattern.test(text) || !!(joined && previous?.conditional)
+    // A final parenthesis on a joined attachment qualifies the preceding
+    // action. A separately timed upload must keep its own action and deadline.
+    const joinedAttachment = joined && text.match(/^附(?:上)?(.+?)[（(](?:提交|上传|交付|收件)?(?:窗口|期限|时间|截止)[：:]?(?:前)?[）)]$/u)
+    if (joinedAttachment && active.length === 1 && previous?.kind === 'task' && !previous.times.length) {
+      previous.quote = source.slice(lastStart, piece.end).trim()
+      previous.times = active
+      previous.materials.push(...attachments(joinedAttachment[1], previous.quote, conditional || optional, true))
+      continue
+    }
     const attached = adjunct.exec(text)
     if (attached && !times.length && previous?.kind === 'task' && !/提交|上传|报送/u.test(text.slice(0, attached.index))) {
-      previous.materials.push(...attachments(attached[1], quote, conditional || optional, true))
+      const scoped = conditionStart !== undefined || conditionPattern.test(text) || optionalPattern.test(text)
+      previous.materials.push(...attachments(attached[1], quote, scoped, true))
       previous.quote = source.slice(lastStart, piece.end).trim()
       conditionStart = undefined
       continue
@@ -149,10 +200,28 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
         continue
       }
     }
+    const bound = piece.delivery
+    const listWithDeadline = active.length && /^(?:[（(](?:前)?截止[)）])?交付(?:内容|物|件)(?:是|为|包括|[：:])/u.test(text)
+      ? materialList(text.replace(/^[（(].+?[)）]/u, ''), quote) : []
+    const procedureDeadline = procedure && active.length
+      && /^(?:办理(?:期限|截止|时间)(?:之前|前)?|(?:备案|复核|认证|核验|登记)手续(?:应|需|须)?(?:于|在)?(?:前)?(?:办结|办理))$/u.test(text)
+      && (!text.includes('手续') || procedure.subject.endsWith(text.split('手续')[0]))
     const pendingDelivery = pending.length && active.length && text.match(/^(?:请|于|前|在|后|关闭)*(交|提交|上传|交付|报送|传上去)(?:截止.*)?$/u)
-    const action = pendingDelivery
-      ? readAction(pendingDelivery[1] + pending.map(m => m.name).join('、'), true)
-      : readAction(text, !!active.length)
+    function resolveAction(): LocalAction | null {
+      if (bound) return { kind: 'task', verb: bound.verb, object: bound.object, title: bound.verb + bound.object, inferred: bound.inferred }
+      if (procedureDeadline && procedure) {
+        const verb = text.includes('办结') ? '办结' : '办理'
+        return { kind: 'task', verb, object: procedure.subject, title: verb + procedure.subject, inferred: !text.includes('手续') }
+      }
+      if (listWithDeadline.length) {
+        const object = listWithDeadline.map(m => m.name).join('、')
+        return { kind: 'task', verb: '交付', object, title: '交付' + object, inferred: true }
+      }
+      return pendingDelivery
+        ? readAction(pendingDelivery[1] + pending.map(m => m.name).join('、'), true)
+        : readAction(text, !!active.length)
+    }
+    const action = resolveAction()
     if (!action) {
       if (active.length && /^(?:[：:]*|(?:安排|时间|要求|节点|事项)(?:如下)?[：:]?)$/u.test(text)) {
         header = { time: active[0], start: piece.start }
@@ -175,16 +244,20 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
     }
     const shared = previous?.kind === action.kind && joined && !active.length && previous.times.length === 1
     const selectedTimes = active.length ? active : header && bullet ? [header.time] : shared ? previous.times : []
-    const start = header && bullet ? header.start : shared || joined && conditional ? lastStart : quoteStart
+    const start = procedureDeadline && procedure ? procedure.start : header && bullet ? header.start : shared || joined && conditional ? lastStart : quoteStart
     const item: ScopedAction = {
       ...action, quote: source.slice(start, piece.end).trim(), times: selectedTimes,
       optional, conditional, materials: [],
     }
     if (action.kind === 'task') {
-      item.materials = pending
+      const matchesProcedure = !procedure || action.object.includes(procedure.subject)
+      item.materials = bound
+        ? [{ name: bound.object, quote, conditional: false, format: bound.format, naming: bound.naming }]
+        : listWithDeadline.length ? listWithDeadline : matchesProcedure ? pending : []
       pending = []
-      if (!pendingDelivery && (submission.test(action.verb) || artifact.test(action.object))) {
-        item.materials.push(...attachments(action.object, quote, /或|任选/u.test(action.object)))
+      procedure = undefined
+      if (!bound && !listWithDeadline.length && !pendingDelivery && (submission.test(action.verb) || artifact.test(action.object))) {
+        item.materials.push(...attachments(action.object, quote, false))
       }
     }
     items.push(item)

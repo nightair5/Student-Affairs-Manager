@@ -1,0 +1,170 @@
+import { describe, expect, it } from 'vitest'
+import { applyDomainCommitPlan } from '../domain/v2/domainCommit'
+import { createGoldenWorkspaceV8 } from '../domain/v2/fixtures'
+import { mergeLegacyViewIntoWorkspaceV8, workspaceV8ToLegacyView } from '../domain/v2/legacyView'
+import type { WorkspaceV8 } from '../domain/v2/types'
+import type { ExtractionDraft } from '../types'
+import { buildLocalRecognition } from './pipeline'
+import { updateReviewItem } from './reviewEdits'
+import { setReviewMaterial, setTaskSelection } from './reviewMaterials'
+import { tasksOf } from './reviewSelection'
+import { buildReviewPlan, reviewDraft, reviewPlanInput } from './reviewState'
+import type { RecognitionResult } from './types'
+
+const now = '2026-03-08T00:00:00.000Z'
+const later = '2026-03-09T08:30:00.000Z'
+const notice = '请于4月8日前提交报名表和授权书。'
+
+function read(workspace: WorkspaceV8) {
+  const view = workspaceV8ToLegacyView(workspace)
+  return reviewDraft(view.drafts[0], workspace.extractionDrafts[0])
+}
+
+function prepare(content = notice, configure?: (result: RecognitionResult) => void) {
+  const result = buildLocalRecognition({
+    sourceType: 'text', sourceTitle: '手动粘贴消息', content, projects: [],
+    referenceTime: new Date(now), timezone: 'Asia/Shanghai',
+  })
+  configure?.(result)
+  const base = createGoldenWorkspaceV8()
+  const workspace: WorkspaceV8 = {
+    ...base,
+    sources: base.sources.map(source => ({ ...source, status: 'needs_review' })),
+    sourceVersions: base.sourceVersions.map(version => ({ ...version, rawText: content })),
+    extractionDrafts: [{
+      id: 'review', recognitionRunId: base.recognitionRuns[0].id, status: 'needs_review', result,
+      acceptedEntityTempIds: [], rejectedEntityTempIds: [], commitOperationIds: [], createdAt: now, updatedAt: now,
+    }],
+    projects: [], milestones: [], workPackages: [], tasks: [], materials: [], timePoints: [],
+    events: [], evidenceRefs: [], historyRecords: [], reminderRecords: [],
+  }
+  const draft = read(workspace)
+  return { workspace, draft, result, itemId: draft.items[0].id }
+}
+
+function save(workspace: WorkspaceV8, draft: ExtractionDraft) {
+  return mergeLegacyViewIntoWorkspaceV8(workspace, { ...workspaceV8ToLegacyView(workspace), drafts: [draft] })
+}
+
+function confirm(workspace: WorkspaceV8, itemId?: string) {
+  const draft = read(workspace)
+  const input = reviewPlanInput(draft, [], itemId)
+  expect(input.error).toBe('')
+  const plan = buildReviewPlan(workspace, draft.id, input.selection!)
+  const saved = applyDomainCommitPlan(workspace, plan, later)
+  expect(applyDomainCommitPlan(saved, plan, later)).toBe(saved)
+  return saved
+}
+
+describe('remembering explicit material selections in a review draft', () => {
+  it.each([notice, '如已报名，' + notice])('keeps an unchecked required material unchecked across task toggles and reload in %s', content => {
+    const { workspace, draft, itemId, result } = prepare(content)
+    const original = structuredClone(draft)
+    const id = result.materials[1].tempId
+    const enabled = setTaskSelection(draft, itemId, true, now)
+    expect(enabled.items[0].suggestion.materials).toEqual(['报名表', '授权书'])
+    const edited = setReviewMaterial(enabled, id, false, later)
+    expect(setReviewMaterial(edited, id, false, later)).toBe(edited)
+    expect(edited.items[0].suggestion.materials).toEqual(['报名表'])
+    expect(edited.recognitionResult?.materials[1]).toMatchObject({ required: true, selected: false })
+    const saved = save(workspace, edited)
+    const disabled = setTaskSelection(read(saved), itemId, false, later)
+    const restored = read(save(saved, disabled))
+    const selected = setTaskSelection(restored, itemId, true, later)
+    expect(selected.items[0].suggestion.materials).toEqual(['报名表'])
+    const committed = confirm(save(saved, selected))
+    expect(workspaceV8ToLegacyView(committed).tasks[0].materials.map(entry => entry.name)).toEqual(['报名表'])
+    const history = read(committed).items[0].history!
+    const changes = history.filter(entry => entry.field === '材料选择')
+    expect(changes).toHaveLength(1)
+    expect(changes[0]).toMatchObject({ actor: 'user', changedAt: later, entityId: itemId })
+    expect(JSON.parse(changes[0].before)).toMatchObject({ tempId: id, selected: true })
+    expect(JSON.parse(changes[0].after)).toMatchObject({ tempId: id, selected: false })
+    expect(history.filter(entry => entry.field === '任务选择').length).toBeGreaterThanOrEqual(2)
+    expect(draft).toEqual(original)
+  })
+
+  it('distinguishes two materials with the same name by ID, preserving the label as long as one is selected', () => {
+    const { workspace, draft, result, itemId } = prepare(notice, r => {
+      r.materials[1].name = r.materials[0].name
+      r.materials[1].submissionChannel = '纸质版'
+    })
+    const [first, second] = result.materials
+    const onlySecond = setReviewMaterial(draft, first.tempId, false, now)
+    expect(onlySecond.items[0].suggestion.materials).toEqual([second.name])
+    expect(reviewPlanInput(onlySecond, []).selection?.materialTempIds).toEqual([second.tempId])
+    const neither = setReviewMaterial(onlySecond, second.tempId, false, now)
+    expect(neither.items[0].suggestion.materials).toEqual([])
+    const onlyFirst = setReviewMaterial(neither, first.tempId, true, now)
+    const restored = setTaskSelection(setTaskSelection(onlyFirst, itemId, false), itemId, true)
+    const committed = confirm(save(workspace, restored))
+    expect(committed.materials.map(entry => entry.id)).toEqual(['material:review:' + first.tempId])
+    expect(read(committed).items[0].history?.filter(entry => entry.field === '材料选择')).toHaveLength(3)
+  })
+
+  it.each([notice, '如已报名，' + notice])('respects a saved partial choice from before history was recorded in %s', content => {
+    const { workspace, draft, result, itemId } = prepare(content)
+    const active = setTaskSelection(draft, itemId, true, now)
+    const changed = setReviewMaterial(active, result.materials[1].tempId, false, now)
+    const legacy = setTaskSelection(changed, itemId, false, now)
+    legacy.items[0].history = []
+    const restored = read(save(workspace, legacy))
+    const activated = setTaskSelection(restored, itemId, true, later)
+    expect(activated.items[0].suggestion.materials).toEqual(['报名表'])
+    expect(activated.recognitionResult?.materials[1].selected).toBe(false)
+  })
+
+  it('leaves optional attachments off until deliberately selected and retains user edits', () => {
+    const { workspace, draft, result, itemId } = prepare('请于4月8日前提交报名表。使用校外数据的同学还要随表附授权书。')
+    const extra = result.materials.find(entry => entry.name === '授权书')!
+    expect(extra.required).toBe(false)
+    const edited = updateReviewItem(draft, itemId, { title: '提交修改版报名表', materials: ['报名表', '个人简历'] }, undefined, now)
+    const initial = setTaskSelection(setTaskSelection(edited, itemId, false), itemId, true)
+    expect(initial.items[0].suggestion.materials).toEqual(['报名表', '个人简历'])
+    const chosen = setReviewMaterial(initial, extra.tempId, true, later)
+    const restored = setTaskSelection(setTaskSelection(chosen, itemId, false), itemId, true)
+    expect(restored.items[0].suggestion.materials).toEqual(['报名表', '个人简历', '授权书'])
+    const committed = confirm(save(workspace, restored))
+    expect(committed.tasks[0].title).toBe('提交修改版报名表')
+    expect(committed.materials.map(entry => entry.name).sort()).toEqual(['报名表', '个人简历', '授权书'].sort())
+    expect(read(committed).items[0].history?.[0]).toEqual(edited.items[0].history?.[0])
+  })
+
+  it('updates pending owners of a shared material while protecting the first committed task and material', () => {
+    const { workspace, draft, result } = prepare('4月8日前提交报名表。4月9日前上传授权书。', r => {
+      const [first, second] = tasksOf(r)
+      second.materialTempIds.push(first.materialTempIds[0])
+      r.materials[0].relatedTaskTempIds.push(second.tempId)
+    })
+    const id = result.materials[0].tempId
+    const unchecked = setReviewMaterial(draft, id, false, later)
+    expect(unchecked.items.map(item => item.suggestion.materials)).toEqual([[], ['授权书']])
+    const first = confirm(workspace, draft.items[0].id)
+    const after = read(first)
+    const edited = setReviewMaterial(after, id, false, later)
+    expect(edited.items[0]).toBe(after.items[0])
+    expect(edited.items[1].suggestion.materials).toEqual(['授权书'])
+    const pending = save(first, edited)
+    const final = confirm(pending)
+    expect(final.tasks[0]).toEqual(pending.tasks[0])
+    expect(final.materials[0]).toEqual(pending.materials[0])
+    expect(workspaceV8ToLegacyView(final).tasks.map(task => task.materials.map(m => m.name))).toEqual([['报名表'], ['授权书']])
+    expect(read(final).items[0].history).toEqual(after.items[0].history)
+  })
+
+  it('rejects stale changes and ignores inactive, rejected, archived and confirmed owners', () => {
+    const { workspace, draft, itemId, result } = prepare()
+    const id = result.materials[0].tempId
+    expect(setReviewMaterial(draft, 'missing', false)).toBe(draft)
+    expect(setTaskSelection(draft, 'missing', false)).toBe(draft)
+    const disabled = setTaskSelection(draft, itemId, false)
+    expect(setReviewMaterial(disabled, id, false)).toBe(disabled)
+    const archived = { ...draft, workflowStatus: 'archived' as const }
+    const rejected = updateReviewItem(draft, itemId, {}, '已拒绝')
+    const committed = read(confirm(workspace))
+    for (const closed of [archived, rejected, committed]) {
+      expect(setReviewMaterial(closed, id, false)).toBe(closed)
+      expect(setTaskSelection(closed, itemId, false)).toBe(closed)
+    }
+  })
+})

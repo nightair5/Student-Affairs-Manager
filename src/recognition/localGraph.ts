@@ -36,11 +36,18 @@ export function localGraph(input: RecognitionInput) {
     }
     const itemMaterials = action.materials.slice(0, Math.min(20, 60 - materials.length)).map((item, index) => ({
       tempId: 'material-' + (materials.length + index + 1), name: item.name, required: !item.conditional,
-      formatRequirements: [...new Set(item.format)].slice(0, 10), namingRequirements: [], quantity: null, submissionChannel: null,
+      formatRequirements: [...new Set(item.format)].slice(0, 10), namingRequirements: item.naming ?? [], quantity: null, submissionChannel: null,
       relatedTaskTempIds: [taskId], evidenceIds: [cite(item.quote)], confidence: 0.8, selected: selected && !item.conditional,
     }))
     if (itemMaterials.length < action.materials.length) overflow = true
     materials.push(...itemMaterials)
+    const choices = new Set(action.materials.filter(item => item.choice).map(item => item.quote))
+    for (const quote of choices) {
+      const options = action.materials.filter(item => item.choice && item.quote === quote).map(item => item.name)
+      if (options.length < 2 || options.length > 12) continue
+      ambiguities.push({ id: 'ambiguity-' + (ambiguities.length + 1), field: '材料选择',
+        message: '请从以下材料中选一项：' + options.join('、').slice(0, 400), options, evidenceIds: [cite(quote)] })
+    }
     const materialTempIds = itemMaterials.map(item => item.tempId)
     const range = action.times.length === 2 && action.times[1].isRangeEnd
     const conflict = action.times.length > 1 && !range
@@ -55,7 +62,9 @@ export function localGraph(input: RecognitionInput) {
         rawText: time.rawText.slice(0, 160), normalizedValue: time.normalizedValue,
         precision: time.precision, isAllDay: time.isAllDay, timezone: input.timezone,
         needsConfirmation, selected: !needsConfirmation, relatedTaskTempIds: isEvent ? [] : [taskId],
-        relatedMaterialTempIds: materialTempIds, evidenceIds, confidence: needsConfirmation ? 0.4 : 0.9,
+        relatedMaterialTempIds: materialTempIds,
+        evidenceIds: time.calendarEvidence ? [...new Set([...evidenceIds, cite(time.calendarEvidence)])] : evidenceIds,
+        confidence: needsConfirmation ? 0.4 : 0.9,
       })
       if (needsConfirmation) ambiguities.push({
         id: 'ambiguity-' + (ambiguities.length + 1), field: action.title + (isEvent ? '时间' : '截止时间'),
