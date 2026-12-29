@@ -8,6 +8,7 @@ import {
   Pin,
   Play,
 } from 'lucide-react'
+import { isMaterialSatisfied } from '../lib/domainEntities'
 import type { Task } from '../types'
 import {
   deadlineParts,
@@ -45,6 +46,8 @@ export function TaskCard({
   onTogglePin,
 }: TaskCardProps) {
   const materials = getMaterialProgress(task)
+  const pending = task.status === '已完成' ? [] : task.materials.filter(material =>
+    !isMaterialSatisfied(material.done, material.status) && material.name.trim() && !task.title.includes(material.name))
   const deadline = deadlineParts(task.deadline, now)
   const priority = calculateTaskPriority(task, allTasks, now)
 
@@ -76,6 +79,9 @@ export function TaskCard({
         </div>
       </div>
 
+      {pending.length > 0 && <p className="task-material-summary">
+        待准备 · {pending.slice(0, 2).map(material => material.name).join('、')}{pending.length > 2 && '等 ' + pending.length + ' 项'}
+      </p>}
       <p className="priority-reason">排序理由：{priority.reasons.slice(0, 2).join('；')}</p>
 
       <div className="next-action">

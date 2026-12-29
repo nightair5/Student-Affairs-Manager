@@ -46,3 +46,20 @@ describe('calendar days on task cards', () => {
     expect(calculateTaskPriority(task(date.toISOString()), [], now).score).toBe(score)
   })
 })
+
+describe('material names alongside progress', () => {
+  it('surfaces an attachment with a different name from the task', () => {
+    const row = { ...task('2026-12-30T16:00'), title: '制作展板', materials: [
+      { id: 'm1', name: '展板', done: false },
+      { id: 'm2', name: '授权书', done: false },
+      { id: 'm3', name: '备查照片', status: 'not_required' as const, done: false },
+      { id: 'm4', name: '纸质说明', status: 'verified' as const, done: true },
+    ] }
+    const render = () => renderToStaticMarkup(createElement(TaskCard, { task: row, now, onOpen: vi.fn() }))
+    expect(render()).toContain('授权书')
+    expect(render()).not.toContain('备查照片')
+    expect(render()).not.toContain('纸质说明')
+    row.materials[1].done = true
+    expect(render()).not.toContain('授权书')
+  })
+})

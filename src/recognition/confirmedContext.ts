@@ -5,7 +5,8 @@ import type { WorkspaceV8 } from '../domain/v2/types'
  * version. A user's chosen project stage takes precedence over the source. */
 export function confirmedContext(workspace?: WorkspaceV8 | null) {
   const stageLabels = new Map<string, string>()
-  if (!workspace) return { stageLabels }
+  const eventNotes = new Map<string, string>()
+  if (!workspace) return { stageLabels, eventNotes }
   const stages = new Map(workspace.milestones.map(stage => [stage.id, stage]))
   const runs = new Map(workspace.recognitionRuns.map(run => [run.id, run.sourceVersionId]))
   const versions = new Map(workspace.sourceVersions.map(version => [version.id, version]))
@@ -37,6 +38,20 @@ export function confirmedContext(workspace?: WorkspaceV8 | null) {
     if (headings.length === 1 && headings[0].quotedText && headings[0].quotedText.length <= 100) {
       stageLabels.set(entity.id, headings[0].quotedText)
     }
+    if (kind !== 'event') continue
+    const event = draft.result.events.find(item => item.tempId === tempId)
+    if (!event) continue
+    // Identical reminders can share a citation. The activity's own quote must
+    // also be in this note, this committed event and this source version.
+    const anchor = event.evidenceIds[0]
+    const byId = new Map(refs.map(ref => [ref.legacyData?.recognitionEvidenceId, ref]))
+    if (!anchor || byId.get(anchor)?.quotedText !== event.description) continue
+    const notes = draft.result.ambiguities.filter(note => note.field === '会前材料'
+      && note.evidenceIds[0] !== anchor && note.evidenceIds.slice(1).includes(anchor)
+      && event.evidenceIds.includes(note.evidenceIds[0]))
+    if (notes.length !== 1) continue
+    const note = byId.get(notes[0].evidenceIds[0])
+    if (note?.fieldPath === 'description' && note.quotedText) eventNotes.set(entity.id, note.quotedText)
   }
-  return { stageLabels }
+  return { stageLabels, eventNotes }
 }

@@ -256,3 +256,31 @@ it('retains the original round label for standalone tasks and events without cre
   expect(confirmedContext(workspace).stageLabels.has(workspace.tasks[0].id)).toBe(false)
   expect(confirmedContext(workspace).stageLabels.size).toBe(2)
 })
+
+it('reads back only the event-specific material quote from its own source version', async () => {
+  const { confirm, choose } = await setup('9月5日14点参加安全培训，别忘了巡查记录。9月8日17点参加答辩，别忘了获奖证书。')
+  await choose('standalone_task')
+  const workspace = await confirm()
+  expect(workspace.events).toHaveLength(2)
+  const before = structuredClone(workspace)
+  const { eventNotes } = confirmedContext(workspace)
+  expect(workspace.events.map(e => eventNotes.get(e.id))).toEqual(['别忘了巡查记录', '别忘了获奖证书'])
+  expect(workspace).toEqual(before)
+  const ref = workspace.evidenceRefs.find(ref => ref.quotedText === '别忘了巡查记录')!
+  ref.sourceVersionId = 'different-version'
+  expect(confirmedContext(workspace).eventNotes.has(workspace.events[0].id)).toBe(false)
+  expect(confirmedContext(workspace).eventNotes.size).toBe(1)
+})
+
+it('does not show an event note via a shared citation without its own matching event quote', async () => {
+  const { confirm, choose } = await setup('9月5日14点参加安全培训，别忘了体检表。9月8日17点参加答辩，别忘了体检表。')
+  await choose('standalone_task')
+  const workspace = await confirm()
+  expect(workspace.events).toHaveLength(2)
+  expect(confirmedContext(workspace).eventNotes.size).toBe(2)
+  const ref = workspace.evidenceRefs.find(ref => ref.quotedText?.includes('参加安全培训'))!
+  ref.sourceVersionId = 'different-version'
+  const { eventNotes } = confirmedContext(workspace)
+  expect(eventNotes.has(workspace.events[0].id)).toBe(false)
+  expect(eventNotes.get(workspace.events[1].id)).toBe('别忘了体检表')
+})

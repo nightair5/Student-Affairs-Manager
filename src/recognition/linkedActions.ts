@@ -13,26 +13,35 @@ const ending = /(?:就行了?|即可)$/u
 const companion = /(?:集合|例会|会议|班会|培训|讲座|答辩|开会)((?:后|时)?(?:请|需|须|应|要|务必)|后|时)((?:完成)?签到|(?:汇报|说明|报告|说一下).{1,20}(?:进度|进展|结果|情况))$/u
 
 const reminderPrefix = /^(?:请)?(?:别忘(?:了|记)?|记得)\s*(.{2,48})$/u
-const meeting = /例会|会议|班会|开会|座谈会|研讨会|交流会|说明会/u
+const meeting = /例会|会议|班会|开会|座谈会|研讨会|交流会|说明会|答辩|培训/u
 
 function reminderKind(text: string) {
   const body = text.match(reminderPrefix)?.[1]
   if (!body) return
   if (isBackground(body) || /目录|仅供|可选|可(?:以)?自带|自愿提交|非必需|非必须|不强制|可能要/u.test(body)) return 'ignore'
-  if (!material.test(body) || /[：:、？?]|另一|下次|下场|截止|如|若/u.test(body)) return
+  if (!material.test(body) || /[：:、？?]|另一|其他活动|下次|下场|截止|如|若/u.test(body)) return
   // A noun like 签到表 is not a request to check in. Keep a real verb
   // governing the document ("带签到表", "准备汇报稿") on the normal task path.
-  if (!readAction(body, false) || /^(?:(?:上|本|这|近)(?:月|周|次|季度)的?)?(?:签到表|汇报稿|(?:签到|签字|缴费)记录)$/u.test(body)) return 'note'
+  if (!readAction(body, false) || /^(?:(?:上|本|这|近)(?:月|周|次|季度)的?)?(?:签到表|汇报稿|(?:签到|签字|缴费)记录)$/u.test(body)) {
+    if (meeting.test(body) && /明天|后天|下周|下月|后续|另一次|别的|其他|\d+[月日号点]/u.test(body)) return 'ignore'
+    return 'note'
+  }
 }
 
-export function meetingMaterialReminder(source: string, eventQuote: string) {
-  if (!meeting.test(eventQuote)) return
+export function meetingMaterialReminder(source: string, eventQuote: string, events: readonly { description: string }[] = []) {
+  if (!meeting.test(eventQuote) || eventQuote.split(/[、和与及或]/u).filter(part => meeting.test(part)).length > 1) return
   const start = source.indexOf(eventQuote)
   if (start < 0 || start !== source.lastIndexOf(eventQuote)) return
+  // A note following a list of events could apply to several of them. A new
+  // sentence with its own single event is independent.
+  const before = source.slice(0, start).split(/[。！!？?\r\n]/u).at(-1) ?? ''
+  if (events.some(other => other.description && before.includes(other.description))) return
   const suffix = source.slice(start + eventQuote.length)
-  const match = suffix.match(/^[ \t]*[，,；;]([^，,；;。！!？?\r\n]+)(?:[，,]([^，,；;。！!？?\r\n]+))?/u)
+  const match = suffix.match(/^[ \t]*[，,；;]([^，,；;。！!？?\r\n]+)([？?]|[，,；;]([^，,；;。！!？?\r\n]+))?/u)
   const note = match?.[1].trim()
-  if (note && reminderKind(note) === 'note' && !/不用|不必|无需|可选|仅供|仅作/u.test(match?.[2] ?? '')) return note
+  if (!note || reminderKind(note) !== 'note' || /^[？?]/u.test(match?.[2] ?? '')) return
+  if (/不用|不必|无需|无须|不需要|可选|仅供|仅作|非必需|非必须|自愿|不强制|可以?不带/u.test(match?.[3] ?? '')) return
+  return note
 }
 
 function handoffAction(text: string) {

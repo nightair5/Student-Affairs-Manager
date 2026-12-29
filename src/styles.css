@@ -6598,6 +6598,22 @@ select:focus-visible {
   color: #b8c9c5;
 }
 
+.task-material-summary {
+  margin: 12px 0 0;
+  line-height: 1.6;
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.agenda-copy .event-material-note {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--ink);
+}
+
 .task-card .priority-reason {
   margin: 12px 0 14px;
 }

@@ -10,6 +10,7 @@ import type { CourseBlock, Event, Task } from '../types'
 interface CalendarPageProps {
   tasks: Task[]
   events?: Event[]
+  eventNotes?: ReadonlyMap<string, string>
   stageLabels?: ReadonlyMap<string, string>
   courseBlocks: CourseBlock[]
   onOpenTask: (task: Task) => void
@@ -36,7 +37,7 @@ function dayLabel(dateKey: string): string {
     .format(new Date(`${dateKey}T12:00`))
 }
 
-function EventAgendaItem({ item, date, stage }: { stage?: string; item: Extract<AgendaEntry, { kind: 'event' }>; date: string }) {
+function EventAgendaItem({ item, date, stage, note }: { note?: string; stage?: string; item: Extract<AgendaEntry, { kind: 'event' }>; date: string }) {
   const { event, start, end } = item
   const from = dayLabel(start.dateKey) + (start.time ? ' ' + start.time : '')
   const until = end && (end.dateKey === start.dateKey && end.time
@@ -50,6 +51,7 @@ function EventAgendaItem({ item, date, stage }: { stage?: string; item: Extract<
           <strong>{stage && stage + ' · '}{event.title}</strong>
           <small>{start.dateKey < date ? '跨日活动' : '活动'} · {from}{until && ' 至 ' + until}</small>
           {event.location && <small>{event.location}</small>}
+          {note && <small className="event-material-note">原文提醒“{note}”</small>}
         </span>
         <ChevronDown size={14} aria-hidden="true" />
       </summary>
@@ -58,7 +60,7 @@ function EventAgendaItem({ item, date, stage }: { stage?: string; item: Extract<
   )
 }
 
-export function CalendarPage({ tasks, events, stageLabels, courseBlocks, onOpenTask, onAddCourseBlock, onRemoveCourseBlock }: CalendarPageProps) {
+export function CalendarPage({ tasks, events, stageLabels, eventNotes, courseBlocks, onOpenTask, onAddCourseBlock, onRemoveCourseBlock }: CalendarPageProps) {
   const today = useTaskClock()
   const [viewDate, setViewDate] = useState(() => new Date(today.getFullYear(), today.getMonth(), 1))
   const [selectedDateKey, setSelectedDateKey] = useState(() => localDateKey(today))
@@ -156,7 +158,7 @@ export function CalendarPage({ tasks, events, stageLabels, courseBlocks, onOpenT
           <div className="section-heading compact"><div><span className="section-index">DETAIL</span><h2>{agendaTitle}</h2></div><CalendarDays size={20} /></div>
           {agendaItems.length
             ? agendaItems.map(item => {
-                if (item.kind === 'event') return <EventAgendaItem stage={stageLabels?.get(item.event.id)} key={item.event.id} item={item} date={selected ? selectedDateKey : item.start.dateKey} />
+                if (item.kind === 'event') return <EventAgendaItem note={eventNotes?.get(item.event.id)} stage={stageLabels?.get(item.event.id)} key={item.event.id} item={item} date={selected ? selectedDateKey : item.start.dateKey} />
                 const { task } = item
                 return <button className="agenda-item" key={task.id} type="button" onClick={() => onOpenTask(task)}>
                   <span className="agenda-time">{agendaTime(item, item.start.dateKey)}</span>

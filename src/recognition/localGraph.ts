@@ -161,7 +161,7 @@ export function localGraph(input: RecognitionInput) {
   }
   const extra = addExternalTiming(input, { tasks, events, timePoints, evidence, ambiguities }, cite)
   for (const event of events) {
-    const reminder = meetingMaterialReminder(input.content, event.description)
+    const reminder = meetingMaterialReminder(input.content, event.description, events)
     if (!reminder) continue
     if (ambiguities.length >= 30) { overflow = true; break }
     const id = cite(reminder)
