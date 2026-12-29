@@ -635,6 +635,7 @@ function App() {
       await enqueue(() => persistence.save(next, { tasks, sources: change.sources, drafts: change.drafts, projects }))
       setDrafts(change.drafts)
       setSources(change.sources)
+      if (archive && selectedDraftId && change.changed.includes(selectedDraftId)) setSelectedDraftId(null)
       setNotice(archive
         ? { text: '已归档 ' + change.changed.length + ' 份草稿，没有删除来源。', restore: change.changed }
         : { text: '已恢复 ' + change.changed.length + ' 份草稿。' })
@@ -863,6 +864,7 @@ function App() {
           notice={notice}
           onDismissNotice={() => setNotice(null)}
           source={selectedDraftSource}
+          onArchive={() => void handleArchiveDrafts([selectedDraft.id])}
           onClose={() => { if (!submitting.current) setSelectedDraftId(null) }}
           onApplyReplyDeadline={(id, releasedAt) => {
             const changed = applyReplyDeadline(selectedDraft, id, releasedAt)

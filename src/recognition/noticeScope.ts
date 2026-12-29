@@ -2,7 +2,7 @@ import { withdrawal, type WithdrawalNote } from './withdrawn'
 import { dailyHeadingScope, pendingVenue } from './uncertainFacts'
 import { correctionClauses, effectiveDates, implicitDeadline } from './dateCorrection'
 import { linkedClauses, readLinkedAction } from './linkedActions'
-import { candidateAudience, conditionPattern, isPremise, isBackground, optionalPattern, readAction, type LocalAction } from './localActions'
+import { completedStatement, scopedSubmission, submissionAudience, candidateAudience, conditionPattern, isPremise, isBackground, optionalPattern, readAction, type LocalAction } from './localActions'
 import { applicationAt } from './applicationScope'
 import { detachedDeadline, extractLocalTimes, type LocalTimeMatch } from './localTime'
 import { bindFormatObjects } from './scopeObject'
@@ -85,7 +85,7 @@ function materialList(text: string, quote: string): Attachment[] {
   return attachments(names, quote, optionalPattern.test(text), !!list)
 }
 
-function clauses(source: string) {
+function clauses(source: string, readTimes: (text: string) => LocalTimeMatch[]) {
   // Retain original positions: reconstructing punctuation invalidates verbatim evidence.
   const pieces: Array<{ start: number; end: number; text: string; breakBefore: string }> = []
   let previous = 0
@@ -93,7 +93,9 @@ function clauses(source: string) {
     const start = match.index
     const clause = match[0]
     let cursor = 0
+    const done = clause.includes('已') && clause.includes('并') && completedStatement(withoutTimes(clause, readTimes(clause)))
     for (const join of clause.matchAll(conjunction)) {
+      if (done && !/^(?:于|在|另)/u.test(clause.slice(join.index + join[0].length))) continue
       if (/^(?:如|若|当)/u.test(clause) && /(?:的同学|的学生)/u.test(clause.slice(join.index))) continue
       const end = start + join.index
       pieces.push({ start: start + cursor, end, text: clause.slice(cursor, join.index), breakBefore: source.slice(previous, start + cursor) })
@@ -128,13 +130,14 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   const sameDayClocks = laterSameDayClocks(source, referenceTime, zone)
   let priorDate: string | undefined
   let conditionStart: number | undefined
+  let pendingStatus: { start: number; object: string } | undefined
   let header: { time: LocalTimeMatch; start: number } | undefined
   let pending: Attachment[] = []
   let procedure: { subject: string; start: number } | undefined
   let lastStart = 0
   let pendingInterval: { times: LocalTimeMatch[]; start: number } | undefined
   const readTimes = (text: string) => extractLocalTimes(text, referenceTime, zone)
-  const formatted = bindFormatObjects(clauses(source), readTimes)
+  const formatted = bindFormatObjects(clauses(source, readTimes), readTimes)
   const pieces = bindShiftResponses(source, formatted, readTimes, withoutTimes)
   let lastEnd = -1
   const applyHeading = dailyHeadingScope()
@@ -161,8 +164,33 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       previous.quote = source.slice(lastStart, piece.end).trim()
       continue
     }
-    const times = extractLocalTimes(piece.text, referenceTime, zone, priorDate)
-    const text = withoutTimes(piece.subjectText ?? piece.text, times)
+    const allTimes = extractLocalTimes(piece.text, referenceTime, zone, priorDate)
+    let text = withoutTimes(piece.subjectText ?? piece.text, allTimes)
+    const status = submissionAudience(text)
+    const inherited = /^[，,]\s*$/u.test(piece.breakBefore) ? pendingStatus : undefined
+    pendingStatus = undefined
+    if (completedStatement(text)) {
+      // A reported date cannot anchor a later, otherwise undated clock.
+      priorDate = undefined
+      conditionStart = undefined
+      pending = []
+      procedure = undefined
+      continue
+    }
+    if (status && !status.request) {
+      pendingStatus = { start: piece.start, object: status.object }
+      priorDate = undefined
+      continue
+    }
+    const audienceStatus = status ?? inherited
+    if (audienceStatus) {
+      conditionStart = inherited?.start ?? piece.start
+      const object = artifact.test(audienceStatus.object) || audienceStatus.object.endsWith('作业') ? audienceStatus.object : ''
+      text = scopedSubmission(status?.request ?? text, object)
+      if (!text) { conditionStart = undefined; continue }
+    }
+    // A date before “的同学” can describe the status being checked.
+    const times = status ? allTimes.filter(time => time.start > piece.text.indexOf(status.boundary)) : allTimes
     const { current, previousDates } = effectiveDates(piece.text, applyHeading(piece.text, times, piece.breakBefore), piece.withdrawn)
     if (piece.oldNote) previousDates.push(piece.oldNote)
     if (times.length) priorDate = current.at(-1)?.normalizedValue?.slice(0, 10)

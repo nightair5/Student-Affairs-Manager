@@ -1,3 +1,4 @@
+import { implicitRequirements } from './implicitRequirements'
 import type { WithdrawalNote } from './withdrawn'
 import { distinctActions } from './repeatedActions'
 import { meetingAudience } from './linkedActions'
@@ -19,6 +20,17 @@ export function localGraph(input: RecognitionInput) {
   const evidence: RecognitionResult['evidence'] = []
   const ambiguities: RecognitionResult['ambiguities'] = []
   const { distinct: actions, repeats } = distinctActions(scopeNotice(input.content, input.referenceTime, input.timezone, withdrawals))
+  if (!actions.length && !withdrawals.length) {
+    const implicit = implicitRequirements(input.content, input.referenceTime, input.timezone)
+    if (implicit) {
+      const checklist = implicit.kind === 'review'
+      ambiguities.push({
+        id: 'ambiguity-1', field: checklist ? '办理材料' : '交付推断', options: [], evidenceIds: [cite(implicit.quote)],
+        message: checklist ? '通知写明“' + implicit.quote + '”，请核对是否适用及办理方式。' : '通知只列出清单和期限，请核对是否需要交付。',
+      })
+      if (!checklist) actions.push(implicit)
+    }
+  }
   const audience = meetingAudience(input.content, actions)
   let overflow = false
   function cite(raw: string) {

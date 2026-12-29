@@ -41,8 +41,43 @@ const action = /提交|上传|交付|报送|递交|交回|上交|补交|发送|�
 const eventNoun = /答辩|讲座|宣讲(?:会)?|说明会|座谈会|交流会|成果交流|面试|例会|会议|大会|开会|班会|培训|考试|集合|陈述|研讨会|工作坊|加练|演出/u
 const delivery = /^(?:提交|上传|递交|报送|交|交付|发送|上交|补交|传到|传至|交至|交到|发到|发至|传|填写|填报|制作|撰写)$/u
 
+/** The status of a hand-in describes the audience. A request can follow
+ * immediately or after a comma, and may refer to a different document. */
+export function submissionAudience(text: string) {
+  const application = /^(?:尚未|未|已(?:经)?)报名(的?(?:同学|学生|团队|队伍|申请人)|者)(.*)$/u.exec(text)
+  if (application && !/^(?:名单|信息|总数|数量|数|的)/u.test(application[2])) {
+    return { object: '', boundary: application[1], request: application[2].replace(/^可以(?=参加|出席)/u, '') }
+  }
+  const match = /^(?:已报名(?:但|且|而))?(?:截至|截止至|之前|前)?((?:还|尚)?(?:未|没(?:有)?)|已(?:经)?)(?:提交|上交|上传|补交|交(?!换|流|接|通)|填写|完成)(.{0,32}?)(的(?:同学|学生|团队|队伍|申请人|人员|人)|者)(.*)$/u.exec(text)
+  if (!match || /^(?:名单|信息|总数|数量|数|的)/u.test(match[4])) return
+  return { object: match[1].startsWith('已') ? '' : match[2], boundary: match[3], request: match[4] }
+}
+
+/** Limit past tense to the governing predicate. “请确认已提交的申请表”
+ * and “如已提交” have an imperative or a premise outside that predicate. */
+export function completedStatement(text: string) {
+  // Also handle a terminal status following the noun. An imperative such
+  // as “请确认报名已截止” still has an action governing that status.
+  if (!/(?:若|如|是否|(?<!申)请|需|须|应当|还要|务必|记得|确认|核对|前要|尚未|未能|没有|不要)/u.test(text)) {
+    if (/^.{0,30}?(?:报名|登记|申请|投稿|申报|提交|上传|缴费)(?:系统|窗口|通道|工作|阶段|入口|时间)?(?:现已|已(?:经)?)(?:于)?(?:截止|结束|关闭|完毕|完成|成功)了?$/u.test(text)) return true
+    if (/^.{0,32}?(?:上传|提交|缴费|登记|办理|报名)完毕了?$/u.test(text) && !/前|之前|务请|务须|最晚|最迟/u.test(text)) return true
+  }
+  const match = /^(.{0,24}?)已(?:经)?(?:于)?(.+)$/u.exec(text.trim())
+  if (!match || action.test(match[1]) || action.exec(match[2])?.index !== 0) return false
+  if (conditionPattern.test(text) || submissionAudience(text)) return false
+  return !/(?:若|如果|是否|(?<!申)请|应当|还要|需|须|务必|记得|要求|之前|前要|的话|的(?:同学|学生|人员|团队|申请人|人)|者|后再)/u.test(text)
+}
+
+export function scopedSubmission(request: string, object: string) {
+  const verb = tidy(request.replace(/再次/u, '重新')).match(/^(?:尽快|及时|立即|重新|再(?:次)?)*(补交|提交|上交|上传|交)$/u)?.[1]
+  if (!verb) return request
+  // Only an unambiguous noun can supply the omitted object of “请补交”.
+  if (!object || /[、或和与及：:]|以及|还有|并|等$|^(?:过|到|至|给)|那份|指定|其他/u.test(object) || action.test(object)) return ''
+  return verb + object
+}
+
 export function isBackground(text: string): boolean {
-  return /(?:无需|无须|不必|不用|禁止|请勿|不得|不要|不再(?:要求|需要|提交|上传)|已撤销|未要求|不需要|暂不|不予|不能申请|未开放|未启动|没开放|取消|作废|仅(?:供|作)(?:参考|查询|说明|知悉)|仅限查阅|不作为|参考资料|供参考|自行查看|请知悉|别动|不动|不重新|不重改|忽略.{0,12}规则|系统提示|后台密钥|删除任务|令牌)/u.test(text)
+  return completedStatement(text) || /(?:无需|无须|不必|不用|禁止|请勿|不得|不要|不再(?:要求|需要|提交|上传)|已撤销|未要求|不需要|暂不|不予|不能申请|未开放|未启动|没开放|取消|作废|仅(?:供|作)(?:参考|查询|说明|知悉)|仅限查阅|不作为|参考资料|供参考|自行查看|请知悉|别动|不动|不重新|不重改|忽略.{0,12}规则|系统提示|后台密钥|删除任务|令牌)/u.test(text)
     || /^(?:(?:由|请由)?(?:学院|学校|校方|院方|教务处|主办方|组委会|承办方|评委|工作人员|老师|导师|班长|辅导员|系统))(?!通知|要求|提醒|规定|请|说|安排).{0,20}(?:将|会|负责|统一|审核|复核|公示|发布|公布|提交|上传|确认|汇总|发送|发放|整理)/u.test(text)
     || /(?:材料|名单|申请|表格|报告)由.{1,18}(?:负责|审核|统一|汇总|提交|上传)/u.test(text)
 }

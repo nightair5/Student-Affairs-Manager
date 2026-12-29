@@ -77,7 +77,7 @@ export function InboxPage({ busy, onRestoreDraft, drafts, feedback, onRestoreEve
           const pending = draft.items.filter((item) => item.status === '待确认').length + pendingEvents(draft, events, feedback).length
           return <article className="task-card inbox-card" key={draft.id}>
             <label className="draft-selector"><input type="checkbox" checked={selected.includes(draft.id)} onChange={() => toggleSelected(draft.id)} /><span className="sr-only">选择 {source?.title ?? '草稿'}</span></label>
-            <div className="task-card-top"><span className="category-label">{draft.modelName === 'manual-entry' ? '手动录入' : draft.modelName?.includes('deepseek') ? 'DeepSeek V4 Flash 建议' : '本地规则建议'}</span><span className="risk-pill">待确认 {pending} 项</span></div>
+            <div className="task-card-top"><span className="category-label">{draft.modelName === 'manual-entry' ? '手动录入' : draft.modelName?.includes('deepseek') ? 'DeepSeek V4 Flash 建议' : '本地规则建议'}</span><span className="risk-pill">{pending ? '待确认 ' + pending + ' 项' : '核对原文'}</span></div>
             <h2>{source?.title ?? '已保存来源'}</h2>
             <p className="task-description">{source?.contentPreview ?? '来源内容不可用'}</p>
             {source?.processingError && <p className="inline-error" role="alert">{source.processingError}</p>}

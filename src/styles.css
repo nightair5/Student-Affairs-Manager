@@ -345,6 +345,37 @@ h3 {
   }
 }
 
+/* Evidence and archived source text must stay legible in the narrow review panel. */
+.review-body .source-details summary,
+.review-body .source-details p,
+.review-body .item-evidence summary,
+.review-body .item-evidence p,
+details.ignored-events summary,
+details.ignored-events article p {
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+details.ignored-events article p {
+  padding: 4px 0 0;
+}
+
+details.ignored-events article {
+  padding-inline: 12px;
+}
+
+@media (max-width: 520px) {
+  details.ignored-events article {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  details.ignored-events article button {
+    justify-self: start;
+    min-height: 44px;
+    scroll-margin-bottom: 96px;
+  }
+}
+
 .page-header {
   display: flex;
   align-items: flex-end;

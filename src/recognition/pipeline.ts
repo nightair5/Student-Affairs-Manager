@@ -123,7 +123,10 @@ export function buildLocalRecognition(input: RecognitionInput): RecognitionResul
   const milestones = projectMatch.decision === 'standalone_task' ? [] : createLocalStages(tasks, timePoints)
   const complexity = assessSourceComplexity(preprocessed.normalizedText)
   const actionRequired = tasks.length + events.length > 0
+  const implicitNote = ambiguities.find(item => item.field === '办理材料' || item.field === '交付推断')?.message
+  const actionReason = implicitNote ?? (actionRequired ? '检测到明确动作或活动安排' : '未检测到需要立即执行的明确动作')
   const reviewReasons = [
+    ...(implicitNote ? [implicitNote] : []),
     ...(repeats ? ['原文中完全重复的事项只列一次，请核对'] : []),
     ...(projectMatch.decision === 'uncertain' ? ['项目归属不确定'] : []),
     ...(timePoints.some(point => point.needsConfirmation) ? ['存在模糊日期或时间'] : []),
@@ -138,7 +141,7 @@ export function buildLocalRecognition(input: RecognitionInput): RecognitionResul
     promptVersion: RECOGNITION_PROMPT_VERSION,
     modelName: 'local-rules',
     createdAt: input.referenceTime.toISOString(),
-    sourceSummary: { title: (input.sourceTitle || title).slice(0, 160), sourceType: input.sourceType, notificationType: /补充/u.test(input.content) ? 'project_addendum' : /更正|延长|原定|改至|改为|调整至/u.test(input.content) ? 'project_correction' : actionRequired ? 'new_project' : 'information_only', summary: preprocessed.normalizedText.slice(0, 240), requiresAction: actionRequired, actionReason: actionRequired ? '检测到明确动作或活动安排' : '未检测到需要立即执行的明确动作' },
+    sourceSummary: { title: (input.sourceTitle || title).slice(0, 160), sourceType: input.sourceType, notificationType: /补充/u.test(input.content) ? 'project_addendum' : /更正|延长|原定|改至|改为|调整至/u.test(input.content) ? 'project_correction' : actionRequired ? 'new_project' : 'information_only', summary: preprocessed.normalizedText.slice(0, 240), requiresAction: actionRequired, actionReason },
     projectMatch,
     projectSuggestion: actionRequired && projectMatch.decision !== 'standalone_task' ? {
       title: { value: title, evidenceIds: ['evidence-1'], confidence: projectMatch.confidence, inferenceLevel: 'strong_inference' },
