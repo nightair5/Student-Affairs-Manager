@@ -7,27 +7,37 @@ export const pendingVenue = /^(?:具体)?(?:地点|教室|会场|场地|会议�
 /** A date introducing a list of clocks is their context, not another deadline.
  * The clock parser alone supplies exact dates. An omitted month stays unknown. */
 export function dailyHeadingScope() {
-  let heading: string | undefined
+  let heading: Pick<LocalTimeMatch, 'calendarEvidence' | 'yearMissing'> | undefined
   return (text: string, times: LocalTimeMatch[], separator: string) => {
     const [day, first] = times
     const headingHere = day?.hasDate && !day.hasClock && !text.slice(0, day.start).trim()
-      && (day.precision === 'date_only' || /^(?:0?[1-9]|[12]\d|3[01])\s*[日号]$/u.test(day.rawText))
+      && (day.precision === 'date_only' || day.yearMissing || /^(?:0?[1-9]|[12]\d|3[01])\s*[日号]$/u.test(day.rawText))
       && first?.hasClock && !first.hasDate && !first.isRangeEnd
       && dayLabel.test(text.slice(day.end, first.start).replace(/\s+/gu, ''))
     if (headingHere) {
-      heading = text.slice(day.start, first.start).trim()
+      heading = { calendarEvidence: text.slice(day.start, first.start).trim(), ...(day.yearMissing ? { yearMissing: true } : {}) }
       times = times.slice(1)
     } else if (!/^[，,；;]$/u.test(separator) || !times.length || times.some(t => t.hasDate || !t.hasClock)) {
       heading = undefined
     }
     if (!heading) return times
-    return times.map(time => ({ ...time, calendarEvidence: heading }))
+    return times.map(time => ({ ...time, ...heading }))
   }
 }
 
 export function timeQuestion(
   time: LocalTimeMatch, title: string, isEvent: boolean, evidenceIds: string[], ambiguities: RecognitionAmbiguity[],
 ) {
+  if (time.yearMissing) {
+    const id = time.calendarEvidence ? evidenceIds[evidenceIds.length - 1] : evidenceIds[0]
+    if (ambiguities.some(a => a.field === '年份' && a.evidenceIds.includes(id))) return
+    const date = time.hasDate ? time.rawText : time.calendarEvidence ?? time.rawText
+    ambiguities.push({
+      id: 'ambiguity-' + (ambiguities.length + 1), field: '年份', options: [], evidenceIds,
+      message: '原文“' + date + '”未注明年份，请核对后填写完整日期。',
+    })
+    return
+  }
   const month = time.calendarEvidence?.match(/^(\d{1,2}\s*[日号]).*[：:]$/u)
   if (month && time.hasClock && !time.normalizedValue) {
     const id = evidenceIds[evidenceIds.length - 1]

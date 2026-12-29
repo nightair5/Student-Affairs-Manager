@@ -152,7 +152,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
   const pendingEvidence = new Set([...pendingPoints, ...remainingEvents].flatMap(item => item.evidenceIds))
   const notes = recognition?.ambiguities.filter(note => note.field === '取消说明' || note.field === '办理材料' || note.field === '材料归属' ||
     note.field === '提交渠道' && note.evidenceIds.some(id => channelEvidence.has(id)) ||
-    ['日程月份', '暂定时间', '时间含义'].includes(note.field) && pendingPoints.some(point => point.needsConfirmation
+    ['日程月份', '年份', '暂定时间', '时间含义'].includes(note.field) && pendingPoints.some(point => point.needsConfirmation
       && point.evidenceIds.some(id => note.evidenceIds.includes(id))) ||
     note.field === '活动地点' && (recognition.modelName === 'local-rules'
       ? pendingVenueNote(note, remainingEvents) : note.evidenceIds.some(id => pendingEvidence.has(id))) ||

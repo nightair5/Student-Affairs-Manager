@@ -9,12 +9,16 @@ export interface LocalTimeMatch extends Pick<TimePointSuggestionV2,
   hasClock: boolean
   isRangeEnd: boolean
   calendarEvidence?: string
+  yearMissing?: boolean
 }
 
 // Keep OCR-confusable digits within the original span but never silently guess their value.
 const numeral = /(?:[\dIOl]{1,2}|[零〇一二两三四五六七八九十]{1,3})/
+const yearLabel = /(?:(?:\d{4}|[〇零一二三四五六七八九]{4})\s*年|[今本明去前后]年)\s*/u
+const namedYears = new Map([['前年', -2], ['去年', -1], ['本年', 0], ['今年', 0], ['明年', 1], ['后年', 2]])
 const calendarDate = new RegExp(
-  '(?:\\d{4}\\s*年\\s*)?' + numeral.source + '\\s*月\\s*' + numeral.source + '(?:\\s*[日号])?'
+  '(?:' + yearLabel.source + ')?' + numeral.source + '\\s*月\\s*' + numeral.source + '(?:\\s*[日号])?'
+  + '|' + yearLabel.source + '(?:' + numeral.source + '\\s*月|\\d{1,2}/\\d{1,2})'
   + '|\\d{4}\\s*[-/]\\s*\\d{1,2}\\s*[-/]\\s*\\d{1,2}|\\d{1,2}/\\d{1,2}'
   + '|\\d{1,2}\\s*[日号](?!楼|馆|教室|宿舍|线|车|窗口)', 'u',
 )
@@ -157,10 +161,29 @@ function resolveMonth(rawDate: string, today: string) {
   return isDateOnly(value) && !/^(?:1900-01-01|1970-01-01|9999-12-31)$/u.test(value) ? value : undefined
 }
 
+// If the same month next year is closer than this year's past month,
+// neither year is safe to assign without review. Preserve the existing
+// interval anchors for same-year dates and a December to January range.
+function missingYear(raw: string, today: string, anchor?: string, range = false) {
+  const match = /^([\d零〇一二两三四五六七八九十]{1,3})\s*(?:月|\/)/u.exec(raw)
+  if (!match) return false
+  const month = numberOf(match[1])
+  if (anchor) {
+    const start = Number(anchor.slice(5, 7))
+    if (range && start === 12 && month === 1) return false
+    if (month >= start && (range || anchor.slice(0, 4) > today.slice(0, 4))) return false
+  }
+  return month >= 1 && Number(today.slice(5, 7)) - month > 6
+}
+
 function resolveDate(rawDate: string, today: string, context?: string, isRangeEnd = false): string | undefined {
   if (monthPhrase.test(rawDate)) return resolveMonth(rawDate, today)
   if (!rawDate || /^(同日|当日)$/u.test(rawDate)) return context
   if (/^(次日|第二天)$/u.test(rawDate)) return context && addDateOnlyDays(context, 1)
+  if (rawDate.endsWith('月')) return undefined
+  const offset = namedYears.get(rawDate.slice(0, 2))
+  if (offset !== undefined) rawDate = (Number(today.slice(0, 4)) + offset) + '年' + rawDate.slice(2)
+  rawDate = rawDate.replace(/^[〇零一二三四五六七八九]{4}(?=\s*年)/u, year => [...year].map(numberOf).join(''))
   if (rawDate.startsWith('今')) return today
   if (rawDate.startsWith('明')) return addDateOnlyDays(today, 1)
   if (rawDate.startsWith('后')) return addDateOnlyDays(today, 2)
@@ -207,7 +230,7 @@ export function extractLocalTimes(text: string, referenceTime: Date, timezone: s
     const rawTime = groups.time ?? groups.weekTime ?? groups.elapsedTime ?? groups.clock ?? ''
     const rawText = match[0].trimEnd()
     const relativeDay = relativeDate.test(rawDate) || monthPhrase.test(rawDate)
-    if ((groups.week || groups.elapsed || relativeDay) && (!rawTime || text[match.index + rawText.length] === '的')
+    if ((groups.week || groups.elapsed || relativeDay || yearLabel.test(rawDate)) && (!rawTime || text[match.index + rawText.length] === '的')
       && describesDocument(text, match.index, match.index + rawText.length)) continue
     const previous = matches.at(-1)
     const between = text.slice(previous?.end ?? 0, match.index)
@@ -231,7 +254,10 @@ export function extractLocalTimes(text: string, referenceTime: Date, timezone: s
     const unresolved = groups.relative || groups.week || groups.elapsed
     const relative = !!unresolved || relativeDay
     const denied = relative && /(?:不是|并非|不在|不于|不定于)[ \t]*$/u.test(between)
-    context = unresolved || denied || groups.vague ? undefined : resolveDate(rawDate, today, context, isRangeEnd)
+    // Only uninterrupted lists share the preceding date's explicit future year.
+    const datedList = previous && /^\s*(?:以?后)?\s*[、,，]\s*$/u.test(between)
+    const yearMissing = missingYear(rawDate, today, isRangeEnd || datedList ? context : undefined, isRangeEnd)
+    context = unresolved || denied || groups.vague || yearMissing ? undefined : resolveDate(rawDate, today, context, isRangeEnd)
     const weekday = groups.weekday?.match(weekdayLabel)?.[1]
     if (context && weekday && weekdayOf(context) !== weekdayNumber(weekday)) context = undefined
     let normalizedValue: string | null = null
@@ -251,6 +277,7 @@ export function extractLocalTimes(text: string, referenceTime: Date, timezone: s
     matches.push({
       start: match.index, end: match.index + rawText.length, rawText,
       normalizedValue, precision, isAllDay: precision === 'date_only',
+      ...(yearMissing ? { yearMissing } : {}),
       needsConfirmation: normalizedValue === null, hasDate: !!rawDate, hasClock: !!clock, isRangeEnd,
     })
   }
