@@ -260,9 +260,10 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
               pending.map(item => <ReplyDeadlineEditor key={item.id} item={item} draft={draft} onApply={onApplyReplyDeadline} />)}
             {pendingPoints.map(point => {
               const matches = pending.filter(item => point.relatedTaskTempIds.includes(item.suggestion.id))
-              const event = remainingEvents.find(event => [event.startTimePointTempId, event.endTimePointTempId].includes(point.tempId))
-              const owner = event?.title ?? matches.map(item => item.suggestion.title).join('、')
-              const enabled = !!event || matches.some(item => item.selected !== false)
+              const owners = remainingEvents.filter(event => [event.startTimePointTempId, event.endTimePointTempId].includes(point.tempId))
+              const owner = [...new Set([...owners.map(event => event.title), ...matches.map(item => item.suggestion.title)])].join('、')
+              const enabled = owners.some(event => event.selected ?? event.inferenceLevel === 'explicit')
+                || matches.some(item => item.selected !== false)
               if (!owner) return null
               if (point.type === 'result_announcement' && point.normalizedValue && point.selected === false
                 && recognition.modelName === 'local-rules') {
@@ -272,7 +273,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
                 </div>
               }
               const preview = previewTentativeTime(draft, scheduleSource, point.tempId)
-              if (preview && (preview.kind === 'event' ? preview.eventId === event?.tempId
+              if (preview && (preview.kind === 'event' ? owners.some(event => event.tempId === preview.eventId)
                 : matches.some(item => item.id === preview.itemId))) {
                 const label = preview.value.replace('T', ' ')
                 return <div key={point.tempId} className="reply-release">
@@ -286,10 +287,11 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
                 </div>
               }
               return <label key={point.tempId}>
-                <input type="checkbox" disabled={!enabled || !point.normalizedValue} checked={enabled && point.selected !== false}
+                <input type="checkbox" disabled={!enabled || !point.normalizedValue} checked={enabled && !!point.normalizedValue && point.selected !== false}
                   onChange={change => onToggleRecognitionEntity('timePoint', point.tempId, change.target.checked)} />
                 <span><strong>{timeLabels[point.type]} · {owner}</strong>
                   <small>{point.normalizedValue ? deadlineLabel(point.normalizedValue, point.timezone) : '时间待定'}{point.needsConfirmation && ' · 待核对'}</small>
+                  {!enabled && owners.length > 0 && <small>尚未选择对应活动。勾选下方活动后可核对时间。</small>}
                   {point.evidenceIds.length > 1 && <small>关联依据 {recognition.evidence.filter(ref => point.evidenceIds.slice(1).includes(ref.id)).map(ref => ref.quote).join('、')}</small>}
                   {point.rawText !== point.normalizedValue && <small>{point.evidenceIds.length ? '原文写的是' + point.rawText : '手动补充'}</small>}
                 </span>
