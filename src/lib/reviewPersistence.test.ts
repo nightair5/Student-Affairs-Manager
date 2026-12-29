@@ -4,6 +4,7 @@ import { workspaceV8ToLegacyView } from '../domain/v2/legacyView'
 import { CanonicalWorkspaceRepository, MemoryWorkspaceRecordStore } from '../domain/v2/repository'
 import type { WorkspaceData } from '../types'
 import { createReviewPersistence } from './reviewPersistence'
+import { withMaterialEdits } from './taskEditHistory'
 import { updateTaskWithHistory } from './taskUpdates'
 import { createWorkspaceData } from './workspace'
 
@@ -77,5 +78,107 @@ describe('saving review edits without re-projecting unchanged records', () => {
       if (original.id === target.id) expect(current).toMatchObject({ name: '手动核对的材料名', version: original.version + 1 })
       else expect(current).toEqual(original)
     }
+  })
+})
+
+describe('explicit changes after confirmation', () => {
+  it('keeps task edits in the same transaction across retry, reload and a repeated save', async () => {
+    const { rows, before, writer, repository } = await setup()
+    const first = rows.tasks[0]
+    const task = updateTaskWithHistory(first, { description: '分两份提交', title: '更新后的任务名' }, editedAt)
+    const edited = { ...rows, tasks: [task, ...rows.tasks.slice(1)] }
+    vi.spyOn(repository, 'transaction').mockRejectedValueOnce(new Error('offline'))
+    await expect(writer.save(render(edited), edited)).rejects.toThrow('offline')
+    expect(await repository.load()).toEqual(before)
+    await writer.save(render(edited), edited)
+    await writer.save(render(edited), edited)
+    const saved = (await repository.load())!
+    expect(saved.historyRecords.slice(0, before.historyRecords.length)).toEqual(before.historyRecords)
+    expect(saved.historyRecords.slice(before.historyRecords.length)).toMatchObject([
+      { entityType: 'task', entityId: first.id, fieldName: '任务说明', before: first.description,
+        after: '分两份提交', changedAt: editedAt, actor: 'user' },
+      { entityId: first.id, fieldName: '任务名称', before: first.title, after: task.title },
+    ])
+    const restored = workspaceV8ToLegacyView(saved)
+    expect(restored.tasks[0].history).toEqual(task.history)
+    writer.loaded(restored)
+    await writer.save(render(restored), restored)
+    expect(await repository.load()).toEqual(saved)
+    expect(saved.timePoints).toEqual(before.timePoints)
+    expect(saved.sourceVersions).toEqual(before.sourceVersions)
+    expect(saved.reminderRecords).toEqual(before.reminderRecords)
+  })
+
+  it('retains three changes within the same millisecond including complete and undo', async () => {
+    const { rows, writer, repository } = await setup()
+    const first = rows.tasks[0]
+    const done = updateTaskWithHistory(first, { status: '已完成' }, editedAt)
+    const undo = updateTaskWithHistory(done, { status: first.status }, editedAt)
+    const again = updateTaskWithHistory(undo, { status: '已完成' }, editedAt)
+    const edited = { ...rows, tasks: [again, ...rows.tasks.slice(1)] }
+    await writer.save(render(edited), edited)
+    const history = workspaceV8ToLegacyView((await repository.load())!).tasks[0].history.slice(first.history.length)
+    expect(history.map(item => item.after)).toEqual(['已完成', first.status, '已完成'])
+    expect(new Set(history.map(item => item.id)).size).toBe(3)
+  })
+
+  it('does not import projected history or overwrite an independent canonical entry', async () => {
+    const { rows, writer, repository, before } = await setup()
+    const first = rows.tasks[0]
+    const foreign = { ...before.historyRecords[0], id: 'preserve-independent', after: '原有记录' }
+    await repository.transaction(current => ({ ...current, historyRecords: [...current.historyRecords, foreign] }))
+    const task = updateTaskWithHistory(first, { nextAction: '核对页码' }, editedAt)
+    const edited = { ...rows, tasks: [{ ...task, history: [...task.history, {
+      ...task.history.at(-1)!, id: 'not-an-edit', after: '投影中的记录',
+    }] }, ...rows.tasks.slice(1)] }
+    const projected = render(edited)
+    projected.historyRecords = []
+    await writer.save(projected, edited)
+    const saved = (await repository.load())!
+    expect(saved.historyRecords.slice(0, -1)).toEqual([...before.historyRecords, foreign])
+    expect(saved.historyRecords.at(-1)).toMatchObject({ fieldName: '下一步动作', after: '核对页码' })
+  })
+
+  it('keeps material transitions attached to their own entity and task without extra task records', async () => {
+    const { rows, writer, repository, before } = await setup()
+    const first = rows.tasks[0]
+    const materials = first.materials.map((m, i) => i ? m : { ...m, status: 'submitted' as const, done: true })
+    const task = updateTaskWithHistory(first, { materials }, editedAt)
+    const edited = { ...rows, tasks: [task, ...rows.tasks.slice(1)] }
+    await writer.save(render(edited), edited)
+    const saved = (await repository.load())!
+    expect(saved.historyRecords.slice(before.historyRecords.length)).toMatchObject([{
+      entityType: 'material', entityId: materials[0].id, after: 'submitted', action: 'material_status_changed',
+    }])
+    const restored = withMaterialEdits(workspaceV8ToLegacyView(saved).tasks, saved.historyRecords)
+    expect(restored[0].history).toEqual(task.history)
+    expect(withMaterialEdits(restored, saved.historyRecords)).toEqual(restored)
+    expect(restored.slice(1).map(t => t.history)).toEqual(rows.tasks.slice(1).map(t => t.history))
+  })
+
+  it('rejects a conflicting ID atomically and accepts an identical retransmission without a duplicate', async () => {
+    const { rows, writer, repository, before } = await setup()
+    const task = updateTaskWithHistory(rows.tasks[0], { title: '登记新学期材料' }, editedAt)
+    const edited = { ...rows, tasks: [task, ...rows.tasks.slice(1)] }
+    const conflict = { ...before.historyRecords[0], id: task.history.at(-1)!.id }
+    const preserved = { ...before, historyRecords: [...before.historyRecords, conflict] }
+    await repository.save(preserved)
+    await expect(writer.save(render(edited), edited)).rejects.toThrow('TASK_HISTORY_CONFLICT')
+    expect(await repository.load()).toEqual(preserved)
+    await repository.save(before)
+    await writer.save(render(edited), edited)
+    const saved = (await repository.load())!
+    writer.loaded(rows)
+    await writer.save(render(edited), edited)
+    expect((await repository.load())!.historyRecords).toEqual(saved.historyRecords)
+  })
+
+  it('preserves the original task ID and ignores copied or fabricated entries when other tasks change', async () => {
+    const { rows, writer, repository, before } = await setup()
+    const first = updateTaskWithHistory(rows.tasks[0], { title: '一份更正' }, editedAt)
+    const second = { ...rows.tasks[1], history: [first.history.at(-1)!, ...rows.tasks[1].history] }
+    const edited = { ...rows, tasks: [structuredClone(first), second, ...rows.tasks.slice(2)] }
+    await writer.save(render(edited), edited)
+    expect((await repository.load())!.historyRecords).toEqual(before.historyRecords)
   })
 })

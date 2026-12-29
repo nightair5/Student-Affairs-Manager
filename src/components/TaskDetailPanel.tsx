@@ -45,6 +45,20 @@ const materialStatusOptions: Array<{ value: MaterialStatus; label: string }> = [
   { value: 'not_required', label: '不需要' },
 ]
 
+function HistoryChange({ entry }: { entry: Task['history'][number] }) {
+  if (entry.action === 'created' && entry.field === 'created' && entry.entityType === 'task'
+    && entry.before === 'null' && entry.after === JSON.stringify({ id: entry.entityId })) {
+    return <strong>创建任务</strong>
+  }
+  const label = (value: string) => entry.action === 'material_status_changed'
+    ? materialStatusOptions.find(option => option.value === value)?.label ?? value : value
+  const before = entry.before ? label(entry.before) + ' → ' : ''
+  return <>
+    <strong>{entry.field}</strong>
+    <small>{before + (label(entry.after) || '已清空')}</small>
+  </>
+}
+
 interface TaskDetailPanelProps {
   task: Task
   stageTitle?: string
@@ -548,7 +562,7 @@ export function TaskDetailPanel({
             </div>
             <p className="muted-copy">
               {task.history.length
-                ? `已保存 ${task.history.length} 条可追溯记录`
+                ? `共 ${task.history.length} 条可追溯记录`
                 : '尚无手动修改，后续编辑会在这里留下记录。'}
             </p>
             {task.history.length > 0 && (
@@ -561,11 +575,7 @@ export function TaskDetailPanel({
                     <li key={entry.id}>
                       <i />
                       <span>
-                        <strong>{entry.field}</strong>
-                        <small>
-                          {entry.before ? `${entry.before} → ` : ''}
-                          {entry.after}
-                        </small>
+                        <HistoryChange entry={entry} />
                         <time>
                           {new Intl.DateTimeFormat('zh-CN', {
                             month: 'numeric',

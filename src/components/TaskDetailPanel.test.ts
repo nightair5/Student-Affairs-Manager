@@ -11,12 +11,12 @@ const source: Source = {
   rawText: '课程汇报。' + excerpt + '。', contentPreview: '课程汇报。',
 }
 
-function detail(description: string, sources: Source[] = [source], sourceIds = ['notice']) {
+function detail(description: string, sources: Source[] = [source], sourceIds = ['notice'], history: Task['history'] = []) {
   const task: Task = {
     id: 'confirmed', title: '上传研究计划书', category: '课程', status: '待开始',
     deadline: '2027-01-29T17:00:00+08:00', estimatedMinutes: 30, nextAction: '上传研究计划书',
     description, priority: '中', riskFlags: [], materials: [{ name: '研究计划书', id: 'file', done: false }],
-    dependencies: [], reminders: [], sourceIds, priorityReason: '已确认', createdAt: now, updatedAt: now, history: [],
+    dependencies: [], reminders: [], sourceIds, priorityReason: '已确认', createdAt: now, updatedAt: now, history,
   }
   const html = renderToStaticMarkup(createElement(TaskDetailPanel, {
     task, sources, onClose: vi.fn(), onComplete: vi.fn(), onUpdate: vi.fn(),
@@ -67,4 +67,18 @@ describe('任务说明与当前动作分开', () => {
     expect(html).not.toContain('这是手动创建的任务')
     expect(html).toContain('暂时找不到关联的来源')
   })
+})
+
+it('显示可读的创建、清空与材料状态记录，保留普通用户输入', () => {
+  const { html } = detail(excerpt, [source], ['notice'], [
+    { id: 'a', actor: 'user', entityType: 'task', entityId: 'confirmed', action: 'created',
+      field: 'created', before: 'null', after: '{"id":"confirmed"}', changedAt: now },
+    { id: 'b', actor: 'user', entityType: 'material', entityId: 'file', action: 'material_status_changed',
+      field: '材料状态 · 研究计划书', before: 'missing', after: 'ready', changedAt: now },
+    { id: 'c', actor: 'user', field: '任务说明', before: 'ready', after: '', changedAt: now },
+  ])
+  expect(html).toContain('创建任务')
+  expect(html).toContain('缺失 → 已准备')
+  expect(html).toContain('ready → 已清空')
+  expect(html).not.toContain('null →')
 })

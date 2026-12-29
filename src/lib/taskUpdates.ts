@@ -1,4 +1,5 @@
 import type { HistoryEntry, Task } from '../types'
+import { registerTaskEdits } from './taskEditHistory'
 import { materialStatusFromLegacy } from './domainEntities'
 
 type EditableTaskPatch = Partial<
@@ -128,6 +129,7 @@ export function updateTaskWithHistory(
   }
 
   if (!historyEntries.length) return task
+  registerTaskEdits(task, historyEntries)
 
   return {
     ...task,

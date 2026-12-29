@@ -11,6 +11,7 @@ import {
   type BrowserNotificationPermission,
 } from './lib/notifications'
 import { openWorkspace } from './lib/openWorkspace'
+import { withMaterialEdits } from './lib/taskEditHistory'
 import { updateTaskWithHistory } from './lib/taskUpdates'
 import { createIntakeResult, type IntakeInput } from './lib/intake'
 import { ProxyDeepSeekExtractionService } from './lib/deepseekExtraction'
@@ -62,7 +63,7 @@ async function loadReviewWorkspace() {
     ...confirmedContext(persisted),
     channelsByMaterial: new Map(persisted?.materials.flatMap(material =>
       material.submissionChannel ? [[material.id, material.submissionChannel] as const] : [])),
-    tasks: view.tasks.map(task => reviewTask(task, taskRecords.get(task.id))),
+    tasks: withMaterialEdits(view.tasks, persisted?.historyRecords).map(task => reviewTask(task, taskRecords.get(task.id))),
     drafts: view.drafts.map(draft => reviewDraft(draft, records.get(draft.id), view.recognitionFeedback, view.events)),
   }
 }
