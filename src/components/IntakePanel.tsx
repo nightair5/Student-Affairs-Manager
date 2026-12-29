@@ -25,7 +25,8 @@ import {
 import { fetchAuthorizedLinkText } from '../lib/linkExtraction'
 import type { IntakeInput } from '../lib/intake'
 import { useDialogFocusTrap } from '../lib/useDialogFocusTrap'
-import type { Priority, SourceType, TaskCategory } from '../types'
+import { manualEntryIssue, manualEntryText } from '../recognition/manualEntry'
+import type { ParsedSuggestion, Priority, SourceType, TaskCategory } from '../types'
 
 interface IntakePanelProps {
   onClose: () => void
@@ -60,6 +61,7 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus }: 
   const [manualCategory, setManualCategory] = useState<TaskCategory>('其他')
   const [manualPriority, setManualPriority] = useState<Priority>('中')
   const [manualMaterials, setManualMaterials] = useState('')
+  const [manualError, setManualError] = useState('')
   const titleId = useId()
   const firstControlRef = useRef<HTMLTextAreaElement>(null)
   const panelRef = useRef<HTMLElement>(null)
@@ -85,6 +87,7 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus }: 
 
   const selectManualMode = () => {
     setManualMode(true)
+    setManualError('')
     setSourceType('text')
     setContent('')
     setFileName('')
@@ -145,7 +148,7 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus }: 
 
   const fileNeedsContent = !manualMode && (sourceType === 'file' || sourceType === 'image')
   const canSubmit = manualMode
-    ? Boolean(manualTitle.trim() && manualDeadline && manualNextAction.trim())
+    ? Boolean(manualTitle.trim() && manualDeadline && manualNextAction.trim() && manualDuration)
     :
     fileStatus !== 'reading' &&
     fileStatus !== 'error' &&
@@ -160,28 +163,37 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus }: 
     setIsParsing(true)
     try {
       if (manualMode) {
-        const evidence = `手动录入：${manualTitle.trim()}；截止 ${manualDeadline}；下一步 ${manualNextAction.trim()}`
+        const entry: ParsedSuggestion = {
+          id: 'manual-' + crypto.randomUUID(),
+          title: manualTitle.trim(),
+          category: manualCategory,
+          deadline: manualDeadline,
+          estimatedMinutes: manualDuration,
+          nextAction: manualNextAction.trim(),
+          description: '由用户手动录入，仍需确认后创建。',
+          priority: manualPriority,
+          materials: [...new Set(manualMaterials.split(/[，,、]/).map(value => value.trim()).filter(Boolean))],
+          evidence: '',
+          confidence: '高',
+        }
+        const issue = manualEntryIssue(entry, Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai')
+        if (issue) {
+          setManualError(issue)
+          return
+        }
+        const evidence = manualEntryText(entry)
         await onSubmitIntake({
           sourceType: 'text',
           content: evidence,
-          sourceTitle: `手动任务 · ${manualTitle.trim()}`,
-          manualSuggestion: {
-            id: `manual-${new Date().getTime()}`,
-            title: manualTitle.trim(),
-            category: manualCategory,
-            deadline: manualDeadline,
-            estimatedMinutes: manualDuration,
-            nextAction: manualNextAction.trim(),
-            description: '由用户手动录入，仍需确认后创建。',
-            priority: manualPriority,
-            materials: manualMaterials.split(/[，,、]/).map((value) => value.trim()).filter(Boolean),
-            evidence,
-            confidence: '高',
-          },
+          sourceTitle: '手动任务 · ' + entry.title,
+          manualSuggestion: { ...entry, evidence },
         })
       } else {
         await onSubmitIntake({ sourceType, content, sourceTitle, fileName, mimeType, fileSize, fileHash, url: linkUrl })
       }
+    } catch (error) {
+      if (!manualMode) throw error
+      setManualError('手动任务暂未完成保存。请保留填写内容，检查本机存储后再试。')
     } finally {
       setIsParsing(false)
     }
@@ -298,13 +310,14 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus }: 
             </>
           )}
           {manualMode && (
-            <fieldset className="manual-task-form">
+            <fieldset className="manual-task-form" onChange={() => setManualError('')}>
               <legend>手动填写一项任务</legend>
+              {manualError && <p className="extraction-state error" role="alert">{manualError}</p>}
               <div className="form-grid">
                 <label className="field span-2"><span>任务名称</span><input value={manualTitle} onChange={(event) => setManualTitle(event.target.value)} required /></label>
                 <label className="field"><span>分类</span><select value={manualCategory} onChange={(event) => setManualCategory(event.target.value as TaskCategory)}>{(['比赛', '保研', '课程', '老师任务', '其他'] as TaskCategory[]).map((category) => <option key={category}>{category}</option>)}</select></label>
                 <label className="field"><span>截止时间</span><input type="datetime-local" value={manualDeadline} onChange={(event) => setManualDeadline(event.target.value)} required /></label>
-                <label className="field"><span>预计耗时（分钟）</span><input type="number" min="5" max="10080" step="5" value={manualDuration} onChange={(event) => setManualDuration(Number(event.target.value))} /></label>
+                <label className="field"><span>预计耗时（分钟）</span><input type="number" min="5" max="10080" step="1" value={manualDuration || ''} onChange={(event) => setManualDuration(Number(event.target.value))} required /></label>
                 <label className="field"><span>优先级</span><select value={manualPriority} onChange={(event) => setManualPriority(event.target.value as Priority)}>{(['高', '中', '低'] as Priority[]).map((priority) => <option key={priority}>{priority}</option>)}</select></label>
                 <label className="field span-2"><span>下一步动作</span><input value={manualNextAction} onChange={(event) => setManualNextAction(event.target.value)} placeholder="例如：先下载报名表模板" required /></label>
                 <label className="field span-2"><span>材料（可选，用逗号分隔）</span><input value={manualMaterials} onChange={(event) => setManualMaterials(event.target.value)} /></label>
@@ -312,9 +325,9 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus }: 
             </fieldset>
           )}
           <div className={`privacy-note ${smartExtractionStatus === 'connected' ? 'cloud-enabled' : 'cloud-unavailable'}`}><Sparkles size={18} /><p>
-            <strong>{smartExtractionStatus === 'connected' ? 'DeepSeek V4 Flash 智能整理' : '本地规则兜底可用'}</strong>
+            <strong>{manualMode ? '本机手动录入' : smartExtractionStatus === 'connected' ? 'DeepSeek V4 Flash 智能整理' : '本地规则兜底可用'}</strong>
             {manualMode
-              ? ' 手动填写的内容只保存在本机，仍会先进入待确认。'
+              ? ' 本次录入不调用云端模型，确认后才会创建任务。'
               : sourceType === 'link'
               ? ' 只有受控读取成功或你粘贴正文后才会调用 DeepSeek；裸链接不会被伪装成已读取内容。'
               : smartExtractionStatus === 'connected'
@@ -322,7 +335,8 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus }: 
                 : ' DeepSeek 未连接，当前内容不会发往云端，将生成可编辑的本地规则建议。'}
           </p></div>
           <button className="primary-button wide" type="submit" disabled={!canSubmit || isParsing}>
-            {isParsing ? <><LoaderCircle className="spin" size={18} />正在智能整理…</> : <><Sparkles size={18} />整理成待确认任务</>}
+            {isParsing ? <><LoaderCircle className="spin" size={18} />{manualMode ? '正在保存草稿…' : '正在智能整理…'}</>
+              : manualMode ? <><PenLine size={18} />保存并核对任务</> : <><Sparkles size={18} />整理成待确认任务</>}
           </button>
         </form>
       </section>

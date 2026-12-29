@@ -1,12 +1,76 @@
-import { describe, expect, it } from 'vitest'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it, vi } from 'vitest'
+import { TaskCard } from '../components/TaskCard'
 import { demoTasks } from '../data/demo'
+import { DashboardPage } from '../pages/DashboardPage'
+import type { Task } from '../types'
 import {
   calculateTaskPriority,
+  formatDeadline,
+  formatDeadlineDistance,
   formatDuration,
   getFocusTasks,
   getMaterialProgress,
   getTaskScore,
 } from './taskLogic'
+
+describe('deadline precision on today and task cards', () => {
+  const task = (deadline: string): Task => ({
+    ...demoTasks[0], deadline, status: '待开始', riskFlags: [], dependencies: [], materials: [],
+  })
+
+  it('only considers an untimed date overdue after its local calendar day', () => {
+    const item = task('2026-03-08')
+    for (const now of [new Date(2026, 2, 8, 0, 1), new Date(2026, 2, 8, 23, 59)]) {
+      expect(calculateTaskPriority(item, [item], now).risks).toEqual(['紧急'])
+      expect(formatDeadlineDistance(item.deadline, now)).toBe('今天截止')
+    }
+    const next = new Date(2026, 2, 9, 0, 0)
+    expect(calculateTaskPriority(item, [item], next).risks).toEqual(['已逾期'])
+    expect(formatDeadlineDistance(item.deadline, next)).toBe('已逾期 1 天')
+    expect(formatDeadlineDistance(item.deadline, new Date(2026, 2, 7, 23, 59))).toBe('明天截止')
+    expect(formatDeadline(item.deadline)).toContain('3月8日周日')
+    expect(formatDeadline(item.deadline)).not.toMatch(/\d+:\d+/u)
+  })
+
+  it('preserves explicit midnight and displays offset times in the browser clock', () => {
+    const now = new Date(2026, 2, 8, 2, 0)
+    const item = task('2026-03-08T00:00')
+    expect(formatDeadline(item.deadline)).toContain('00:00')
+    expect(calculateTaskPriority(item, [item], now).risks).toEqual(['已逾期'])
+    expect(calculateTaskPriority(item, [item], now).reasons[0]).toBe('已逾期 2 小时')
+    expect(formatDeadline(new Date(2026, 2, 8, 23, 30).toISOString())).toContain('23:30')
+  })
+
+  it.each(['', '2026-02-30', '2026-04-31T12:00'])('keeps absent or impossible deadline %s unconfirmed', (deadline) => {
+    expect(calculateTaskPriority(task(deadline)).risks).toEqual(['待确认'])
+    expect(formatDeadline(deadline)).toBe('时间待确认')
+    expect(formatDeadlineDistance(deadline)).toBe('日期待确认')
+  })
+
+  it('renders today without an invented clock and suppresses overdue language for completed tasks', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date(2026, 2, 8, 13))
+      const html = renderToStaticMarkup(createElement(DashboardPage, {
+        tasks: [task('2026-03-08')], projects: [], pendingReviewCount: 0, smartExtractionStatus: 'unavailable',
+        onQuickCapture: vi.fn(), onOpenIntake: vi.fn(), onOpenTask: vi.fn(), onCompleteTask: vi.fn(),
+        onStartTask: vi.fn(), onSnoozeTask: vi.fn(), onTogglePinTask: vi.fn(), onShowTasks: vi.fn(), onShowInbox: vi.fn(),
+      }))
+      expect(html).toContain('3月8日')
+      expect(html).toContain('未注明时刻')
+      expect(html).toContain('今天截止')
+      expect(html).not.toMatch(/已逾期|\d+:\d+/u)
+      const completed = renderToStaticMarkup(createElement(TaskCard, {
+        task: { ...task('2026-03-07T10:00'), status: '已完成' }, onOpen: vi.fn(),
+      }))
+      expect(completed).not.toContain('已逾期')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
 
 describe('task prioritization', () => {
   const now = new Date('2026-07-31T09:00:00+08:00')

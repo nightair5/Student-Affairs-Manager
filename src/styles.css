@@ -7009,6 +7009,123 @@ select:focus-visible {
   }
 }
 /* Recognition 2.0 confirmation tree */
+.review-panel .review-item-header {
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+}
+.review-panel .review-edit {
+  grid-column: auto;
+}
+.review-item-header strong,
+.recognition-project-choice small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.review-panel .recognition-project-choice > div {
+  flex-direction: row;
+  align-items: center;
+}
+.review-panel .recognition-project-choice > div > svg {
+  flex-shrink: 0;
+}
+.review-panel .recognition-project-choice label {
+  min-width: 0;
+  max-width: 48%;
+}
+.review-panel .recognition-project-choice select {
+  max-width: 100%;
+  padding: 6px;
+  font: inherit;
+  font-size: 13px;
+}
+.review-panel .review-footer .inline-error {
+  flex-basis: 100%;
+  max-height: 12vh;
+  overflow-y: auto;
+}
+.review-panel.detail-panel {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  height: 100dvh;
+}
+.review-panel > header,
+.review-panel > footer {
+  flex: none;
+}
+fieldset.review-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  align-content: start;
+}
+.review-message {
+  grid-column: 1 / -1;
+  flex: 1 1 100%;
+  max-height: 12vh;
+  overflow-y: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink-soft);
+}
+.review-footer .review-message { padding: 0; text-align: left; }
+.review-footer .review-message .icon-button { min-height: 30px; width: 30px; height: 30px; }
+.review-message span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.review-message button {
+  flex-shrink: 0;
+}
+@media (min-width: 901px) {
+  fieldset.review-body {
+    grid-template-areas: "source summary" "source overview" "source list";
+  }
+  .review-summary { grid-area: summary; }
+  .recognition-overview { grid-area: overview; }
+}
+@media (max-width: 900px) {
+  fieldset.review-body .source-details { position: static; }
+  .review-summary, .recognition-overview { margin-bottom: 12px; }
+  .recognition-project-choice, .recognition-quality { flex-wrap: wrap; }
+  .recognition-project-choice > div, .recognition-quality > span { flex-basis: 65%; }
+  .recognition-project-choice select, .review-structure-actions select { max-width: 100%; }
+  .recognition-project-choice label, .review-structure-actions label { min-width: 0; max-width: 100%; }
+  .review-panel .recognition-project-choice label { max-width: 100%; }
+  .review-footer .confirmation-preview { flex-wrap: wrap; gap: 4px 8px; }
+  .review-panel .review-footer {
+    display: grid;
+    grid-template-columns: 1fr 1.25fr;
+    gap: 8px;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+  }
+  .review-footer .confirmation-preview,
+  .review-footer .inline-error { grid-column: 1 / -1; min-width: 0; }
+  .review-footer .confirmation-preview span { padding: 3px 4px; white-space: nowrap; }
+  .review-panel .review-footer > button { padding: 8px; font-size: 14px; }
+  .review-panel .review-item-header { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .review-panel .review-number { display: none; }
+  .review-panel .review-meta, .review-panel .review-edit-form, .review-panel .review-next,
+  .review-panel .item-evidence, .review-panel .review-item-actions { margin-left: 0; }
+}
+@media (max-width: 440px) {
+  .review-footer .confirmation-preview strong { display: none; }
+  .review-panel .detail-header { padding: 12px 16px; }
+  .review-panel .detail-header h2 { font-size: 19px; }
+  fieldset.review-body { padding: 12px; }
+  .review-panel .review-item { padding: 12px; }
+  .review-panel .form-grid { grid-template-columns: minmax(0, 1fr); }
+  .review-panel .field { min-width: 0; grid-column: 1 / -1; }
+}
 .recognition-overview {
   display: grid;
   gap: 12px;

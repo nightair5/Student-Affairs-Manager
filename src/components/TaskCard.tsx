@@ -10,21 +10,12 @@ import {
 } from 'lucide-react'
 import type { Task } from '../types'
 import {
+  deadlineParts,
   formatDuration,
   formatDeadlineDistance,
   calculateTaskPriority,
   getMaterialProgress,
 } from '../lib/taskLogic'
-
-function deadlineParts(value: string): { date: string; time: string; weekday: string } {
-  const deadline = new Date(value)
-  if (!Number.isFinite(deadline.getTime())) return { date: '时间待确认', time: '待补充', weekday: '未排期' }
-  return {
-    date: new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric' }).format(deadline),
-    time: new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }).format(deadline),
-    weekday: new Intl.DateTimeFormat('zh-CN', { weekday: 'short' }).format(deadline),
-  }
-}
 
 interface TaskCardProps {
   task: Task
@@ -72,9 +63,9 @@ export function TaskCard({
       <div className="task-timing-panel">
         <div className="task-deadline-block">
           <span><Clock3 size={15} />截止时间</span>
-          <strong>{deadline.date}</strong>
-          <em>{deadline.weekday} · {deadline.time}</em>
-          <small>{formatDeadlineDistance(task.deadline)}</small>
+          <strong>{deadline?.date ?? '时间待确认'}</strong>
+          {deadline && <em>{deadline.weekday} · {deadline.time}</em>}
+          {deadline && task.status !== '已完成' && <small>{formatDeadlineDistance(task.deadline)}</small>}
         </div>
         <div className="task-duration-block">
           <span>预计用时</span>

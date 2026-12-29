@@ -1,10 +1,18 @@
 import { AlertTriangle, Check, CheckCheck, Clock3, FileText, FolderTree, ListChecks, PencilLine, ShieldCheck, Trash2, X } from 'lucide-react'
 import { useId, useRef, useState } from 'react'
 import { useDialogFocusTrap } from '../lib/useDialogFocusTrap'
-import type { DraftItem, ExtractionDraft, Project, Source, TaskCategory } from '../types'
-import type { InferenceLevel } from '../types'
+import type { DraftItem, Event, ExtractionDraft, InferenceLevel, ParsedSuggestion, Project, Source, TaskCategory } from '../types'
+import { isDateOnly } from '../lib/timeSemantics'
+import { reviewDependencyIssues } from '../recognition/reviewDependencies'
+import { pendingEvents, reviewPlanInput } from '../recognition/reviewState'
+import type { TimePointSuggestionV2 } from '../recognition/types'
 
 interface DraftReviewPanelProps {
+  onClearDependency: (itemId: string, dependencyId: string) => void
+  savedEvents: Event[]
+  confirming: boolean
+  notice: { text: string; undo?: () => void } | null
+  onDismissNotice: () => void
   draft: ExtractionDraft
   source: Source | null
   onClose: () => void
@@ -25,7 +33,13 @@ interface DraftReviewPanelProps {
 
 const categories: TaskCategory[] = ['比赛', '保研', '课程', '老师任务', '其他']
 
+const timeLabels: Record<TimePointSuggestionV2['type'], string> = {
+  registration_deadline: '报名截止', submission_deadline: '提交截止', task_deadline: '任务截止',
+  event_start: '活动开始', event_end: '活动结束', result_announcement: '结果公布', planned_start: '计划开始',
+}
+
 function deadlineLabel(value: string): string {
+  if (isDateOnly(value)) return value.slice(5).replace('-', '月') + '日 · 未指定时刻'
   if (Number.isNaN(new Date(value).getTime())) return '日期待确认'
   return new Intl.DateTimeFormat('zh-CN', {
     month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit',
@@ -38,7 +52,7 @@ const inferenceLabels: Record<InferenceLevel, string> = {
   optional_suggestion: '可选建议',
 }
 
-export function DraftReviewPanel({ draft, source, onClose, onUpdate, onConfirm, onReject, onConfirmAll, projectWillCreate, projects, onProjectChoice, onKeepExplicit, onMoveTask, onToggleRecognitionEntity, onToggleTaskSelected, onSplitTask, onMergeTask }: DraftReviewPanelProps) {
+export function DraftReviewPanel({ onClearDependency, savedEvents, confirming, notice, onDismissNotice, draft, source, onClose, onUpdate, onConfirm, onReject, onConfirmAll, projectWillCreate, projects, onProjectChoice, onKeepExplicit, onMoveTask, onToggleRecognitionEntity, onToggleTaskSelected, onSplitTask, onMergeTask }: DraftReviewPanelProps) {
   const titleId = useId()
   const panelRef = useRef<HTMLElement>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -46,11 +60,21 @@ export function DraftReviewPanel({ draft, source, onClose, onUpdate, onConfirm, 
   const pending = draft.items.filter((item) => item.status === '待确认')
   const selectedPending = pending.filter((item) => item.selected !== false)
   const processed = draft.items.length - pending.length
-  const pendingMaterials = selectedPending.reduce((count, item) => count + item.suggestion.materials.length, 0)
+  const remainingEvents = pendingEvents(draft, savedEvents)
+  const { selection, error } = reviewPlanInput(draft, savedEvents)
+  const issues = reviewDependencyIssues(draft)
+  const eventCount = remainingEvents.filter(event => event.selected ?? event.inferenceLevel === 'explicit').length
+  const canSubmit = selectedPending.length + eventCount > 0 && !error && !confirming
+  const pendingCount = pending.length + remainingEvents.length
   useDialogFocusTrap(panelRef, onClose)
   const sourceText = source?.content ?? source?.rawText ?? source?.contentPreview ?? '原文暂不可用'
   const evidenceIndex = activeEvidence ? sourceText.indexOf(activeEvidence) : -1
   const recognition = draft.recognitionResult
+  const pendingMaterials = recognition?.materials.filter(material =>
+    pending.some(item => material.relatedTaskTempIds.includes(item.suggestion.id))) ?? []
+  const pendingPoints = recognition?.timePoints.filter(point =>
+    pending.some(item => point.relatedTaskTempIds.includes(item.suggestion.id))
+    || remainingEvents.some(event => [event.startTimePointTempId, event.endTimePointTempId].includes(point.tempId))) ?? []
   const taskMeta = new Map(recognition
     ? [
         ...recognition.standaloneTasks,
@@ -69,6 +93,7 @@ export function DraftReviewPanel({ draft, source, onClose, onUpdate, onConfirm, 
       index={index}
       item={item}
       editing={editingId === item.id}
+      confirming={confirming}
       inferenceLevel={metadata?.inferenceLevel}
       milestones={recognition?.milestones.map((milestone) => ({ id: milestone.tempId, title: milestone.title })) ?? []}
       milestoneTempId={milestoneTempId}
@@ -88,11 +113,12 @@ export function DraftReviewPanel({ draft, source, onClose, onUpdate, onConfirm, 
   return <div className="modal-backdrop detail-backdrop" role="presentation">
     <aside ref={panelRef} className="detail-panel review-panel" role="dialog" aria-modal="true" aria-labelledby={titleId}>
       <header className="detail-header review-header">
-        <div><span className="category-label">第 2 步 · {draft.modelName?.includes('deepseek') ? 'DeepSeek 建议' : '本地规则建议'}</span><h2 id={titleId}>识别出 {draft.items.length} 件事</h2><p>先看标题和时间；不准确时再点“编辑”。</p></div>
-        <button className="icon-button" type="button" onClick={onClose} aria-label="稍后处理并关闭"><X size={20} /></button>
+        <div><span className="category-label">第 2 步 · {draft.modelName === 'manual-entry' ? '手动录入' : draft.modelName?.includes('deepseek') ? 'DeepSeek 建议' : '本地规则建议'}</span><h2 id={titleId}>识别出 {pending.length} 项任务{remainingEvents.length ? '、' + remainingEvents.length + ' 个活动' : ''}</h2><p>核对时间和适用条件，勾选后再加入。</p></div>
+        <button className="icon-button" type="button" disabled={confirming} onClick={onClose} aria-label="稍后处理并关闭"><X size={20} /></button>
       </header>
-      <div className="detail-body review-body">
-        <div className="review-progress"><ListChecks size={18} /><span><strong>{pending.length} 项待确认</strong><small>{processed ? `已处理 ${processed} 项` : '确认后才会进入今日和任务中心'}</small></span></div>
+      <fieldset className="detail-body review-body" disabled={confirming}>
+        <div className="review-summary"><div className="review-progress"><ListChecks size={18} /><span><strong>{pendingCount} 项待确认</strong><small>{processed ? `已处理 ${processed} 项` : '确认后才会进入今日和任务中心'}</small></span></div>
+        </div>
         {recognition && <section className="recognition-overview" aria-label="项目匹配与识别质量">
           <div className="recognition-project-choice">
             <div><FolderTree size={18} /><span><strong>项目归属建议</strong><small>{recognition.projectMatch.reasons.join('；') || '请人工选择项目归属'}</small></span></div>
@@ -100,18 +126,22 @@ export function DraftReviewPanel({ draft, source, onClose, onUpdate, onConfirm, 
               <option value="new_project">新建项目</option>
               {projects.map((project) => <option key={project.id} value={`existing:${project.id}`}>关联：{project.title}</option>)}
               <option value="standalone_task">作为独立事项</option>
-              <option value="uncertain">稍后决定</option>
+              <option value="uncertain">暂不归入项目</option>
             </select></label>
           </div>
-          <div className={recognition.quality.needsHumanReview ? 'recognition-quality warning' : 'recognition-quality'}>
+          {draft.modelName !== 'manual-entry' && <div className={recognition.quality.needsHumanReview ? 'recognition-quality warning' : 'recognition-quality'}>
             {recognition.quality.needsHumanReview ? <AlertTriangle size={17} /> : <ShieldCheck size={17} />}
             <span><strong>{recognition.quality.needsHumanReview ? '需要重点核对' : '结构校验通过'}</strong><small>{recognition.quality.reviewReasons.join('；') || `证据覆盖 ${Math.round(recognition.quality.evidenceCoverage * 100)}%`}</small></span>
             <button type="button" className="text-button" onClick={onKeepExplicit}>只保留原文明确</button>
-          </div>
+          </div>}
           {recognition.conflicts.length > 0 && <div className="recognition-conflicts"><strong>发现 {recognition.conflicts.length} 项冲突</strong>{recognition.conflicts.map((conflict) => <p key={conflict.id}>{conflict.message}</p>)}</div>}
         </section>}
         <details className="source-details" open><summary><FileText size={16} />原始通知与定位依据</summary><p>{evidenceIndex >= 0 ? <>{sourceText.slice(0, evidenceIndex)}<mark>{activeEvidence}</mark>{sourceText.slice(evidenceIndex + activeEvidence.length)}</> : sourceText}</p>{activeEvidence && evidenceIndex < 0 && <small>这条依据来自解析结果，但无法在当前保存的原文中精确定位，请人工核对。</small>}</details>
         <section className="review-list recognition-tree" aria-label="项目树待确认事项">
+          {issues.map(issue => <div key={issue.itemId + ':' + issue.dependencyTempId} className="recognition-conflicts">
+            <p>{issue.message}</p>
+            {issue.clearable && <button className="text-button" type="button" onClick={() => onClearDependency(issue.itemId, issue.dependencyTempId)}>已核对原文，解除这条无效关联</button>}
+          </div>)}
           {recognition?.milestones.map((milestone) => <details className="recognition-stage" key={milestone.tempId} open>
             <summary><span><strong>{milestone.title}</strong><small>{milestone.objective || '阶段目标待确认'}</small></span><em>{milestone.tasks.length + milestone.workPackages.reduce((count, workPackage) => count + workPackage.tasks.length, 0)} 项</em></summary>
             {milestone.tasks.map((task) => {
@@ -121,23 +151,65 @@ export function DraftReviewPanel({ draft, source, onClose, onUpdate, onConfirm, 
             {milestone.workPackages.map((workPackage) => <section className="recognition-work-package" key={workPackage.tempId}><header><strong>{workPackage.title}</strong><small>{workPackage.objective}</small></header>{workPackage.tasks.map((task) => { const item = draft.items.find((candidate) => candidate.suggestion.id === task.tempId); return item ? renderItem(item, draft.items.indexOf(item), milestone.tempId) : null })}</section>)}
           </details>)}
           {draft.items.filter((item) => !groupedItemIds.has(item.suggestion.id)).map((item, index) => renderItem(item, index))}
-          {recognition && draft.items.length === 0 && <div className="empty-state compact"><ShieldCheck size={28} /><h3>没有识别到明确行动</h3><p>可保存为资料、关闭稍后处理，或返回录入手动创建任务。</p></div>}
-          {recognition?.materials.length ? <section className="recognition-entity-list"><h3>材料</h3>{recognition.materials.map((material) => <label key={material.tempId}><input type="checkbox" checked={material.selected !== false} onChange={(event) => onToggleRecognitionEntity('material', material.tempId, event.target.checked)} /><span><strong>{material.name}</strong><small>{material.formatRequirements.join('；') || '具体要求请回看原文'}</small></span></label>)}</section> : null}
-          {recognition?.timePoints.length ? <section className="recognition-entity-list"><h3>时间节点</h3>{recognition.timePoints.map((point) => <label key={point.tempId}><input type="checkbox" checked={point.selected !== false} onChange={(event) => onToggleRecognitionEntity('timePoint', point.tempId, event.target.checked)} /><span><strong>{point.type}</strong><small>{point.rawText}{point.needsConfirmation ? ' · 需要确认' : ''}</small></span></label>)}</section> : null}
-          {recognition?.events.length ? <section className="recognition-events"><h3>事件安排</h3>{recognition.events.map((event) => <article key={event.tempId}><label><input type="checkbox" checked={event.selected !== false} onChange={(changeEvent) => onToggleRecognitionEntity('event', event.tempId, changeEvent.target.checked)} /><strong>{event.title}</strong></label><span>{inferenceLabels[event.inferenceLevel]}</span><p>{event.description}</p></article>)}</section> : null}
+          {recognition && draft.items.length === 0 && !remainingEvents.length && <div className="empty-state compact"><ShieldCheck size={28} /><h3>没有识别到明确行动</h3><p>可保存为资料、关闭稍后处理，或返回录入手动创建任务。</p></div>}
+          {recognition && pendingMaterials.length ? <section className="recognition-entity-list">
+            <h3>材料</h3>
+            {pendingMaterials.map(material => {
+              const evidence = recognition.evidence.find(entry => material.evidenceIds.includes(entry.id))
+              const enabled = material.relatedTaskTempIds.some(id => selectedPending.some(item => item.suggestion.id === id))
+              return <label key={material.tempId}>
+                <input type="checkbox" disabled={!enabled} checked={enabled && material.selected !== false} onChange={event => onToggleRecognitionEntity('material', material.tempId, event.target.checked)} />
+                <span><strong>{material.name}{!material.required && ' · 按需勾选'}</strong>
+                  <small>{!enabled ? '请先勾选对应任务' : !material.required && evidence ? evidence.quote : material.formatRequirements.join('、') || (evidence ? '具体要求请回看原文' : '手动补充')}</small>
+                </span>
+              </label>
+            })}
+          </section> : null}
+          {recognition && pendingPoints.length ? <section className="recognition-entity-list">
+            <h3>时间节点</h3>
+            {pendingPoints.map(point => {
+              const matches = pending.filter(item => point.relatedTaskTempIds.includes(item.suggestion.id))
+              const event = remainingEvents.find(event => [event.startTimePointTempId, event.endTimePointTempId].includes(point.tempId))
+              const owner = event?.title ?? matches.map(item => item.suggestion.title).join('、')
+              const enabled = !!event || matches.some(item => item.selected !== false)
+              if (!owner) return null
+              return <label key={point.tempId}>
+                <input type="checkbox" disabled={!enabled || !point.normalizedValue} checked={enabled && point.selected !== false}
+                  onChange={change => onToggleRecognitionEntity('timePoint', point.tempId, change.target.checked)} />
+                <span><strong>{timeLabels[point.type]} · {owner}</strong>
+                  <small>{point.normalizedValue ? deadlineLabel(point.normalizedValue) : '时间待定'}{point.needsConfirmation && ' · 待核对'}</small>
+                  {point.rawText !== point.normalizedValue && <small>{point.evidenceIds.length ? '原文写的是' + point.rawText : '手动补充'}</small>}
+                </span>
+              </label>
+            })}
+          </section> : null}
+          {remainingEvents.length ? <section className="recognition-events">
+            <h3>事件安排</h3>
+            {remainingEvents.map(event => <article key={event.tempId}>
+              <label><input type="checkbox" checked={event.selected ?? event.inferenceLevel === 'explicit'} onChange={change => onToggleRecognitionEntity('event', event.tempId, change.target.checked)} />
+                <strong>{event.title}</strong>
+              </label>
+              <span>{inferenceLabels[event.inferenceLevel]}</span><p>{event.description}</p>
+            </article>)}
+          </section> : null}
         </section>
-      </div>
+      </fieldset>
       <footer className="detail-footer review-footer">
-        {selectedPending.length > 0 && <div className="confirmation-preview" aria-label="确认后创建预览">
-          <strong>本次将创建</strong>
-          <span>{projectWillCreate ? 1 : 0} 个项目</span>
-          <span>{selectedPending.length} 个任务</span>
-          <span>{recognition?.timePoints.filter((item) => item.selected !== false).length ?? pending.length} 个时间节点</span>
-          <span>{pendingMaterials} 项材料</span>
-          {recognition && <span>{recognition.events.filter((item) => item.selected !== false).length} 个事件</span>}
+        {notice && <div className="review-message" role="status"><span>{notice.text}</span>
+          {notice.undo && <button className="text-button" type="button" disabled={confirming} onClick={() => { notice.undo?.(); onDismissNotice() }}>撤销</button>}
+          <button type="button" className="icon-button" aria-label="关闭提示" onClick={onDismissNotice}><X size={15} /></button>
         </div>}
-        <button className="secondary-button" type="button" onClick={onClose}>{pending.length ? '稍后再处理' : '完成'}</button>
-        {selectedPending.length > 0 && <button className="primary-button" type="button" onClick={onConfirmAll}><CheckCheck size={17} />加入已选任务（{selectedPending.length}）</button>}
+        {error && <span className="inline-error" role="alert">{error}</span>}
+        {selection && (selectedPending.length > 0 || eventCount > 0) && <div className="confirmation-preview" aria-label="确认后创建预览">
+          <strong>本次将创建</strong>
+          <span>{projectWillCreate && selection.taskTempIds.length > 0 ? 1 : 0} 个项目</span>
+          <span>{selection.taskTempIds.length} 个任务</span>
+          <span>{selection.timePointTempIds.length} 个时间节点</span>
+          <span>{selection.materialTempIds.length} 项材料</span>
+          <span>{eventCount} 个活动</span>
+        </div>}
+        <button className="secondary-button" type="button" disabled={confirming} onClick={onClose}>{pendingCount ? '稍后再处理' : '完成'}</button>
+        {pendingCount > 0 && <button className="primary-button" type="button" disabled={!canSubmit} onClick={onConfirmAll}><CheckCheck size={17} />{confirming ? '正在加入…' : '加入已选（' + (selectedPending.length + eventCount) + '）'}</button>}
       </footer>
     </aside>
   </div>
@@ -147,6 +219,7 @@ interface DraftItemReviewProps {
   index: number
   item: DraftItem
   editing: boolean
+  confirming: boolean
   onToggleEdit: () => void
   onUpdate: DraftReviewPanelProps['onUpdate']
   onConfirm: DraftReviewPanelProps['onConfirm']
@@ -162,7 +235,7 @@ interface DraftItemReviewProps {
   onMergeTask: DraftReviewPanelProps['onMergeTask']
 }
 
-function DraftItemReview({ index, item, editing, onToggleEdit, onUpdate, onConfirm, onReject, onToggleSelected, onFocusEvidence, inferenceLevel, milestones, milestoneTempId, onMoveTask, mergeTargets, onSplitTask, onMergeTask }: DraftItemReviewProps) {
+function DraftItemReview({ index, item, editing, confirming, onToggleEdit, onUpdate, onConfirm, onReject, onToggleSelected, onFocusEvidence, inferenceLevel, milestones, milestoneTempId, onMoveTask, mergeTargets, onSplitTask, onMergeTask }: DraftItemReviewProps) {
   const suggestion = item.suggestion
   const [mergeTargetId, setMergeTargetId] = useState('')
   if (item.status !== '待确认') return <article className={`review-item processed ${item.status === '已拒绝' ? 'rejected' : ''}`}>
@@ -176,19 +249,20 @@ function DraftItemReview({ index, item, editing, onToggleEdit, onUpdate, onConfi
       <div><strong>{suggestion.title}</strong><time><Clock3 size={14} />{deadlineLabel(suggestion.deadline)}</time></div>
       <button className={editing ? 'review-edit active' : 'review-edit'} type="button" onClick={onToggleEdit}><PencilLine size={14} />{editing ? '收起' : '编辑'}</button>
     </header>
-    <div className="review-meta"><span>{suggestion.category}</span><span>约 {suggestion.estimatedMinutes} 分钟</span>{suggestion.materials.length > 0 && <span>{suggestion.materials.length} 项材料</span>}{inferenceLevel && <span className={`inference-badge ${inferenceLevel}`}>{inferenceLabels[inferenceLevel]}</span>}{suggestion.confidence === '低' && <em>请重点核对</em>}</div>
+    <div className="review-meta"><span>{suggestion.category}</span><span>{suggestion.priority}优先级</span><span>约 {suggestion.estimatedMinutes} 分钟</span>{suggestion.materials.length > 0 && <span>{suggestion.materials.length} 项材料</span>}{inferenceLevel && <span className={`inference-badge ${inferenceLevel}`}>{inferenceLabels[inferenceLevel]}</span>}{suggestion.confidence === '低' && <em>请重点核对</em>}</div>
     <p className="review-next"><span>下一步</span>{suggestion.nextAction}</p>
     {editing && <fieldset className="review-edit-form"><legend>修改这件事</legend><div className="form-grid">
-      <label className="field span-2"><span>任务名称</span><input value={suggestion.title} onChange={(event) => onUpdate(item.id, { title: event.target.value })} /></label>
+      <label className="field span-2"><span>任务名称</span><input required maxLength={160} value={suggestion.title} onChange={(event) => onUpdate(item.id, { title: event.target.value })} /></label>
       <label className="field"><span>分类</span><select value={suggestion.category} onChange={(event) => onUpdate(item.id, { category: event.target.value as TaskCategory })}>{categories.map((category) => <option key={category}>{category}</option>)}</select></label>
-      <label className="field"><span>截止时间</span><input type="datetime-local" value={suggestion.deadline} onChange={(event) => onUpdate(item.id, { deadline: event.target.value })} /></label>
-      <label className="field"><span>预计耗时（分钟）</span><input type="number" min="5" step="5" value={suggestion.estimatedMinutes} onChange={(event) => onUpdate(item.id, { estimatedMinutes: Number(event.target.value) })} /></label>
-      <label className="field span-2"><span>下一步动作</span><input value={suggestion.nextAction} onChange={(event) => onUpdate(item.id, { nextAction: event.target.value })} /></label>
-      <label className="field span-2"><span>材料（用逗号或顿号分隔）</span><input value={suggestion.materials.join('、')} onChange={(event) => onUpdate(item.id, { materials: event.target.value.split(/[，,、]/).map((value) => value.trim()).filter(Boolean) })} /></label>
+      <label className="field"><span>截止时间{isDateOnly(suggestion.deadline) && '（可补充时刻）'}</span><input type="datetime-local" value={isDateOnly(suggestion.deadline) ? '' : suggestion.deadline.slice(0, 16)} onChange={(event) => onUpdate(item.id, { deadline: event.target.value })} /></label>
+      <label className="field"><span>优先级</span><select value={suggestion.priority} onChange={event => onUpdate(item.id, { priority: event.target.value as ParsedSuggestion['priority'] })}>{['高', '中', '低'].map(value => <option key={value}>{value}</option>)}</select></label>
+      <label className="field"><span>预计耗时（分钟）</span><input type="number" required min="5" max="10080" step="1" value={suggestion.estimatedMinutes} onChange={(event) => onUpdate(item.id, { estimatedMinutes: Number(event.target.value) })} /></label>
+      <label className="field span-2"><span>下一步动作</span><input required maxLength={500} value={suggestion.nextAction} onChange={(event) => onUpdate(item.id, { nextAction: event.target.value })} /></label>
+      <label className="field span-2"><span>材料（用逗号或顿号分隔）</span><input key={JSON.stringify(suggestion.materials)} defaultValue={suggestion.materials.join('、')} onBlur={event => onUpdate(item.id, { materials: event.target.value.split(/[，,、]/).map(value => value.trim()).filter(Boolean) })} /></label>
       {milestones.length > 0 && <label className="field span-2"><span>移动到阶段</span><select value={milestoneTempId ?? ''} onChange={(event) => onMoveTask(suggestion.id, event.target.value)}>{!milestoneTempId && <option value="">未分组</option>}{milestones.map((milestone) => <option key={milestone.id} value={milestone.id}>{milestone.title}</option>)}</select></label>}
       <div className="review-structure-actions span-2"><button className="text-button" type="button" onClick={() => onSplitTask(item.id)}>拆成两项</button>{mergeTargets.length > 0 && <><label><span className="sr-only">选择合并目标</span><select value={mergeTargetId} onChange={(event) => setMergeTargetId(event.target.value)}><option value="">选择合并目标</option>{mergeTargets.map((target) => <option key={target.id} value={target.id}>{target.title}</option>)}</select></label><button className="text-button" type="button" disabled={!mergeTargetId} onClick={() => mergeTargetId && onMergeTask(item.id, mergeTargetId)}>合并到目标</button></>}</div>
     </div></fieldset>}
-    <details className="item-evidence" open={suggestion.confidence === '低'}><summary>为什么这样拆？</summary><p>{suggestion.evidence || '原文未直接说明，需要人工确认。'}</p>{suggestion.evidenceRefs?.length ? <ul>{suggestion.evidenceRefs.map((reference) => { const quote = reference.quotedText ?? reference.quote; return <li key={reference.id}><strong>{reference.field}</strong>：{quote}<button type="button" onClick={() => onFocusEvidence(quote)}>在原文中定位</button></li> })}</ul> : <small>系统推测 · 原文未提供可定位依据</small>}</details>
-    <footer className="review-item-actions"><button className="text-button remove" type="button" onClick={() => onReject(item.id)}><Trash2 size={14} />不需要</button><button className="secondary-button" type="button" onClick={() => onConfirm(item.id)}><Check size={15} />加入任务</button></footer>
+    <details className="item-evidence" open={suggestion.confidence === '低'}><summary>为什么这样拆？</summary><p>{suggestion.evidence || '原文未直接说明，需要人工确认。'}</p>{suggestion.evidenceRefs?.length ? <ul>{suggestion.evidenceRefs.map((reference) => { const quote = reference.quotedText ?? reference.quote; return <li key={reference.id}><strong>原文</strong> {quote}<button type="button" onClick={() => onFocusEvidence(quote)}>在原文中定位</button></li> })}</ul> : <small>系统推测 · 原文未提供可定位依据</small>}</details>
+    <footer className="review-item-actions"><button className="text-button remove" type="button" onClick={() => onReject(item.id)}><Trash2 size={14} />不需要</button><button className="secondary-button" type="button" disabled={item.selected === false || confirming} onClick={() => onConfirm(item.id)}><Check size={15} />加入任务</button></footer>
   </article>
 }

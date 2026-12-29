@@ -20,6 +20,9 @@ import { loadWorkspace } from './lib/storage'
 import { updateTaskWithHistory } from './lib/taskUpdates'
 import { createIntakeResult, type IntakeInput } from './lib/intake'
 import { ProxyDeepSeekExtractionService } from './lib/deepseekExtraction'
+import { createReviewWrites } from './lib/reviewWrites'
+import { clearReviewDependency } from './recognition/reviewDependencies'
+import { buildManualEntry } from './recognition/manualEntry'
 import { buildLocalRecognition } from './recognition/pipeline'
 import { RECOGNITION_PIPELINE_VERSION } from './recognition/modelGateway'
 import { RECOGNITION_VALIDATOR_VERSION } from './recognition/qualityValidator'
@@ -28,7 +31,11 @@ import { RECOGNITION_ROUTER_VERSION } from './recognition/complexityRouter'
 import { markOnboardingComplete, shouldShowOnboarding } from './lib/onboarding'
 import { CapturePersistenceService } from './domain/v2/capture'
 import { CanonicalWorkspaceRepository } from './domain/v2/repository'
-import { buildDomainCommitPlan, commitDomainPlan, selectionFromDraftItems } from './domain/v2/domainCommit'
+import { commitDomainPlan } from './domain/v2/domainCommit'
+import { buildReviewPlan, pendingEvents, reviewDraft, reviewPlanInput, reviewTask, setTaskSelection } from './recognition/reviewState'
+import { reviewTaskTimePoints } from './recognition/reviewSelection'
+import { isReviewPlaceholder, mergeReviewIssue, mergeReviewItems, splitReviewIssue, splitReviewItem } from './recognition/reviewStructure'
+import { updateReviewItem } from './recognition/reviewEdits'
 import {
   createManualMilestone,
   createIntegrationState,
@@ -38,10 +45,24 @@ import {
 } from './lib/workspace'
 import type { CourseBlock, Event, ExtractionDraft, IntegrationState, KnowledgeSettings, MigrationRecord, PageId, ParsedSuggestion, Project, RecognitionFeedbackRecord, Source, Task, WorkPackage, WorkspaceData } from './types'
 
+const enqueue = createReviewWrites()
 const canonicalWorkspaceRepository = new CanonicalWorkspaceRepository()
 const workspaceRepository = new IndexedDbWorkspaceRepository(canonicalWorkspaceRepository)
 const capturePersistenceService = new CapturePersistenceService(canonicalWorkspaceRepository)
 const deepSeekExtractionService = new ProxyDeepSeekExtractionService()
+
+async function loadReviewWorkspace() {
+  const view = await workspaceRepository.load()
+  if (!view || (!view.drafts.length && !view.tasks.length)) return view
+  const persisted = await canonicalWorkspaceRepository.load()
+  const records = new Map(persisted?.extractionDrafts.map(item => [item.id, item]))
+  const taskRecords = new Map(persisted?.tasks.map(item => [item.id, item]))
+  return {
+    ...view,
+    tasks: view.tasks.map(task => reviewTask(task, taskRecords.get(task.id))),
+    drafts: view.drafts.map(draft => reviewDraft(draft, records.get(draft.id))),
+  }
+}
 
 const CalendarPage = lazy(() => import('./pages/CalendarPage').then((module) => ({ default: module.CalendarPage })))
 const LibraryPage = lazy(() => import('./pages/LibraryPage').then((module) => ({ default: module.LibraryPage })))
@@ -77,12 +98,16 @@ function App() {
   const [notificationPermission, setNotificationPermission] =
     useState<BrowserNotificationPermission>(() => getBrowserNotificationPermission())
   const deliveredNotifications = useRef(new Set<string>())
+  const submitting = useRef(false)
+  const [confirming, setConfirming] = useState(false)
   const selectedTask =
     tasks.find((task) => task.id === selectedTaskId) ?? null
 
   const selectedDraft = drafts.find((draft) => draft.id === selectedDraftId) ?? null
   const pendingReviewCount = drafts.reduce(
-    (count, draft) => count + draft.items.filter((item) => item.status === '待确认').length,
+    (count, draft) => draft.workflowStatus === 'archived' ? count : count
+      + draft.items.filter((item) => item.status === '待确认').length
+      + pendingEvents(draft, events).length,
     0,
   )
   const selectedDraftSource = selectedDraft
@@ -120,7 +145,7 @@ function App() {
     let active = true
     const hydrate = async () => {
       try {
-        const saved = await workspaceRepository.load()
+        const saved = await loadReviewWorkspace()
         if (!active) return
         if (saved) {
           applyWorkspaceView(saved)
@@ -143,7 +168,7 @@ function App() {
 
   useEffect(() => {
     if (!workspaceReady || storageError) return
-    void workspaceRepository.save(workspace).catch(() => setStorageError(true))
+    void enqueue(() => workspaceRepository.save(workspace)).catch(() => setStorageError(true))
   }, [storageError, workspace, workspaceReady])
 
   useEffect(() => {
@@ -267,15 +292,16 @@ function App() {
 
   const handleIntakeInput = async (input: IntakeInput) => {
     const localResult = createIntakeResult(input)
-    const localRecognition = buildLocalRecognition({
-      sourceType: input.sourceType,
-      sourceTitle: input.sourceTitle ?? input.fileName ?? localResult.source.title,
-      content: input.content,
-      referenceTime: input.now ?? new Date(),
-      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
-      projects,
-      tasks,
-    })
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'
+    const localRecognition = input.manualSuggestion
+      ? buildManualEntry(input.manualSuggestion, input.content, timezone)
+      : buildLocalRecognition({
+          sourceType: input.sourceType,
+          sourceTitle: input.sourceTitle ?? input.fileName ?? localResult.source.title,
+          content: input.content,
+          referenceTime: input.now ?? new Date(),
+          timezone, projects, tasks,
+        })
     const captureRequest = {
       operationId: crypto.randomUUID(),
       sourceType: input.sourceType,
@@ -284,7 +310,7 @@ function App() {
       provider: input.manualSuggestion ? 'manual' as const : 'deepseek' as const,
       modelName: input.manualSuggestion ? 'manual-entry' : 'deepseek-v4-flash',
       promptVersion: input.manualSuggestion ? null : localRecognition.promptVersion,
-      pipelineVersion: `${RECOGNITION_PIPELINE_VERSION}|validator=${RECOGNITION_VALIDATOR_VERSION}|repair=${RECOGNITION_REPAIR_VERSION}|router=${RECOGNITION_ROUTER_VERSION}`,
+      pipelineVersion: input.manualSuggestion ? 'manual-entry-v1' : `${RECOGNITION_PIPELINE_VERSION}|validator=${RECOGNITION_VALIDATOR_VERSION}|repair=${RECOGNITION_REPAIR_VERSION}|router=${RECOGNITION_ROUTER_VERSION}`,
       sourceLegacyData: {
         contentPreview: localResult.source.contentPreview,
         url: input.url ?? null,
@@ -296,23 +322,24 @@ function App() {
       now: input.now?.toISOString(),
     }
     try {
-      const handle = await capturePersistenceService.beginCapture(captureRequest)
+      const handle = await enqueue(() => capturePersistenceService.beginCapture(captureRequest))
       const recognitionResult = await capturePersistenceService.recognize(
         handle,
         input.manualSuggestion
           ? async () => localRecognition
           : async () => deepSeekExtractionService.recognize(input, { projects, tasks }),
       )
-      const saved = await workspaceRepository.load()
+      const saved = await loadReviewWorkspace()
       if (saved) applyWorkspaceView(saved)
-      setSmartExtractionStatus('connected')
+      if (!input.manualSuggestion) setSmartExtractionStatus('connected')
       openDraftReview(
         handle.draftId,
         input.manualSuggestion
-          ? '手动录入已先保存来源，再生成待确认草稿；核对后才会创建正式任务。'
+          ? '已保存手填内容，请核对后加入任务。'
           : `${recognitionResult.modelName} 已生成可编辑建议；来源已在请求前安全保存。`,
       )
     } catch (error) {
+      if (input.manualSuggestion) throw new Error('手动任务暂未完成保存，请保留填写内容并检查本机存储。', { cause: error })
       setSmartExtractionStatus('unavailable')
       const reason = error instanceof Error ? error.message : 'DeepSeek 智能整理暂时不可用'
       try {
@@ -326,11 +353,11 @@ function App() {
           pipelineVersion: 'source-before-ai-local-fallback-v1',
         })
         await capturePersistenceService.recognize(retry, async () => localRecognition)
-        const saved = await workspaceRepository.load()
+        const saved = await loadReviewWorkspace()
         if (saved) applyWorkspaceView(saved)
-        openDraftReview(retry.draftId, `${reason}；原始来源仍已保存，现已建立一次独立的本地规则重试，请重点核对。`)
+        openDraftReview(retry.draftId, '云端整理不可用。原文已保存，请核对本机识别建议。')
       } catch {
-        const saved = await workspaceRepository.load().catch(() => null)
+        const saved = await loadReviewWorkspace().catch(() => null)
         if (saved) applyWorkspaceView(saved)
         setStorageError(true)
         setNotice({ text: `${reason}；来源保存状态需要检查，请勿重复关闭页面。` })
@@ -348,8 +375,23 @@ function App() {
     patch: Partial<ParsedSuggestion>,
     status?: '待确认' | '已确认' | '已拒绝',
   ) => {
-    setDrafts((current) => current.map((draft) =>
-      draft.id === draftId ? updateDraftItem(draft, itemId, patch, status) : draft,
+    if (patch.materials && (patch.materials.length > 20 || patch.materials.some(name => name.length > 100))) {
+      setNotice({ text: '每个任务最多保留 20 项材料，每个名称不超过 100 字。' })
+      return
+    }
+    const draft = drafts.find(candidate => candidate.id === draftId)
+    const item = draft?.items.find(candidate => candidate.id === itemId)
+    if (!draft || !item) return
+    const changes = patch.title && (isReviewPlaceholder(item) || item.suggestion.nextAction === item.suggestion.title)
+      ? { nextAction: patch.title, ...patch } : patch
+    const now = new Date().toISOString()
+    const edited = updateReviewItem(draft, itemId, changes, status, now)
+    if (edited === draft && !status && Object.entries(changes).some(([field, value]) => item.suggestion[field as keyof ParsedSuggestion] !== value)) {
+      setNotice({ text: '修改超出识别建议的容量，当前内容已保留，请缩短后再试。' })
+      return
+    }
+    setDrafts(current => current.map(candidate =>
+      candidate.id === draftId ? updateReviewItem(candidate, itemId, changes, status, now) : candidate,
     ))
     if (Object.keys(patch).length > 0 || status === '已拒绝') {
       const action = status === '已拒绝' ? 'rejected' : 'modified'
@@ -469,7 +511,7 @@ function App() {
                   : item.suggestion.materials.filter((name) => name !== material.name),
               },
             }
-          : item) : timePoint ? draft.items.map((item) => timePoint.relatedTaskTempIds.includes(item.suggestion.id)
+          : item) : timePoint ? draft.items.map((item) => reviewTaskTimePoints(draft.recognitionResult!, item.suggestion.id).some(point => point.tempId === timePoint.tempId && point.type.endsWith('_deadline'))
             ? { ...item, suggestion: { ...item.suggestion, deadline: selected ? timePoint.normalizedValue ?? '' : '' } }
             : item) : draft.items,
         recognitionResult: {
@@ -484,123 +526,87 @@ function App() {
   }
 
   const handleToggleDraftItemSelection = (draftId: string, itemId: string, selected: boolean) => {
-    setDrafts((current) => current.map((draft) => draft.id !== draftId ? draft : {
-      ...draft,
-      items: draft.items.map((item) => item.id === itemId ? { ...item, selected, updatedAt: new Date().toISOString() } : item),
-      updatedAt: new Date().toISOString(),
-    }))
+    setDrafts(current => current.map(draft => draft.id === draftId ? setTaskSelection(draft, itemId, selected) : draft))
   }
 
   const handleSplitDraftItem = (draftId: string, itemId: string) => {
-    setDrafts((current) => current.map((draft) => {
-      if (draft.id !== draftId) return draft
-      const item = draft.items.find((candidate) => candidate.id === itemId)
-      if (!item || item.status !== '待确认') return draft
-      const rawParts = item.suggestion.title.split(/(?:并且|并|以及|及|和|、)/u).map((value) => value.trim()).filter(Boolean)
-      const parts = rawParts.length >= 2 ? rawParts.slice(0, 2) : [item.suggestion.title, '补充步骤（请编辑）']
-      const verb = item.suggestion.title.match(/^(提交|上传|填写|完成|准备|核对|确认|联系|参加|阅读|下载|打印|盖章|签字|回复|领取|整理|撰写|制作|报名)/u)?.[1] ?? '完成'
-      const now = new Date().toISOString()
-      const firstTitle = parts[0]
-      const secondTitle = /^(提交|上传|填写|完成|准备|核对|确认|联系|参加|阅读|下载|打印|盖章|签字|回复|领取|整理|撰写|制作|报名)/u.test(parts[1]) ? parts[1] : `${verb}${parts[1]}`
-      const first = updateDraftItem(draft, itemId, { title: firstTitle, nextAction: firstTitle }, undefined, now)
-      return {
-        ...first,
-        items: [...first.items, {
-          ...item,
-          id: `${item.id}-split-${Date.now()}`,
-          suggestion: { ...item.suggestion, id: `${item.suggestion.id}-split-${Date.now()}`, title: secondTitle, nextAction: secondTitle },
-          updatedAt: now,
-          history: [{ id: `${item.id}-split-history-${Date.now()}`, field: '识别建议', before: item.suggestion.title, after: secondTitle, changedAt: now, actor: 'user', entityType: 'draft', entityId: item.id, action: 'split' }],
-        }],
-        updatedAt: now,
-      }
-    }))
+    const draft = drafts.find(item => item.id === draftId)
+    if (!draft) return
+    const issue = splitReviewIssue(draft, itemId)
+    if (issue) return setNotice({ text: issue })
+    const now = new Date().toISOString()
+    setDrafts(current => current.map(candidate => candidate.id === draftId ? splitReviewItem(candidate, itemId, now) : candidate))
     setRecognitionFeedback((current) => [...current, { id: `feedback-${Date.now()}-${current.length}`, draftId, originalKind: `task:${itemId}`, correctedKind: 'two_tasks', action: 'split', createdAt: new Date().toISOString() }])
     setNotice({ text: '已拆成两条待确认任务，请分别核对标题、时间和材料。' })
   }
 
   const handleMergeDraftItems = (draftId: string, sourceItemId: string, targetItemId: string) => {
-    setDrafts((current) => current.map((draft) => {
-      if (draft.id !== draftId || sourceItemId === targetItemId) return draft
-      const sourceItem = draft.items.find((item) => item.id === sourceItemId)
-      const targetItem = draft.items.find((item) => item.id === targetItemId)
-      if (!sourceItem || !targetItem || sourceItem.status !== '待确认' || targetItem.status !== '待确认') return draft
-      const now = new Date().toISOString()
-      const merged = updateDraftItem(draft, targetItemId, {
-        description: [targetItem.suggestion.description, sourceItem.suggestion.description].filter(Boolean).join('；'),
-        materials: [...new Set([...targetItem.suggestion.materials, ...sourceItem.suggestion.materials])],
-        evidence: [targetItem.suggestion.evidence, sourceItem.suggestion.evidence].filter(Boolean).join('；'),
-      }, undefined, now)
-      return updateDraftItem(merged, sourceItemId, {}, '已拒绝', now)
-    }))
+    const draft = drafts.find(item => item.id === draftId)
+    if (!draft) return
+    const issue = mergeReviewIssue(draft, sourceItemId, targetItemId)
+    if (issue) return setNotice({ text: issue })
+    const now = new Date().toISOString()
+    setDrafts(current => current.map(candidate => candidate.id === draftId ? mergeReviewItems(candidate, sourceItemId, targetItemId, now) : candidate))
     setRecognitionFeedback((current) => [...current, { id: `feedback-${Date.now()}-${current.length}`, draftId, originalKind: `task:${sourceItemId}`, correctedKind: `task:${targetItemId}`, action: 'merged', createdAt: new Date().toISOString() }])
     setNotice({ text: '已合并到目标建议；原建议保留为已拒绝记录，可追溯。' })
   }
 
-  const handleConfirmDraftItem = async (draftId: string, itemId: string) => {
-    const draft = drafts.find((item) => item.id === draftId)
-    const item = draft?.items.find((candidate) => candidate.id === itemId)
-    if (!draft || !item || item.status !== '待确认' || !draft.recognitionResult) return
-    if (Number.isNaN(new Date(item.suggestion.deadline).getTime())) {
-      setNotice({ text: '请先补全并确认该任务的截止时间；模糊日期不会直接进入正式任务。' })
-      return
-    }
-    const unconfirmedTime = draft.recognitionResult?.timePoints.some((point) => point.relatedTaskTempIds.includes(item.suggestion.id) && point.selected === false)
-    if (unconfirmedTime) {
-      setNotice({ text: '该任务仍有模糊或未勾选的时间节点，请在“时间节点”中确认后再加入。' })
-      return
-    }
+  const confirmDrafts = async (ids: string[], itemId?: string) => {
+    if (submitting.current) return
+    submitting.current = true
+    setConfirming(true)
+    let addedTasks = 0
+    let addedEvents = 0
+    let savedCount = 0
+    let error = ''
     try {
-      await workspaceRepository.save(workspace)
-      const canonical = await canonicalWorkspaceRepository.load()
-      if (!canonical) throw new Error('WORKSPACE_V8_NOT_INITIALIZED')
-      const selection = selectionFromDraftItems(draft.recognitionResult, [item])
-      selection.rejectedTempIds = draft.items.filter((candidate) => candidate.status === '已拒绝').map((candidate) => candidate.suggestion.id)
-      const plan = buildDomainCommitPlan(canonical, draftId, selection)
-      await commitDomainPlan(canonicalWorkspaceRepository, plan)
-      const saved = await workspaceRepository.load()
-      if (saved) applyWorkspaceView(saved)
-      setNotice({ text: '已原子创建任务及关联实体，可在任务中心继续编辑。' })
-      if (draft.items.filter((draftItem) => draftItem.status === '待确认').length <= 1) {
-        setSelectedDraftId(null)
-        setCurrentPage('today')
+      // Flush the review once. Re-saving a stale view for each draft could overwrite
+      // the previous confirmation before IndexedDB has been read back.
+      await enqueue(() => workspaceRepository.save(workspace))
+      for (const id of new Set(ids)) {
+        const draft = drafts.find(candidate => candidate.id === id)
+        if (!draft?.recognitionResult || draft.workflowStatus === 'archived') continue
+        const review = reviewPlanInput(draft, events, itemId)
+        const selection = review.selection
+        if (!selection || (!selection.taskTempIds.length && !selection.eventTempIds.length)) {
+          error = review.error || '请先选择任务或活动。'
+          break
+        }
+        const canonical = await canonicalWorkspaceRepository.load()
+        if (!canonical) throw new Error('WORKSPACE_V8_NOT_INITIALIZED')
+        const plan = buildReviewPlan(canonical, id, selection)
+        const committed = await commitDomainPlan(canonicalWorkspaceRepository, plan)
+        if (!committed.extractionDrafts.find(item => item.id === id)?.commitOperationIds.includes(plan.operationId)) {
+          throw new Error('DOMAIN_COMMIT_NOT_VERIFIED')
+        }
+        savedCount++
+        addedTasks += plan.create.tasks.filter(created => !canonical.tasks.some(previous => previous.id === created.id)).length
+        addedEvents += plan.create.events.length
       }
-    } catch (error) {
-      const message = error instanceof Error && error.message.startsWith('DOMAIN_COMMIT_PARENT_REQUIRED')
-        ? '该子任务依赖父任务，请先一并勾选父任务后使用“全部加入”。'
-        : '确认未写入：实体关系或时间仍需核对，现有数据未被部分修改。'
-      setNotice({ text: message })
-    }
-  }
-
-  const handleConfirmAll = async (draftId: string) => {
-    const draft = drafts.find((item) => item.id === draftId)
-    if (!draft?.recognitionResult) return
-    const pending = draft.items.filter((item) => item.status === '待确认' && item.selected !== false)
-    if (!pending.length) return
-    if (pending.some((item) => Number.isNaN(new Date(item.suggestion.deadline).getTime()))) {
-      setNotice({ text: '仍有任务的截止时间未确认，请逐项补全后再全部加入。' })
-      return
-    }
-    const pendingIds = new Set(pending.map((item) => item.suggestion.id))
-    if (draft.recognitionResult?.timePoints.some((point) => point.selected === false && point.relatedTaskTempIds.some((id) => pendingIds.has(id)))) {
-      setNotice({ text: '仍有模糊或未勾选的时间节点，请先逐项确认。' })
-      return
+    } catch (reason) {
+      const code = reason instanceof Error ? reason.message : ''
+      error = /PARENT_REQUIRED|DEPENDENCY_REQUIRED/u.test(code)
+        ? '任务有未加入的上级或前置事项，请一起勾选并核对依赖。'
+        : '这份建议未能确认，请检查时间和事项之间的关系。'
     }
     try {
-      await workspaceRepository.save(workspace)
-      const canonical = await canonicalWorkspaceRepository.load()
-      if (!canonical) throw new Error('WORKSPACE_V8_NOT_INITIALIZED')
-      const selection = selectionFromDraftItems(draft.recognitionResult, draft.items)
-      const plan = buildDomainCommitPlan(canonical, draftId, selection)
-      await commitDomainPlan(canonicalWorkspaceRepository, plan)
-      const saved = await workspaceRepository.load()
-      if (saved) applyWorkspaceView(saved)
-      setSelectedDraftId(null)
-      setCurrentPage('today')
-      setNotice({ text: `已原子创建 ${plan.create.tasks.length} 项任务，并完整保存材料、时间与证据。` })
+      if (savedCount) {
+        const saved = await loadReviewWorkspace()
+        if (!saved) throw new Error('READBACK_MISSING')
+        applyWorkspaceView(saved)
+        const remaining = saved.drafts.find(candidate => candidate.id === ids[0])
+        if (!error && (!itemId || remaining?.status === '已确认')) {
+          setSelectedDraftId(null)
+          setCurrentPage(addedTasks ? 'today' : 'calendar')
+        }
+      }
+      const summary = savedCount ? '已加入 ' + addedTasks + ' 项任务、' + addedEvents + ' 个活动。' : ''
+      setNotice({ text: summary + error })
     } catch {
-      setNotice({ text: '全部确认未写入：请检查父子任务、依赖和未确认时间，当前数据未被部分修改。' })
+      setNotice({ text: '已提交，但重新读取失败。请刷新后核对，勿重复提交。' })
+    } finally {
+      submitting.current = false
+      setConfirming(false)
     }
   }
 
@@ -624,14 +630,20 @@ function App() {
   }
 
   const handleImportWorkspace = async (serialized: string) => {
-    const imported = await workspaceRepository.importAndReplace(serialized)
-    applyWorkspaceView(imported)
+    const imported = await enqueue(() => workspaceRepository.importAndReplace(serialized))
+    applyWorkspaceView(await loadReviewWorkspace() ?? imported)
     setNotice({ text: '已导入 JSON 备份。' })
   }
 
-  const handleExportWorkspace = async () => workspaceRepository.exportCurrentJson()
+  const handleExportWorkspace = async () => enqueue(() => workspaceRepository.exportCurrentJson())
 
-  const handleClearWorkspace = () => {
+  const handleClearWorkspace = async () => {
+    try {
+      await enqueue(() => workspaceRepository.clear())
+    } catch {
+      setNotice({ text: '清空失败，本机数据尚未确认清除。' })
+      return
+    }
     setTasks([])
     setSources([])
     setDrafts([])
@@ -644,7 +656,6 @@ function App() {
     setMigrationLog([])
     setRecognitionFeedback([])
     setLegacyData({})
-    void workspaceRepository.clear()
     setNotice({ text: '已清空本机工作区。' })
   }
 
@@ -688,7 +699,8 @@ function App() {
           drafts={drafts}
           sources={sources}
           onOpenDraft={setSelectedDraftId}
-          onConfirmDrafts={(draftIds) => draftIds.forEach(handleConfirmAll)}
+          onConfirmDrafts={(draftIds) => void confirmDrafts(draftIds)}
+          events={events}
           onArchiveDrafts={handleArchiveDrafts}
           onOpenManual={() => setIntakeOpen(true)}
         />
@@ -705,6 +717,7 @@ function App() {
         return (
           <CalendarPage
             tasks={tasks}
+            events={events}
             courseBlocks={courseBlocks}
             onOpenTask={(task) => setSelectedTaskId(task.id)}
             onAddCourseBlock={(block) => setCourseBlocks((current) => [...current, block])}
@@ -809,7 +822,7 @@ function App() {
 
       {!workspaceReady && <div className="workspace-status" role="status">正在恢复本机工作区…</div>}
       {storageError && <div className="workspace-status error" role="alert">本机数据库暂不可用；本次更改可能无法在刷新后保留。</div>}
-      {notice && <div className="app-toast" role="status"><span>{notice.text}</span>{notice.undo && <button type="button" onClick={() => { notice.undo?.(); setNotice(null) }}>撤销</button>}<button type="button" onClick={() => setNotice(null)} aria-label="关闭提示">×</button></div>}
+      {notice && !selectedDraft && <div className="app-toast" role="status"><span>{notice.text}</span>{notice.undo && <button type="button" onClick={() => { notice.undo?.(); setNotice(null) }}>撤销</button>}<button type="button" onClick={() => setNotice(null)} aria-label="关闭提示">×</button></div>}
 
       {intakeOpen && (
         <IntakePanel
@@ -821,17 +834,29 @@ function App() {
       {selectedDraft && (
         <DraftReviewPanel
           draft={selectedDraft}
+          savedEvents={events}
+          confirming={confirming}
+          notice={notice}
+          onDismissNotice={() => setNotice(null)}
           source={selectedDraftSource}
-          onClose={() => setSelectedDraftId(null)}
+          onClose={() => { if (!submitting.current) setSelectedDraftId(null) }}
+          onClearDependency={(itemId, dependencyId) => {
+            const changed = clearReviewDependency(selectedDraft, itemId, dependencyId)
+            if (changed.error) return setNotice({ text: changed.error })
+            setDrafts(current => current.map(draft => draft.id === selectedDraft.id ? changed.draft : draft))
+            const feedback = changed.feedback
+            if (feedback) setRecognitionFeedback(current => [...current, feedback])
+            setNotice({ text: '已解除这条无效关联，草稿中保留了修改记录。' })
+          }}
           onUpdate={(itemId, patch) => handleUpdateDraft(selectedDraft.id, itemId, patch)}
-          onConfirm={(itemId) => handleConfirmDraftItem(selectedDraft.id, itemId)}
+          onConfirm={(itemId) => void confirmDrafts([selectedDraft.id], itemId)}
           onReject={(itemId) => {
             handleUpdateDraft(selectedDraft.id, itemId, {}, '已拒绝')
             setNotice({ text: '已拒绝该建议，不会创建任务。', undo: () => handleUpdateDraft(selectedDraft.id, itemId, {}, '待确认') })
           }}
-          onConfirmAll={() => handleConfirmAll(selectedDraft.id)}
+          onConfirmAll={() => void confirmDrafts([selectedDraft.id])}
           projectWillCreate={selectedDraft.recognitionResult
-            ? selectedDraft.recognitionResult.projectMatch.decision === 'new_project'
+            ? selectedDraft.recognitionResult.projectMatch.decision === 'new_project' && !projects.some(project => project.id === 'project:' + selectedDraft.id + ':suggested')
             : !projects.some((project) => project.sourceIds.includes(selectedDraft.sourceId))}
           projects={projects}
           onProjectChoice={(value) => handleProjectChoice(selectedDraft.id, value)}

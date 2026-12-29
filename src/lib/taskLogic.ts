@@ -1,5 +1,6 @@
 import type { RiskFlag, Task } from '../types'
 import { isMaterialSatisfied, materialStatusFromLegacy } from './domainEntities'
+import { isDateOnly } from './timeSemantics'
 
 const hour = 60 * 60 * 1000
 
@@ -23,6 +24,30 @@ function isFuture(value: string | undefined, now: Date): boolean {
   return Number.isFinite(time) && time > now.getTime()
 }
 
+function readDeadline(value: string) {
+  // Date alone is a civil day, never a midnight instant in the user's time zone.
+  if (!isDateOnly(value.slice(0, 10))) return null
+  const date = new Date(value)
+  return Number.isFinite(date.getTime()) ? { date, dateOnly: value.length === 10 } : null
+}
+
+function deadlineDistance(value: string, now: Date) {
+  const deadline = readDeadline(value)
+  if (!deadline) return null
+  const { date, dateOnly } = deadline
+  // Compare civil days on a common scale, including across daylight-saving changes.
+  const origin = dateOnly ? Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) : now.getTime()
+  const hoursLeft = (date.getTime() - origin) / hour
+  const hours = Math.ceil(Math.abs(hoursLeft))
+  const days = Math.ceil(hours / 24)
+  let label: string
+  if (hoursLeft < 0) label = hours < 24 ? `已逾期 ${hours} 小时` : `已逾期 ${days} 天`
+  else if (dateOnly) label = days === 0 ? '今天截止' : days === 1 ? '明天截止' : `${days} 天后截止`
+  else if (hours <= 1) label = '不到 1 小时截止'
+  else label = hours < 24 ? `${hours} 小时后截止` : `${days} 天后截止`
+  return { dateOnly, hoursLeft, label }
+}
+
 export function calculateTaskPriority(
   task: Task,
   allTasks: Task[] = [task],
@@ -36,26 +61,25 @@ export function calculateTaskPriority(
   const risks = new Set<RiskFlag>()
   const isPinned = isFuture(task.pinnedUntil, now)
   const isSnoozed = isFuture(task.snoozedUntil, now)
-  const deadline = new Date(task.deadline).getTime()
-  const hoursLeft = (deadline - now.getTime()) / hour
+  const deadline = deadlineDistance(task.deadline, now)
   let score = priorityWeight[task.priority]
 
-  if (!Number.isFinite(deadline)) {
+  if (!deadline) {
     score += 65
     risks.add('待确认')
     reasons.push('截止时间需要核对')
-  } else if (hoursLeft < 0) {
+  } else if (deadline.hoursLeft < 0) {
     score += 120
     risks.add('已逾期')
-    reasons.push(`已逾期 ${Math.max(1, Math.ceil(Math.abs(hoursLeft) / 24))} 天`)
-  } else if (hoursLeft <= 24) {
+    reasons.push(deadline.label)
+  } else if (deadline.hoursLeft <= 24) {
     score += 70
     risks.add('紧急')
-    reasons.push('24 小时内截止')
-  } else if (hoursLeft <= 72) {
+    reasons.push(deadline.dateOnly ? deadline.label : '24 小时内截止')
+  } else if (deadline.hoursLeft <= 72) {
     score += 45
     reasons.push('3 天内截止')
-  } else if (hoursLeft <= 7 * 24) {
+  } else if (deadline.hoursLeft <= 7 * 24) {
     score += 20
     reasons.push('一周内截止')
   } else {
@@ -160,30 +184,26 @@ export function formatDuration(minutes: number): string {
   return rest ? `${hours} 小时 ${rest} 分钟` : `${hours} 小时`
 }
 
+export function deadlineParts(value: string) {
+  const deadline = readDeadline(value)
+  if (!deadline) return null
+  const { date, dateOnly } = deadline
+  const timeZone = dateOnly ? 'UTC' : undefined
+  return {
+    date: new Intl.DateTimeFormat('zh-CN', { timeZone, month: 'long', day: 'numeric' }).format(date),
+    weekday: new Intl.DateTimeFormat('zh-CN', { timeZone, weekday: 'short' }).format(date),
+    time: dateOnly ? '未注明时刻'
+      : new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(date),
+  }
+}
+
 export function formatDeadline(deadline: string): string {
-  const value = new Date(deadline)
-  if (Number.isNaN(value.getTime())) return '时间待确认'
-  return new Intl.DateTimeFormat('zh-CN', {
-    month: 'long',
-    day: 'numeric',
-    weekday: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).format(value)
+  const parts = deadlineParts(deadline)
+  return parts ? `${parts.date}${parts.weekday} ${parts.time}` : '时间待确认'
 }
 
 export function formatDeadlineDistance(deadline: string, now = new Date()): string {
-  const difference = new Date(deadline).getTime() - now.getTime()
-  if (!Number.isFinite(difference)) return '日期待确认'
-  const hours = Math.ceil(Math.abs(difference) / hour)
-  if (difference < 0) {
-    if (hours < 24) return `已逾期 ${hours} 小时`
-    return `已逾期 ${Math.ceil(hours / 24)} 天`
-  }
-  if (hours <= 1) return '不到 1 小时截止'
-  if (hours < 24) return `${hours} 小时后截止`
-  return `${Math.ceil(hours / 24)} 天后截止`
+  return deadlineDistance(deadline, now)?.label ?? '日期待确认'
 }
 
 export function getMaterialProgress(task: Task): {

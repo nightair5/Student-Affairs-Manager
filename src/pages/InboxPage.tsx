@@ -1,8 +1,10 @@
 import { Archive, Check, CheckCheck, FileSearch, PenLine, Pencil } from 'lucide-react'
 import { useState } from 'react'
-import type { ExtractionDraft, Source } from '../types'
+import { pendingEvents } from '../recognition/reviewState'
+import type { Event, ExtractionDraft, Source } from '../types'
 
 interface InboxPageProps {
+  events: Event[]
   drafts: ExtractionDraft[]
   sources: Source[]
   onOpenDraft: (draftId: string) => void
@@ -11,10 +13,11 @@ interface InboxPageProps {
   onOpenManual: () => void
 }
 
-export function InboxPage({ drafts, sources, onOpenDraft, onConfirmDrafts, onArchiveDrafts, onOpenManual }: InboxPageProps) {
+export function InboxPage({ drafts, events, sources, onOpenDraft, onConfirmDrafts, onArchiveDrafts, onOpenManual }: InboxPageProps) {
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const pendingDrafts = drafts.filter((draft) =>
-    (draft.status === '待确认' || draft.status === '部分确认')
+    (draft.items.some(item => item.status === '待确认') || pendingEvents(draft, events).length > 0
+      || (!draft.items.length && !draft.recognitionResult?.events.length && draft.status === '待确认'))
       && draft.workflowStatus !== 'archived'
       && draft.workflowStatus !== 'failed'
       && draft.workflowStatus !== 'processing')
@@ -64,10 +67,10 @@ export function InboxPage({ drafts, sources, onOpenDraft, onConfirmDrafts, onArc
       {pendingDrafts.length ? <div className="task-list-grid">
         {pendingDrafts.map((draft) => {
           const source = sources.find((item) => item.id === draft.sourceId)
-          const pending = draft.items.filter((item) => item.status === '待确认').length
+          const pending = draft.items.filter((item) => item.status === '待确认').length + pendingEvents(draft, events).length
           return <article className="task-card inbox-card" key={draft.id}>
             <label className="draft-selector"><input type="checkbox" checked={selected.includes(draft.id)} onChange={() => toggleSelected(draft.id)} /><span className="sr-only">选择 {source?.title ?? '草稿'}</span></label>
-            <div className="task-card-top"><span className="category-label">{draft.modelName?.includes('deepseek') ? 'DeepSeek V4 Flash 建议' : '本地规则建议'}</span><span className="risk-pill">待确认 {pending} 项</span></div>
+            <div className="task-card-top"><span className="category-label">{draft.modelName === 'manual-entry' ? '手动录入' : draft.modelName?.includes('deepseek') ? 'DeepSeek V4 Flash 建议' : '本地规则建议'}</span><span className="risk-pill">待确认 {pending} 项</span></div>
             <h2>{source?.title ?? '已保存来源'}</h2>
             <p className="task-description">{source?.contentPreview ?? '来源内容不可用'}</p>
             {source?.processingError && <p className="inline-error" role="alert">{source.processingError}</p>}

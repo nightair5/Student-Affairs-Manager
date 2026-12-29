@@ -19,6 +19,7 @@ import {
   isMaterialSatisfied,
   materialStatusFromLegacy,
 } from '../lib/domainEntities'
+import { isDateOnly } from '../lib/timeSemantics'
 import { formatDeadline, formatDuration } from '../lib/taskLogic'
 import {
   toDateTimeLocalValue,
@@ -263,14 +264,14 @@ export function TaskDetailPanel({
                   </select>
                 </label>
                 <label className="field">
-                  <span>截止时间</span>
+                  <span>截止时间{isDateOnly(draft.deadline) && '（原文仅注明日期）'}</span>
                   <input
-                    type="datetime-local"
-                    value={draft.deadline}
+                    type={isDateOnly(draft.deadline) ? 'date' : 'datetime-local'}
+                    value={isDateOnly(draft.deadline) || !draft.deadline ? draft.deadline : toDateTimeLocalValue(new Date(draft.deadline))}
                     onChange={(event) =>
                       setDraft({ ...draft, deadline: event.target.value })
                     }
-                    required
+                    required={Boolean(task.deadline)}
                   />
                 </label>
                 <label className="field">

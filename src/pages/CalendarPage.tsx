@@ -1,12 +1,14 @@
-import { CalendarDays, ChevronLeft, ChevronRight, Clock3, Lightbulb, Plus, Trash2 } from 'lucide-react'
+import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Clock3, Lightbulb, Plus, Trash2 } from 'lucide-react'
 import { useMemo, useState, type FormEvent } from 'react'
-import { buildMonthCells, groupTasksByDate, localDateKey, summarizeDay } from '../lib/calendar'
+import { buildMonthCells, localDateKey } from '../lib/calendar'
+import { agendaTime, buildCalendarAgenda, summarizeAgendaDay, type AgendaEntry } from '../lib/calendarEvents'
 import { findSuggestedWorkSlot } from '../lib/scheduling'
 import { formatDuration } from '../lib/taskLogic'
-import type { CourseBlock, Task } from '../types'
+import type { CourseBlock, Event, Task } from '../types'
 
 interface CalendarPageProps {
   tasks: Task[]
+  events?: Event[]
   courseBlocks: CourseBlock[]
   onOpenTask: (task: Task) => void
   onAddCourseBlock: (block: CourseBlock) => void
@@ -32,12 +34,29 @@ function dayLabel(dateKey: string): string {
     .format(new Date(`${dateKey}T12:00`))
 }
 
-function taskTime(task: Task): string {
-  return new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
-    .format(new Date(task.deadline))
+function EventAgendaItem({ item, date }: { item: Extract<AgendaEntry, { kind: 'event' }>; date: string }) {
+  const { event, start, end } = item
+  const from = dayLabel(start.dateKey) + (start.time ? ' ' + start.time : '')
+  const until = end && (end.dateKey === start.dateKey && end.time
+    ? end.time
+    : dayLabel(end.dateKey) + (end.time ? ' ' + end.time : ''))
+  return (
+    <details>
+      <summary className="agenda-item">
+        <span className="agenda-time">{agendaTime(item, date)}</span>
+        <span className="agenda-copy">
+          <strong>{event.title}</strong>
+          <small>{start.dateKey < date ? '跨日活动' : '活动'} · {from}{until && ' 至 ' + until}</small>
+          {event.location && <small>{event.location}</small>}
+        </span>
+        <ChevronDown size={14} aria-hidden="true" />
+      </summary>
+      <p className="calendar-agenda-more">{event.description || event.title}</p>
+    </details>
+  )
 }
 
-export function CalendarPage({ tasks, courseBlocks, onOpenTask, onAddCourseBlock, onRemoveCourseBlock }: CalendarPageProps) {
+export function CalendarPage({ tasks, events, courseBlocks, onOpenTask, onAddCourseBlock, onRemoveCourseBlock }: CalendarPageProps) {
   const today = new Date()
   const [viewDate, setViewDate] = useState(() => new Date(today.getFullYear(), today.getMonth(), 1))
   const [selectedDateKey, setSelectedDateKey] = useState(() => localDateKey(today))
@@ -45,15 +64,21 @@ export function CalendarPage({ tasks, courseBlocks, onOpenTask, onAddCourseBlock
   const [courseWeekday, setCourseWeekday] = useState<CourseBlock['weekday']>(1)
   const [courseStart, setCourseStart] = useState('08:00')
   const [courseEnd, setCourseEnd] = useState('10:00')
-  const eventByDate = useMemo(() => groupTasksByDate(tasks), [tasks])
   const monthCells = useMemo(() => buildMonthCells(viewDate), [viewDate])
-  const selectedTasks = eventByDate.get(selectedDateKey) ?? []
+  const { entries, byDate } = useMemo(
+    () => buildCalendarAgenda(tasks, events ?? [], monthCells.map(cell => cell.dateKey)),
+    [tasks, events, monthCells],
+  )
+  const selected = byDate.get(selectedDateKey)
+  const todayKey = localDateKey(today)
+  const agendaItems = selected ?? entries.filter(item => item.kind === 'event'
+    ? item.start.dateKey >= todayKey
+    : item.task.status !== '已完成').slice(0, 5)
+  const agendaTitle = selected ? `${dayLabel(selectedDateKey)} · ${selected.length} 项` : '近期安排'
   const activeTasks = useMemo(() => tasks
     .filter((task) => task.status !== '已完成')
     .slice()
     .sort((a, b) => new Date(a.deadline).getTime() - new Date(b.deadline).getTime()), [tasks])
-  const agendaTasks = selectedTasks.length ? selectedTasks : activeTasks.slice(0, 5)
-  const agendaTitle = selectedTasks.length ? `${dayLabel(selectedDateKey)} · ${selectedTasks.length} 项` : '近期节点'
   const suggestions = useMemo(() => activeTasks
     .map((task) => ({ task, slot: findSuggestedWorkSlot(task, courseBlocks) }))
     .filter((item) => item.slot)
@@ -82,7 +107,7 @@ export function CalendarPage({ tasks, courseBlocks, onOpenTask, onAddCourseBlock
   return (
     <main className="page calendar-page">
       <header className="page-header calendar-page-header">
-        <div><span className="eyebrow">截止与开工安排</span><h1>日历</h1><p>日期格显示最早事项、时间和数量；选择日期后在详情区查看完整清单。</p></div>
+        <div><span className="eyebrow">截止与活动安排</span><h1>日历</h1><p>选择日期，查看当天的任务和已确认活动。</p></div>
         <div className="legend"><span><i className="legend-dot deadline" />格内为行动摘要</span><span><i className="legend-dot start" />当前选中</span></div>
       </header>
 
@@ -96,8 +121,7 @@ export function CalendarPage({ tasks, courseBlocks, onOpenTask, onAddCourseBlock
           <div className="calendar-weekdays">{['一', '二', '三', '四', '五', '六', '日'].map((day) => <span key={day}>周{day}</span>)}</div>
           <div className="calendar-grid">
             {monthCells.map((cell) => {
-              const dayTasks = eventByDate.get(cell.dateKey) ?? []
-              const summary = summarizeDay(dayTasks)
+              const summary = summarizeAgendaDay(byDate.get(cell.dateKey) ?? [], cell.dateKey, tasks, today)
               const selected = cell.dateKey === selectedDateKey
               const className = [
                 'calendar-day',
@@ -108,16 +132,16 @@ export function CalendarPage({ tasks, courseBlocks, onOpenTask, onAddCourseBlock
                 cell.isToday && 'today',
               ].filter(Boolean).join(' ')
               const accessibleSummary = summary
-                ? `${summary.total} 项，最早 ${summary.timeLabel}，${summary.headline}`
+                ? `${summary.total} 项，${summary.headline}，${summary.timeLabel}`
                 : '无事项'
-              return <button key={cell.dateKey} className={className} type="button" onClick={() => summary && setSelectedDateKey(cell.dateKey)} disabled={!summary} aria-label={`${dayLabel(cell.dateKey)}，${accessibleSummary}`}>
+              return <button key={cell.dateKey} className={className} type="button" onClick={() => summary && setSelectedDateKey(cell.dateKey)} disabled={!summary} aria-pressed={selected && !!summary} aria-label={`${dayLabel(cell.dateKey)}，${accessibleSummary}`}>
                 <span className="calendar-date"><strong>{cell.day}</strong>{cell.isToday && <em>今天</em>}</span>
                 {summary
                   ? <span className="calendar-day-summary">
                       <strong className="calendar-summary-full">{summary.headline}</strong>
                       <strong className="calendar-summary-compact">{summary.compactHeadline}</strong>
-                      <small className="calendar-meta-full">{summary.active ? `${summary.active} 项待办 · ${summary.timeLabel}` : `${summary.completed} 项已完成`}</small>
-                      <small className="calendar-meta-compact">{summary.active ? `${summary.timeLabel}·${summary.active}项` : `${summary.completed}项完成`}</small>
+                      <small className="calendar-meta-full">{summary.active ? `${summary.timeLabel} · ${summary.total} 项` : `${summary.completed} 项已完成`}</small>
+                      <small className="calendar-meta-compact">{summary.active ? `${summary.timeLabel}·${summary.total}项` : `${summary.completed}项完成`}</small>
                       {summary.riskCount > 0 && <em>{summary.riskCount} 项需留意</em>}
                     </span>
                   : <span className="calendar-day-empty">—</span>}
@@ -128,14 +152,17 @@ export function CalendarPage({ tasks, courseBlocks, onOpenTask, onAddCourseBlock
 
         <aside className="calendar-agenda">
           <div className="section-heading compact"><div><span className="section-index">DETAIL</span><h2>{agendaTitle}</h2></div><CalendarDays size={20} /></div>
-          {agendaTasks.length
-            ? agendaTasks.slice(0, 5).map((task) => <button className="agenda-item" key={task.id} type="button" onClick={() => onOpenTask(task)}>
-                <span className="agenda-time">{taskTime(task)}</span>
-                <span className="agenda-copy"><strong>{task.title}</strong><small><Clock3 size={13} />预计 {formatDuration(task.estimatedMinutes)} · {task.status}</small></span>
-              </button>)
-            : <div className="calendar-empty-agenda"><strong>近期没有截止事项</strong><p>确认后的任务会自动出现在对应日期。</p></div>}
-          {agendaTasks.length > 5 && <p className="calendar-agenda-more">另有 {agendaTasks.length - 5} 项，请在任务中心查看。</p>}
-          <div className="agenda-tip"><Lightbulb size={18} /><p>选择日期只查看摘要；点击右侧任务再打开详情。</p></div>
+          {agendaItems.length
+            ? agendaItems.map(item => {
+                if (item.kind === 'event') return <EventAgendaItem key={item.event.id} item={item} date={selected ? selectedDateKey : item.start.dateKey} />
+                const { task } = item
+                return <button className="agenda-item" key={task.id} type="button" onClick={() => onOpenTask(task)}>
+                  <span className="agenda-time">{agendaTime(item, item.start.dateKey)}</span>
+                  <span className="agenda-copy"><strong>{task.title}</strong><small><Clock3 size={13} />{!selected && dayLabel(item.start.dateKey) + ' · '}预计 {formatDuration(task.estimatedMinutes)} · {task.status}</small></span>
+                </button>
+              })
+            : <div className="calendar-empty-agenda"><strong>近期没有安排</strong><p>已确认的任务和活动会出现在对应日期。</p></div>}
+          <div className="agenda-tip"><Lightbulb size={18} /><p>点击任务可查看详情，展开活动可查看说明。</p></div>
         </aside>
       </div>
 
