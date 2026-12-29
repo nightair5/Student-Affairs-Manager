@@ -5,12 +5,12 @@ import { noticeActor, roleHeading } from './noticeActor'
 import type { LocalTimeMatch } from './localTime'
 
 type Clause = { text: string; start: number; end: number; breakBefore: string }
-const answer = /确认|回复|告知/u
+const answer = /确认|回复|告知|核对|核实/u
 const question = /是否|能否|可否|能不能|可不可以|去不去|来不来|要不要/u
-const deliveryQuestion = /(?:是否|要不要).{0,32}?(?:提交|上交|上传|带|递交|报送)/u
+const deliveryQuestion = new RegExp('(?:' + question.source + ').{0,32}?(?:提交|上交|上传|带|递交|报送|填写|填报|交(?!接|通|流|易|互|换))', 'u')
 const activity = /参加|出席|参会|到场|开会|答辩|会议|培训|讲座|班会|说明会/u
 const condition = /^(?=如|若|只有|.+的(?:同学|学生|人员)$)(?:如(?:果)?|若|只有)?((?:能|可以|不能|无法)(?:参加|出席).{1,60}?)(?:的(?:同学|学生|人员))?$/u
-const request = /^(?:才|请|应|需|须|务必|于|最晚|在|之前|前)*(回复|确认|告知)$/u
+const request = /^(?:才|请|应|需|须|务必|于|最晚|在|之前|前)*(回复|确认|告知|核对|核实)$/u
 const rsvp = /^(?:请|应|需|须|务必|于|最晚|在|之前|前)*(?:回复|确认)(?:是否(?:能|可以)?|能否|可否)(?:参加|出席|到场)$/u
 
 function reply(verb: string, object: string): LocalAction {
@@ -209,7 +209,7 @@ export function responseClauses<T extends Clause>(pieces: T[], readTimes: (s: st
       }
     }
     if (verb && asked && !isBackground(head) && (readAction(label, true)?.verb === verb[0]
-      || verb[0] === '告知' && request.test(withoutTimes(head, readTimes(head))))) {
+      || /^(?:告知|核实)$/u.test(verb[0]) && request.test(withoutTimes(head, readTimes(head))))) {
       result.push({ ...first, text: head, reply: reply(verb[0], object) })
       continue
     }

@@ -1,5 +1,5 @@
 import { suppliesDeliveryTime, windowSubject, windowTitle } from './deliveryWindow'
-import { asksAboutDelivery, canRoute, deliveryAction, deliveryRoute, extraDelivery, labeledRoute, type DeliveryChannel } from './deliveryChannel'
+import { asksAboutDelivery, asksIfRequired, canRoute, deliveryAction, deliveryRoute, extraDelivery, labeledRoute, type DeliveryChannel } from './deliveryChannel'
 import { stageClauses, type NoticeStage } from './stageClauses'
 import { allMustAttend, roleHeading, selectionSchedule } from './noticeActor'
 import { materialFields } from './materialFields'
@@ -353,10 +353,13 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     }
     const inline = piece.subjectText ? undefined : inlineAttribute(piece.text)
     const body = inline?.body ?? piece.text
+    // A shortened clause may end before a rejected revision. Its final
+    // question mark belongs to that revision, not the original hand-in.
+    const punctuation = source.slice(piece.start, piece.end).trim().endsWith(line) ? source.charAt(piece.end) : ''
     // The verified object in 带4月5日记录 contains a date, not a deadline.
     const allTimes = piece.meetingCarry ? [] : extractLocalTimes(body, referenceTime, zone, priorDate, months.anchors.get(piece.start))
     const wording = !piece.subjectText && !piece.meetingLabel && !piece.reply && !piece.response
-      ? deliveryWording(body, allTimes, source.charAt(piece.end), documentName) : undefined
+      ? deliveryWording(body, allTimes, punctuation, documentName) : undefined
     const route = wording?.route ?? deliveryRoute(piece.subjectText ?? body.trim(), piece.meetingLabel ?? withoutTimes(piece.subjectText ?? body, allTimes))
     const channel = piece.revisedChannel ?? (route.name ? { name: route.name, quote: line } : undefined)
     let text = allTimes.length ? route.text.replace(/[（(][）)]/gu, '') : route.text
@@ -429,7 +432,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       conditionStart = undefined
       continue
     }
-    const emphasis = !times.length && deliveryEmphasis(line, source[piece.end])
+    const emphasis = !times.length && deliveryEmphasis(line, punctuation)
     if (emphasis && neighbor && repeatsDelivery(neighbor, emphasis)) {
       const end = piece.end + (/[？?]/u.test(source.charAt(piece.end)) ? 1 : 0)
       const combined = source.slice(lastStart, end).trim()
@@ -439,12 +442,11 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       conditionStart = undefined
       continue
     }
-    if (emphasis && emphasis.question) {
-      conditionStart = undefined
-      continue
-    }
-    const asksChannel = !piece.reply && !piece.response && asksAboutDelivery(line, source.charAt(piece.end))
-    if (wording?.question || asksChannel) {
+    const asksChannel = !piece.reply && !piece.response && asksAboutDelivery(line, punctuation)
+    // Let adjacent withdrawals keep their existing link to the original task.
+    const asksRequirement = !piece.reply && !piece.response && asksIfRequired(line, punctuation)
+      && !(neighbor && isBackground(text))
+    if (wording?.question || asksChannel || asksRequirement || emphasis && emphasis.question) {
       const end = piece.end + (/[？?]/u.test(source.charAt(piece.end)) ? 1 : 0)
       notes.push({ field: '提交要求', quote: source.slice(piece.start, end).trim(),
         message: asksChannel ? '通知在询问交件要求，请核对是否需要按该渠道提交。' : '通知在询问办理要求，请核对是否需要办理及其时间。' })
@@ -706,7 +708,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       pending = []
       procedure = undefined
       const handoff = submission.test(action.verb) || canRoute(action)
-      const question = /^(?:回复|确认|告知)$/u.test(action.verb) && /是否|能否|可否|要不要/u.test(action.object)
+      const question = /^(?:回复|确认|告知|核对)$/u.test(action.verb) && /是否|能否|可否|要不要/u.test(action.object)
       if (!piece.reply && !question && !application && !bound && !listWithDeadline.length && !pendingDelivery && (handoff || artifact.test(action.object))) {
         const carry = (inMeeting || !!piece.checkAttendance) && carriedItems(action)
         const context = extra ? 'submission' : materialContext(action, carry, handoff)

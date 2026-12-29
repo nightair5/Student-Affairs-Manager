@@ -84,6 +84,20 @@ export function extraDelivery(text: string, previous?: ScopedAction): LocalActio
   return { kind: 'task', verb, object: previous.object, title: verb + previous.object, inferred: true }
 }
 
+// A question about the hand-in is different from an instruction to check
+// whether a hand-in took place. Only inspect the governing verb's prefix
+// for interrogatives, never a document name like 是否参加活动的确认表.
+const handoffPredicate = new RegExp(routeVerb.source + '|填写|填报', 'u')
+export function asksIfRequired(line: string, punctuation: string) {
+  const text = compact(line)
+  const verb = handoffPredicate.exec(text)
+  if (!verb) return false
+  const head = text.slice(0, verb.index)
+  if (requestedReply.test(head) || /询问|查明|核实|检查|确定|调查(?!表|问卷)|统计(?!表|单)|登记(?!表)|说明能否/u.test(head)) return false
+  return /[？?]/u.test(punctuation) || /[吗么呢]$/u.test(text)
+    || /^(?:请问|想问)|是否|能否|可否|能不能|要不要|需不需要|是不是|可不可以/u.test(head)
+}
+
 export function asksAboutDelivery(line: string, punctuation: string) {
   const particle = /[吗么]$/u.test(line)
   const verb = /(?:提交|上交|上传|递交|报送|交(?!接|通|流|易|互|换))/u.exec(line)
