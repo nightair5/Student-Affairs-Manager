@@ -15,6 +15,7 @@ import { detachedDeadline, extractLocalTimes, type LocalTimeMatch } from './loca
 import { bindFormatObjects } from './scopeObject'
 import { laterSameDayClocks } from './scopeAnchor'
 import { bindShiftResponses } from './shiftScope'
+import { bindVenue, labelledVenue } from './eventVenue'
 import { bindEventContext } from './eventContext'
 
 interface Attachment {
@@ -34,6 +35,7 @@ export interface ScopedAction extends LocalAction {
   optional: boolean
   times: (LocalTimeMatch & { proposed?: boolean })[]
   venueNote?: string
+  venueConflict?: boolean
   previousDates?: string[]
   reviewWithdrawal?: boolean
   channel?: DeliveryChannel
@@ -207,6 +209,13 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
         unclearAudience = undefined
         continue
       }
+      const place = previous.kind === 'event' && labelledVenue(line)
+      if (place) {
+        bindVenue(previous, place, line)
+        previous.quote = source.slice(lastStart, piece.end).trim()
+        lastEnd = piece.end
+        continue
+      }
       const field = pendingAttribute(line, previous)
       if (field) {
         attachAttribute(previous, field)
@@ -338,7 +347,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     if (previous?.kind === 'event' && !hardBreak && !previous.times.length && active.length
       && /^(?:在|地点|时间|举行|召开|于|安排|定于|.*(?:举行|召开)$)/u.test(text) && !/提交|上传|确认|回复/u.test(text)) {
       previous.times = active
-      previous.location = text.match(/在(.+?)(?:举行|召开|$)/u)?.[1] ?? previous.location
+      const place = text.match(/在(?!举行|召开)(.+?)(?:举行|召开|$)/u)?.[1]
+      if (place) bindVenue(previous, place, line)
       previous.quote = source.slice(lastStart, piece.end).trim()
       continue
     }
@@ -450,6 +460,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       item.conditional = true
       unclearAudience = item
     }
+    if (item.kind === 'event' && item.location) bindVenue(item, item.location, item.quote)
     if (inline) attachAttribute(item, inline)
     if (action.kind === 'task') {
       const matchesProcedure = !procedure || action.object.includes(procedure.subject)

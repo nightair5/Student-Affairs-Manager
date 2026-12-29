@@ -1,3 +1,5 @@
+import { venueBeforeAction } from './eventVenue'
+
 /** Decide who acts and what the governing action is before looking at nouns in its object. */
 export interface LocalAction {
   kind: 'task' | 'event'
@@ -102,12 +104,26 @@ function task(verb: string, object: string, inferred = false): LocalAction | nul
   return { kind: 'task', verb, object: clean.slice(0, 80), title: (verb + clean).slice(0, 80), inferred }
 }
 
-function event(text: string): LocalAction | null {
-  const venue = text.match(/(?:在|到|赴|去)([^，；：]{1,24}?)(?=参加|出席|举行|召开|集合|陈述|开会|$)/u)?.[1]
+const endsInEvent = new RegExp('(?:' + eventNoun.source + ')$', 'u')
+
+// After time extraction only a place or a holding verb may be left.
+// Restore the subject solely for this shape. Other bodies own their action.
+function namedSchedule(value: string): LocalAction | null {
+  const heading = /^([^：:]{1,26})安排[：:](?:定于|于)?(?:在([^：:]{1,24}?)(?:举行|召开)|举行|召开)?$/u.exec(value)
+  if (!heading || !endsInEvent.test(heading[1]) || action.test(heading[1])) return null
+  const [, title, location] = heading
+  if (location && action.test(location)) return null
+  return { kind: 'event', verb: '参加', object: title, title, location }
+}
+
+function event(text: string, original: string): LocalAction | null {
+  const venue = venueBeforeAction(original)
+    ?? text.match(/(?:在|到|赴|去)(?!参加|出席|举行|召开|集合|陈述|开会)([^，；：]{1,24}?)(?=参加|出席|举行|召开|集合|陈述|开会|$)/u)?.[1]
     ?? text.match(/(?:^|在|到|赴|去)([\p{Script=Han}]{0,6}(?:楼|厅|馆|门|机房)[A-Za-z0-9]*)/u)?.[1]
   const cleaned = (venue ? text.replace(venue, '') : text)
+    .replace(/^(参加|出席)在(?:举行|召开)的/u, '$1')
     .replace(/^(?:原定)?(?:于)?的/u, '')
-    .replace(/^.*?(?=参加|出席)/u, '').replace(/^(?:在|到|赴|去|有|开|再|进行|做|还有|暂定)+/u, '')
+    .replace(/^.*?(?=参加|出席)/u, '').replace(/^(?:在|到|赴|去|有|开|再|进行|做|还有|暂定|举行|召开)+/u, '')
     .replace(/(?:原定|定|安排|时间|在|于|举行|召开|从|由|的|至|为|现|暂定|延期|调整|更正|改到|改至|改为|[:：\s])+$/u, '')
   // Adjacent event nouns may form a compound name such as 面试培训.
   const name = cleaned.match(/^(?:参加|出席).+$/u)?.[0] ?? cleaned.match(new RegExp('^.{0,24}?(?:' + eventNoun.source + '){1,2}', 'u'))?.[0]
@@ -117,6 +133,8 @@ function event(text: string): LocalAction | null {
 
 /** Input has already had time spans removed. Keep the unmodified quote separately. */
 export function readAction(value: string, timed: boolean): LocalAction | null {
+  const schedule = timed && namedSchedule(value)
+  if (schedule) return schedule
   let text = tidy(value.replace(/(?:（|\()(?:提交|上传|截止|收件|时间|备注)[^）)]*(?:）|\))/gu, '')
     .replace(/^[^：:]{1,48}(?:要求|通知|提醒|如下|事项|安排|节点|时间表|注意|步骤)[：:]/u, '')
     .replace(/^(?:仅限|只限).{0,24}?(?:同学|学生|团队|队伍|申请人|者)(?=办理|完成|确认|提交|上传|填写|回复)/u, '')
@@ -168,7 +186,7 @@ export function readAction(value: string, timed: boolean): LocalAction | null {
   const match = action.exec(text)
   const noun = eventNoun.exec(text)
   if (noun && (timed || /(?:自愿参加|自愿报名|可自愿参加)/u.test(text)) && (!match || noun.index < match.index) && !/前(?:需|请)?准备|材料|文稿|报告(?!厅)|报名|提交|上传|回复|确认|讲稿|文件|名单|通知书|总结|结束后|开始前/u.test(text)) {
-    return event(text.replace(/(?:为|可)?自愿(?:参加|报名)/u, ''))
+    return event(text.replace(/(?:为|可)?自愿(?:参加|报名)/u, ''), value)
   }
   if (/报名(?:受理|就关|截止|截至|到|结束|为止)|停止报名|关闭报名|报名$/u.test(text) && !/完成报名/u.test(text)) {
     const name = tidy(text.split(/停止|关闭|报名/u)[0])
@@ -194,7 +212,7 @@ export function readAction(value: string, timed: boolean): LocalAction | null {
   }
   if (verb === '参加' || verb === '出席') {
     if (!after || /^(?:者|人员|的|条件|自愿|意向|资格|证明|名单)/u.test(after)) return null
-    return event(text)
+    return event(text, value)
   }
   if (verb === '办好') return task('办理', after)
   if (verb === '签到') return task('完成', '签到')

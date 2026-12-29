@@ -130,7 +130,9 @@ export function localGraph(input: RecognitionInput) {
     if (isEvent) {
       if (action.venueNote) ambiguities.push({
         id: 'ambiguity-' + (ambiguities.length + 1), field: '活动地点', options: [],
-        message: '“' + action.title + '”的地点待通知，请留意后续安排。', evidenceIds: [...evidenceIds, cite(action.venueNote)],
+        message: action.venueConflict ? '“' + action.title + '”的地点还不能确定，请核对原文。'
+          : '“' + action.title + '”的地点待通知，请留意后续安排。',
+        evidenceIds: [...new Set([...evidenceIds, cite(action.venueNote)])],
       })
       events.push({
         tempId: 'event-' + (events.length + 1), title: action.title, description: action.quote.slice(0, 500),
