@@ -10,6 +10,7 @@ import {
   scheduleBrowserNotifications,
   type BrowserNotificationPermission,
 } from './lib/notifications'
+import { clearWorkspace } from './lib/workspaceClear'
 import { replaceAndRead } from './lib/workspaceImport'
 import { openWorkspace } from './lib/openWorkspace'
 import { withReviewReminders } from './lib/reviewReminders'
@@ -641,26 +642,9 @@ function App() {
   const handleExportWorkspace = async () => enqueue(() => workspaceRepository.exportCurrentJson())
 
   const handleClearWorkspace = async () => {
-    try {
-      await enqueue(() => workspaceRepository.clear())
-    } catch {
-      setNotice({ text: '清空失败，本机数据尚未确认清除。' })
-      return
-    }
-    persistence.loaded()
-    setChannelsByMaterial(new Map())
-    setTasks([])
-    setSources([])
-    setDrafts([])
-    setProjects([])
-    setCourseBlocks([])
-    setIntegrations(createIntegrationState())
-    setKnowledgeSettings({})
-    setWorkPackages([])
-    setEvents([])
-    setMigrationLog([])
-    setRecognitionFeedback([])
-    setLegacyData({})
+    const blank = await enqueue(() => clearWorkspace(workspaceRepository))
+    applyWorkspaceView(blank)
+    setStorageError(false)
     setNotice({ text: '已清空本机工作区。' })
   }
 

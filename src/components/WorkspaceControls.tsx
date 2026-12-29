@@ -2,23 +2,25 @@ import { Download, RotateCcw, Upload } from 'lucide-react'
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useDialogFocusTrap } from '../lib/useDialogFocusTrap'
+import { createClearConfirmation, type PendingClear } from '../lib/workspaceClear'
 import { createWorkspaceImport, type PendingImport } from '../lib/workspaceImport'
 
 interface WorkspaceControlsProps {
   counts: { projects: number; tasks: number; events: number }
   onExport: () => Promise<string>
   onImport: (serialized: string) => Promise<void>
-  onClear: () => void
+  onClear: () => Promise<void>
 }
 
-interface ImportConfirmationProps {
+interface WorkspaceConfirmationProps {
   counts: WorkspaceControlsProps['counts']
-  selection: PendingImport
+  selection: PendingImport | PendingClear
   onCancel: () => void
   onConfirm: () => void
 }
 
-export function ImportConfirmation({ counts, selection, onCancel, onConfirm }: ImportConfirmationProps) {
+export function WorkspaceConfirmation({ counts, selection, onCancel, onConfirm }: WorkspaceConfirmationProps) {
+  const clearing = !selection.file
   const panel = useRef<HTMLElement>(null)
   const cancel = useRef<HTMLButtonElement>(null)
   const progress = useRef<HTMLParagraphElement>(null)
@@ -29,16 +31,17 @@ export function ImportConfirmation({ counts, selection, onCancel, onConfirm }: I
   return <div className="modal-backdrop knowledge-dialog-backdrop" role="presentation">
     <section ref={panel} className="knowledge-dialog" style={{ margin: 'auto', maxHeight: '100%', overflow: 'auto', overflowWrap: 'anywhere' }}
       role="dialog" aria-modal="true" aria-labelledby="import-title" aria-describedby="import-description import-warning">
-      <span className="eyebrow">导入 JSON 备份</span>
-      <h2 id="import-title">替换本机工作区？</h2>
-      <p id="import-description">将用 <strong><bdi>{selection.file.name}</bdi></strong> 的内容替换当前浏览器在本站保存的
+      <span className="eyebrow">{clearing ? '清空数据' : '导入 JSON 备份'}</span>
+      <h2 id="import-title">{clearing ? '清空本机工作区？' : '替换本机工作区？'}</h2>
+      <p id="import-description">{selection.file ? <>将用 <strong><bdi>{selection.file.name}</bdi></strong> 的内容替换</> : '将清空'}当前浏览器在本站保存的{' '}
         {counts.projects} 个项目、{counts.tasks} 项任务、{counts.events} 个活动，以及来源、草稿、材料、提醒、历史和设置。</p>
-      <p id="import-warning">导入不会合并数据，替换后无法撤销。取消后可继续使用当前工作区，也可先导出 JSON 备份。</p>
+      <p id="import-warning">{clearing ? '清空后无法撤销。已有的迁移备份仍然保留。' : '导入不会合并数据，替换后无法撤销。'}
+        取消后可继续使用当前工作区，也可先导出 JSON 备份。</p>
       {selection.busy
-        ? <p ref={progress} role="status" tabIndex={0}>正在校验并导入，请勿关闭页面。</p>
+        ? <p ref={progress} role="status" tabIndex={0}>{clearing ? '正在清空' : '正在校验并导入'}，请勿关闭页面。</p>
         : <div className="panel-actions">
           <button ref={cancel} type="button" className="secondary-button" onClick={onCancel}>取消</button>
-          <button type="button" className="danger-button armed" onClick={onConfirm}>确认替换并导入</button>
+          <button type="button" className="danger-button armed" onClick={onConfirm}>{clearing ? '确认清空' : '确认替换并导入'}</button>
         </div>}
     </section>
   </div>
@@ -47,9 +50,10 @@ export function ImportConfirmation({ counts, selection, onCancel, onConfirm }: I
 export function WorkspaceControls({ counts, onExport, onImport, onClear }: WorkspaceControlsProps) {
   const inputRef = useRef<HTMLInputElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
-  const [clearArmed, setClearArmed] = useState(false)
+  const [pendingClear, setPendingClear] = useState<PendingClear | null>(null)
   const [message, setMessage] = useState('')
   const [selection, setSelection] = useState<PendingImport | null>(null)
+  const [clearer] = useState(() => createClearConfirmation(setPendingClear, setMessage))
   const [importer] = useState(() => createWorkspaceImport(setSelection, setMessage))
 
   const exportData = async () => {
@@ -73,19 +77,7 @@ export function WorkspaceControls({ counts, onExport, onImport, onClear }: Works
     event.currentTarget.value = ''
     if (!file) return
     trigger.current?.focus()
-    setClearArmed(false)
     importer.select(file)
-  }
-
-  const clearData = () => {
-    if (!clearArmed) {
-      setClearArmed(true)
-      setMessage('再次点击“确认清空”才会移除本机工作区。')
-      return
-    }
-    onClear()
-    setClearArmed(false)
-    setMessage('已清空本机工作区；此操作无法撤销。')
   }
 
   return <section className="workspace-controls" aria-labelledby="workspace-controls-title">
@@ -95,10 +87,12 @@ export function WorkspaceControls({ counts, onExport, onImport, onClear }: Works
       <button ref={trigger} className="secondary-button" type="button" aria-haspopup="dialog"
         onClick={() => inputRef.current?.click()}><Upload size={16} />导入 JSON</button>
       <input ref={inputRef} className="sr-only" tabIndex={-1} aria-label="选择 JSON 备份" type="file" accept="application/json,.json" onChange={chooseBackup} />
-      <button className={clearArmed ? 'danger-button armed' : 'danger-button'} type="button" onClick={clearData}><RotateCcw size={16} />{clearArmed ? '确认清空' : '清空数据'}</button>
+      <button className="danger-button" type="button" aria-haspopup="dialog" onClick={clearer.open}><RotateCcw size={16} />清空数据</button>
     </div>
     {message && <p className="workspace-control-message" role="status">{message}</p>}
-    {selection && createPortal(<ImportConfirmation counts={counts} selection={selection} onCancel={importer.cancel}
+    {pendingClear && createPortal(<WorkspaceConfirmation counts={counts} selection={pendingClear} onCancel={clearer.cancel}
+      onConfirm={() => void clearer.confirm(pendingClear, onClear)} />, document.body)}
+    {selection && createPortal(<WorkspaceConfirmation counts={counts} selection={selection} onCancel={importer.cancel}
       onConfirm={() => void importer.confirm(selection, onImport)} />, document.body)}
   </section>
 }

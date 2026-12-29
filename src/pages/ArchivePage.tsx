@@ -13,7 +13,7 @@ interface ArchivePageProps {
   events: Event[]
   onExport: () => Promise<string>
   onImport: (serialized: string) => Promise<void>
-  onClear: () => void
+  onClear: () => Promise<void>
   onAddMilestone: (projectId: string, title: string, dueAt: string) => void
   onToggleMilestone: (projectId: string, milestoneId: string) => void
 }

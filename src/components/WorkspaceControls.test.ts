@@ -5,7 +5,7 @@ import { createGoldenWorkspaceV8 } from '../domain/v2/fixtures'
 import { CanonicalWorkspaceRepository, MemoryWorkspaceRecordStore } from '../domain/v2/repository'
 import { IndexedDbWorkspaceRepository, MAX_WORKSPACE_IMPORT_BYTES } from '../lib/repository'
 import { createWorkspaceImport, type PendingImport } from '../lib/workspaceImport'
-import { ImportConfirmation } from './WorkspaceControls'
+import { WorkspaceConfirmation } from './WorkspaceControls'
 
 function setup() {
   const view = { selection: null as PendingImport | null, message: '' }
@@ -84,9 +84,22 @@ describe('导入本机工作区之前确认替换', () => {
     expect(view.selection).toBeNull()
   })
 
+  it('清空要求独立确认并说明保留迁移备份', () => {
+    const render = (busy: boolean) => renderToStaticMarkup(createElement(WorkspaceConfirmation, {
+      counts: { projects: 1, tasks: 4, events: 0 }, selection: { file: null, busy },
+      onCancel: () => undefined, onConfirm: () => undefined,
+    }))
+    expect(render(false)).toContain('清空本机工作区？')
+    expect(render(false)).toContain('迁移备份仍然保留')
+    expect(render(false)).toContain('确认清空')
+    expect(render(false)).not.toContain('替换并导入')
+    expect(render(true)).toContain('正在清空')
+    expect(render(true)).not.toContain('<button')
+  })
+
   it('文件名按纯文本显示，确认前先提供取消，导入期间不重复展示操作', () => {
     const file = { name: '<img src=x>.json', size: 1, text: async () => '' }
-    const render = (busy: boolean) => renderToStaticMarkup(createElement(ImportConfirmation, {
+    const render = (busy: boolean) => renderToStaticMarkup(createElement(WorkspaceConfirmation, {
       counts: { projects: 2, tasks: 5, events: 3 }, selection: { file, busy },
       onCancel: () => undefined, onConfirm: () => undefined,
     }))
