@@ -16,6 +16,7 @@ import { applicationAt } from './applicationScope'
 import { detachedDeadline, extractLocalTimes, type LocalTimeMatch } from './localTime'
 import { bindFormatObjects } from './scopeObject'
 import { laterSameDayClocks } from './scopeAnchor'
+import { responseClauses } from './responseTiming'
 import { bindShiftResponses } from './shiftScope'
 import { bindVenue, labelledVenue } from './eventVenue'
 import { bindEventContext } from './eventContext'
@@ -173,7 +174,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const times = readTimes(text)
     return times.length ? withoutTimes(text, times) : undefined
   }, source)
-  for (const piece of correctionClauses(source, linkedPieces, readTimes, withoutTimes)) {
+  const corrected = correctionClauses(source, linkedPieces, readTimes, withoutTimes)
+  for (const piece of responseClauses(corrected, readTimes, withoutTimes)) {
     const stage = staged.at(piece.start)
     const newSection = stage !== previousStage
     previousStage = stage
@@ -396,7 +398,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const linked = !!piece.linked && lastEnd === piece.start - piece.breakBefore.length
     const joined = !actor.reset && (linked || /并/u.test(piece.breakBefore))
     const optional = optionalPattern.test(quote.replace(/二选一|三选一|任选其一|任选一项|任选一种/gu, '')) || !!((joined || ordered) && previous?.optional)
-    const conditional = !!stage?.audience || actor.role === 'restricted' || addressed || !!piece.response || conditionStart !== undefined || conditionPattern.test(text) || !!((joined || ordered) && previous?.conditional)
+    const conditional = !!stage?.audience || actor.role === 'restricted' || addressed || !!piece.response || !!piece.checkAttendance || conditionStart !== undefined || conditionPattern.test(text) || !!((joined || ordered) && previous?.conditional)
     // A final parenthesis on a joined attachment qualifies the preceding
     // action. A separately timed upload must keep its own action and deadline.
     const joinedAttachment = joined && text.match(/^附(?:上)?(.+?)[（(](?:提交|上传|交付|收件)?(?:窗口|期限|时间|截止)[：:]?(?:前)?[）)]$/u)
@@ -434,6 +436,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const inMeeting = !hardBreak && (previous?.kind === 'event'
       || previous?.kind === 'task' && /^(?:携带|带|带上|出示)$/u.test(previous.verb) && items.length - sentenceAt >= 2 && items.at(-2)?.kind === 'event')
     function resolveAction(): LocalAction | null {
+      if (piece.reply) return piece.reply
       if (piece.response) return piece.response.action
       const delayed = !active.length && pendingEvent(text, source, piece.end, inline?.timing)
       if (delayed) return delayed
@@ -505,13 +508,13 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     if (inline) attachAttribute(item, inline)
     if (action.kind === 'task') {
       const matchesProcedure = !procedure || action.object.includes(procedure.subject)
-      item.materials = piece.response ? [] : bound
+      item.materials = piece.response || piece.reply ? [] : bound
         ? [{ name: bound.object, quote, conditional: false, format: bound.format, naming: bound.naming }]
         : listWithDeadline.length ? listWithDeadline : matchesProcedure ? pending : []
       if (piece.response?.form) item.materials.push({ name: piece.response.form, quote, conditional: true, format: [] })
       pending = []
       procedure = undefined
-      if (!application && !bound && !listWithDeadline.length && !pendingDelivery && (submission.test(action.verb) || artifact.test(action.object))) {
+      if (!piece.reply && !application && !bound && !listWithDeadline.length && !pendingDelivery && (submission.test(action.verb) || artifact.test(action.object))) {
         // “提交作业” names a deliverable. A reception window alone names a procedure.
         const assignment = !action.inferred && submission.test(action.verb) && action.object.endsWith('作业')
         item.materials.push(...attachments(action.object, quote, false, assignment || inMeeting && carriedItems(action)))
