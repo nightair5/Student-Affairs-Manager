@@ -1,13 +1,15 @@
 import { AlertTriangle, Check, CheckCheck, Clock3, FileText, FolderTree, ListChecks, PencilLine, ShieldCheck, Trash2, X } from 'lucide-react'
 import { useId, useRef, useState } from 'react'
 import { useDialogFocusTrap } from '../lib/useDialogFocusTrap'
-import type { DraftItem, Event, ExtractionDraft, InferenceLevel, ParsedSuggestion, Project, Source, TaskCategory } from '../types'
+import type { DraftItem, Event, ExtractionDraft, InferenceLevel, ParsedSuggestion, Project, RecognitionFeedbackRecord, Source, TaskCategory } from '../types'
 import { instantToWallClock, isDateOnly, parseBusinessDateTime, resolveWorkspaceTimeZone } from '../lib/timeSemantics'
 import { reviewDependencyIssues } from '../recognition/reviewDependencies'
-import { materialChoices, pendingEvents, reviewPlanInput } from '../recognition/reviewState'
+import { ignoredEvents, materialChoices, pendingEvents, reviewPlanInput } from '../recognition/reviewState'
 import type { TimePointSuggestionV2 } from '../recognition/types'
 
 interface DraftReviewPanelProps {
+  feedback: RecognitionFeedbackRecord[]
+  onEventDecision: (eventId: string, decision: 'ignored' | 'restored') => void
   onEventTime: (eventId: string, endpoint: 'start' | 'end', value: string) => void
   onClearDependency: (itemId: string, dependencyId: string) => void
   savedEvents: Event[]
@@ -79,7 +81,7 @@ function EventTimeFields({ eventId, start, end, onEventTime, confirming }: {
   </details>
 }
 
-export function DraftReviewPanel({ onEventTime, onClearDependency, savedEvents, confirming, notice, onDismissNotice, draft, source, onClose, onUpdate, onConfirm, onReject, onConfirmAll, projectWillCreate, projects, onProjectChoice, onKeepExplicit, onMoveTask, onToggleRecognitionEntity, onToggleTaskSelected, onSplitTask, onMergeTask }: DraftReviewPanelProps) {
+export function DraftReviewPanel({ feedback, onEventDecision, onEventTime, onClearDependency, savedEvents, confirming, notice, onDismissNotice, draft, source, onClose, onUpdate, onConfirm, onReject, onConfirmAll, projectWillCreate, projects, onProjectChoice, onKeepExplicit, onMoveTask, onToggleRecognitionEntity, onToggleTaskSelected, onSplitTask, onMergeTask }: DraftReviewPanelProps) {
   const titleId = useId()
   const panelRef = useRef<HTMLElement>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -87,12 +89,16 @@ export function DraftReviewPanel({ onEventTime, onClearDependency, savedEvents, 
   const pending = draft.items.filter((item) => item.status === '待确认')
   const selectedPending = pending.filter((item) => item.selected !== false)
   const processed = draft.items.length - pending.length
-  const remainingEvents = pendingEvents(draft, savedEvents)
-  const { selection, error } = reviewPlanInput(draft, savedEvents)
+  const remainingEvents = pendingEvents(draft, savedEvents, feedback)
+  const ignored = ignoredEvents(draft, savedEvents, feedback)
+  const { selection, error } = reviewPlanInput(draft, savedEvents, undefined, feedback)
   const issues = reviewDependencyIssues(draft)
   const eventCount = remainingEvents.filter(event => event.selected ?? event.inferenceLevel === 'explicit').length
   const canSubmit = selectedPending.length + eventCount > 0 && !error && !confirming
   const pendingCount = pending.length + remainingEvents.length
+  const handled = pendingCount === 0 && (processed > 0 || ignored.length > 0)
+  const countLabel = [pending.length && pending.length + ' 项任务', remainingEvents.length && remainingEvents.length + ' 个活动']
+    .filter(Boolean).join('、')
   useDialogFocusTrap(panelRef, onClose)
   const sourceText = source?.content ?? source?.rawText ?? source?.contentPreview ?? '原文暂不可用'
   const evidenceIndex = activeEvidence ? sourceText.indexOf(activeEvidence) : -1
@@ -103,6 +109,10 @@ export function DraftReviewPanel({ onEventTime, onClearDependency, savedEvents, 
   const pendingPoints = recognition?.timePoints.filter(point =>
     pending.some(item => point.relatedTaskTempIds.includes(item.suggestion.id))
     || remainingEvents.some(event => [event.startTimePointTempId, event.endTimePointTempId].includes(point.tempId))) ?? []
+  const pendingEvidence = new Set([...pendingPoints, ...remainingEvents].flatMap(item => item.evidenceIds))
+  const notes = recognition?.ambiguities.filter(note =>
+    ['原截止时间', '原活动时间', '日程月份', '活动地点', '结果公布时间'].includes(note.field)
+    && note.evidenceIds.some(id => pendingEvidence.has(id))) ?? []
   const taskMeta = new Map(recognition
     ? [
         ...recognition.standaloneTasks,
@@ -143,7 +153,8 @@ export function DraftReviewPanel({ onEventTime, onClearDependency, savedEvents, 
   return <div className="modal-backdrop detail-backdrop" role="presentation">
     <aside ref={panelRef} className="detail-panel review-panel" role="dialog" aria-modal="true" aria-labelledby={titleId}>
       <header className="detail-header review-header">
-        <div><span className="category-label">第 2 步 · {draft.modelName === 'manual-entry' ? '手动录入' : draft.modelName?.includes('deepseek') ? 'DeepSeek 建议' : '本地规则建议'}</span><h2 id={titleId}>识别出 {pending.length} 项任务{remainingEvents.length ? '、' + remainingEvents.length + ' 个活动' : ''}</h2><p>核对时间和适用条件，勾选后再加入。</p></div>
+        <div><span className="category-label">第 2 步 · {draft.modelName === 'manual-entry' ? '手动录入' : draft.modelName?.includes('deepseek') ? 'DeepSeek 建议' : '本地规则建议'}</span><h2 id={titleId}>{handled ? '这份通知已处理' : countLabel ? '识别出 ' + countLabel : '未识别出明确行动'}</h2>
+          <p>{handled ? (ignored.length ? '已忽略的活动可在待确认页恢复。' : '没有待核对的建议。') : '核对时间和适用条件，勾选后再加入。'}</p></div>
         <button className="icon-button" type="button" disabled={confirming} onClick={onClose} aria-label="稍后处理并关闭"><X size={20} /></button>
       </header>
       <fieldset className="detail-body review-body" disabled={confirming}>
@@ -168,6 +179,11 @@ export function DraftReviewPanel({ onEventTime, onClearDependency, savedEvents, 
         </section>}
         <details className="source-details" open><summary><FileText size={16} />原始通知与定位依据</summary><p>{evidenceIndex >= 0 ? <>{sourceText.slice(0, evidenceIndex)}<mark>{activeEvidence}</mark>{sourceText.slice(evidenceIndex + activeEvidence.length)}</> : sourceText}</p>{activeEvidence && evidenceIndex < 0 && <small>这条依据来自解析结果，但无法在当前保存的原文中精确定位，请人工核对。</small>}</details>
         <section className="review-list recognition-tree" aria-label="项目树待确认事项">
+          {notes.map(note => <div key={note.id} className="recognition-conflicts">
+            <p>{note.message}</p>
+            {recognition?.evidence.filter(ref => note.evidenceIds[0] === ref.id && ref.quote).map(ref =>
+              <button key={ref.id} className="text-button" type="button" onClick={() => setActiveEvidence(ref.quote)}>核对原文</button>)}
+          </div>)}
           {issues.map(issue => <div key={issue.itemId + ':' + issue.dependencyTempId} className="recognition-conflicts">
             <p>{issue.message}</p>
             {issue.clearable && <button className="text-button" type="button" onClick={() => onClearDependency(issue.itemId, issue.dependencyTempId)}>已核对原文，解除这条无效关联</button>}
@@ -181,7 +197,7 @@ export function DraftReviewPanel({ onEventTime, onClearDependency, savedEvents, 
             {milestone.workPackages.map((workPackage) => <section className="recognition-work-package" key={workPackage.tempId}><header><strong>{workPackage.title}</strong><small>{workPackage.objective}</small></header>{workPackage.tasks.map((task) => { const item = draft.items.find((candidate) => candidate.suggestion.id === task.tempId); return item ? renderItem(item, draft.items.indexOf(item), milestone.tempId) : null })}</section>)}
           </details>)}
           {draft.items.filter((item) => !groupedItemIds.has(item.suggestion.id)).map((item, index) => renderItem(item, index))}
-          {recognition && draft.items.length === 0 && !remainingEvents.length && <div className="empty-state compact"><ShieldCheck size={28} /><h3>没有识别到明确行动</h3><p>可保存为资料、关闭稍后处理，或返回录入手动创建任务。</p></div>}
+          {recognition && draft.items.length === 0 && !remainingEvents.length && !ignored.length && <div className="empty-state compact"><ShieldCheck size={28} /><h3>没有识别到明确行动</h3><p>可保存为资料、关闭稍后处理，或返回录入手动创建任务。</p></div>}
           {recognition && pendingMaterials.length ? <section className="recognition-entity-list">
             <h3>材料</h3>
             {pendingMaterials.map(material => {
@@ -228,8 +244,17 @@ export function DraftReviewPanel({ onEventTime, onClearDependency, savedEvents, 
               <EventTimeFields eventId={event.tempId} onEventTime={onEventTime} confirming={confirming}
                 start={recognition?.timePoints.find(point => point.tempId === event.startTimePointTempId)}
                 end={recognition?.timePoints.find(point => point.tempId === event.endTimePointTempId)} />
+              <button type="button" className="text-button event-ignore" aria-label={'忽略活动 ' + event.title}
+                onClick={() => onEventDecision(event.tempId, 'ignored')}>忽略此活动</button>
             </article>)}
           </section> : null}
+          {ignored.length > 0 && <section className="ignored-events" aria-label="已忽略的活动" aria-live="polite">
+            {ignored.map(event => <article key={event.tempId}>
+              <span>已忽略 · {event.title}</span>
+              <button type="button" className="text-button" aria-label={'恢复活动 ' + event.title}
+                onClick={() => onEventDecision(event.tempId, 'restored')}>恢复</button>
+            </article>)}
+          </section>}
         </section>
       </fieldset>
       <footer className="detail-footer review-footer">

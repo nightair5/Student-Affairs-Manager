@@ -126,6 +126,8 @@ export function buildLocalRecognition(input: RecognitionInput): RecognitionResul
   const reviewReasons = [
     ...(projectMatch.decision === 'uncertain' ? ['项目归属不确定'] : []),
     ...(timePoints.some(point => point.needsConfirmation) ? ['存在模糊日期或时间'] : []),
+    ...(ambiguities.some(item => item.field === '活动地点') ? ['活动地点待通知'] : []),
+    ...(ambiguities.some(item => item.field === '日程月份') ? ['请核对日程的月份'] : []),
     ...(ambiguities.some(item => item.field === '适用对象') ? ['请核对条件或可选事项'] : []),
     ...(overflow ? ['内容超出本机整理上限，请对照原文分段核对剩余事项'] : []),
   ]

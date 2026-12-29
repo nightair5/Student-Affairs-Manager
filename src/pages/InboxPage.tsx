@@ -1,9 +1,11 @@
 import { Archive, Check, CheckCheck, FileSearch, PenLine, Pencil } from 'lucide-react'
 import { useState } from 'react'
-import { pendingEvents } from '../recognition/reviewState'
-import type { Event, ExtractionDraft, Source } from '../types'
+import { ignoredEvents, pendingEvents } from '../recognition/reviewState'
+import type { Event, ExtractionDraft, RecognitionFeedbackRecord, Source } from '../types'
 
 interface InboxPageProps {
+  feedback: RecognitionFeedbackRecord[]
+  onRestoreEvent: (draftId: string, eventId: string) => void
   events: Event[]
   drafts: ExtractionDraft[]
   sources: Source[]
@@ -13,14 +15,15 @@ interface InboxPageProps {
   onOpenManual: () => void
 }
 
-export function InboxPage({ drafts, events, sources, onOpenDraft, onConfirmDrafts, onArchiveDrafts, onOpenManual }: InboxPageProps) {
+export function InboxPage({ drafts, feedback, onRestoreEvent, events, sources, onOpenDraft, onConfirmDrafts, onArchiveDrafts, onOpenManual }: InboxPageProps) {
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const pendingDrafts = drafts.filter((draft) =>
-    (draft.items.some(item => item.status === '待确认') || pendingEvents(draft, events).length > 0
+    (draft.items.some(item => item.status === '待确认') || pendingEvents(draft, events, feedback).length > 0
       || (!draft.items.length && !draft.recognitionResult?.events.length && draft.status === '待确认'))
       && draft.workflowStatus !== 'archived'
       && draft.workflowStatus !== 'failed'
       && draft.workflowStatus !== 'processing')
+  const ignored = drafts.flatMap(draft => ignoredEvents(draft, events, feedback).map(event => ({ draft, event })))
   const selectableIds = pendingDrafts.map((draft) => draft.id)
   const selected = selectedIds.filter((id) => selectableIds.includes(id))
 
@@ -67,7 +70,7 @@ export function InboxPage({ drafts, events, sources, onOpenDraft, onConfirmDraft
       {pendingDrafts.length ? <div className="task-list-grid">
         {pendingDrafts.map((draft) => {
           const source = sources.find((item) => item.id === draft.sourceId)
-          const pending = draft.items.filter((item) => item.status === '待确认').length + pendingEvents(draft, events).length
+          const pending = draft.items.filter((item) => item.status === '待确认').length + pendingEvents(draft, events, feedback).length
           return <article className="task-card inbox-card" key={draft.id}>
             <label className="draft-selector"><input type="checkbox" checked={selected.includes(draft.id)} onChange={() => toggleSelected(draft.id)} /><span className="sr-only">选择 {source?.title ?? '草稿'}</span></label>
             <div className="task-card-top"><span className="category-label">{draft.modelName === 'manual-entry' ? '手动录入' : draft.modelName?.includes('deepseek') ? 'DeepSeek V4 Flash 建议' : '本地规则建议'}</span><span className="risk-pill">待确认 {pending} 项</span></div>
@@ -78,6 +81,14 @@ export function InboxPage({ drafts, events, sources, onOpenDraft, onConfirmDraft
           </article>
         })}
       </div> : <div className="empty-state"><Check size={34} /><h2>没有待确认的建议</h2><p>录入一份通知后，可编辑的识别建议会显示在这里。</p><button className="secondary-button" type="button" onClick={onOpenManual}><PenLine size={16} />手动创建一项任务</button></div>}
+      {ignored.length > 0 && <details className="source-details ignored-events">
+        <summary>已忽略的活动（{ignored.length}）</summary>
+        {ignored.map(({ draft, event }) => <article key={draft.id + ':' + event.tempId}>
+          <div><strong>{event.title}</strong><p>{event.description}</p></div>
+          <button type="button" className="secondary-button" aria-label={'恢复活动 ' + event.title}
+            onClick={() => onRestoreEvent(draft.id, event.tempId)}>恢复</button>
+        </article>)}
+      </details>}
     </main>
   )
 }

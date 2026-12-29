@@ -1,5 +1,7 @@
+import { dailyHeadingScope, pendingVenue } from './uncertainFacts'
+import { correctionClauses, effectiveDates, implicitDeadline } from './dateCorrection'
 import { linkedClauses, readLinkedAction } from './linkedActions'
-import { conditionPattern, isPremise, isBackground, optionalPattern, readAction, revisionPattern, type LocalAction } from './localActions'
+import { conditionPattern, isPremise, isBackground, optionalPattern, readAction, type LocalAction } from './localActions'
 import { extractLocalTimes, type LocalTimeMatch } from './localTime'
 import { bindFormatObjects } from './scopeObject'
 import { laterSameDayClocks } from './scopeAnchor'
@@ -18,6 +20,8 @@ export interface ScopedAction extends LocalAction {
   conditional: boolean
   optional: boolean
   times: LocalTimeMatch[]
+  venueNote?: string
+  previousDates?: string[]
   materials: Attachment[]
 }
 
@@ -87,12 +91,6 @@ function withoutTimes(text: string, times: LocalTimeMatch[]) {
   return (remaining + text.slice(cursor)).replace(/\s+/gu, '')
 }
 
-function updateDates(times: LocalTimeMatch[], text: string) {
-  const marker = text.search(revisionPattern)
-  if (marker >= 0) return times.filter(time => time.start > marker)
-  return times
-}
-
 /** Resolve local scope before allocating graph ids. A condition, a deadline or an
  * attachment can belong to a different clause, but is never a separate task by itself. */
 export function scopeNotice(source: string, referenceTime: Date, zone: string): ScopedAction[] {
@@ -107,7 +105,10 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
   let pendingInterval: { times: LocalTimeMatch[]; start: number } | undefined
   const pieces = bindFormatObjects(clauses(source), value => extractLocalTimes(value, referenceTime, zone))
   let lastEnd = -1
-  for (const piece of linkedClauses(pieces, text => extractLocalTimes(text, referenceTime, zone).length > 0)) {
+  const applyHeading = dailyHeadingScope()
+  const readTimes = (text: string) => extractLocalTimes(text, referenceTime, zone)
+  const linkedPieces = linkedClauses(pieces, text => readTimes(text).length > 0)
+  for (const piece of correctionClauses(source, linkedPieces, readTimes, withoutTimes)) {
     const interval = /^[，,]$/u.test(piece.breakBefore) ? pendingInterval : undefined
     pendingInterval = undefined
     const previous = items.at(-1)
@@ -122,9 +123,16 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
       pending = []
       procedure = undefined
     }
+    if (previous?.kind === 'event' && !previous.location && lastEnd === piece.start - piece.breakBefore.length
+      && /^[，,]$/u.test(piece.breakBefore) && pendingVenue.test(line)) {
+      previous.venueNote = line
+      previous.quote = source.slice(lastStart, piece.end).trim()
+      continue
+    }
     const times = extractLocalTimes(piece.text, referenceTime, zone, priorDate)
-    const text = withoutTimes(piece.text, times)
-    const current = updateDates(times, piece.text)
+    const text = withoutTimes(piece.subjectText ?? piece.text, times)
+    const { current, previousDates } = effectiveDates(piece.text, applyHeading(piece.text, times, piece.breakBefore), piece.withdrawn)
+    if (piece.oldNote) previousDates.push(piece.oldNote)
     if (times.length) priorDate = current.at(-1)?.normalizedValue?.slice(0, 10)
     const active = current.map(time => ({
       ...time, ...(!time.normalizedValue && sameDayClocks.get(piece.start + time.start)),
@@ -138,12 +146,6 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
     if (subject) {
       procedure = { subject, start: piece.start }
       pending = materialList(text, line)
-      continue
-    }
-    const revised = revisionPattern.test(text)
-    if (previous && revised && active.length && /^(?:现|时间|日期|截止时间|现已)?(?:改|调整|更正|延期|推迟|延长|提前|变更|现在是)/u.test(text)) {
-      previous.times = active
-      previous.quote = source.slice(lastStart, piece.end).trim()
       continue
     }
     // A premise such as "如已报名" describes applicability, not a new registration.
@@ -229,9 +231,9 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
       }
       return pendingDelivery
         ? readAction(pendingDelivery[1] + pending.map(m => m.name).join('、'), true)
-        : readLinkedAction(text, !!active.length, previous?.kind === 'event' && !hardBreak, linked)
+        : readLinkedAction(text, !!active.length || !!previousDates.length, previous?.kind === 'event' && !hardBreak, linked)
     }
-    const action = resolveAction()
+    const action = (active.length === 1 || previousDates.length ? implicitDeadline(text, !!piece.subjectText || !!previousDates.length) : null) ?? resolveAction()
     if (!action) {
       if (active.length === 2 && active[1].isRangeEnd && /^(?:请)?(?:于|在|从)?$/u.test(text)) {
         pendingInterval = { times: active, start: quoteStart }
@@ -256,11 +258,11 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
     }
     const shared = previous?.kind === action.kind && joined && !active.length && previous.times.length === 1
     const eventInterval = action.kind === 'event' && !active.length && !bullet ? interval : undefined
-    const selectedTimes = active.length ? active : header && bullet ? [header.time] : shared ? previous.times : []
+    const selectedTimes = active.length || previousDates.length ? active : header && bullet ? [header.time] : shared ? previous.times : []
     const start = procedureDeadline && procedure ? procedure.start : header && bullet ? header.start : shared || linked || joined && conditional ? lastStart : eventInterval?.start ?? quoteStart
     const item: ScopedAction = {
       ...action, quote: source.slice(start, piece.end).trim(), times: eventInterval?.times ?? selectedTimes,
-      optional, conditional, materials: [],
+      optional, conditional, materials: [], ...(previousDates.length ? { previousDates } : {}),
     }
     if (action.kind === 'task') {
       const matchesProcedure = !procedure || action.object.includes(procedure.subject)

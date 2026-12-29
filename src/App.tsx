@@ -33,7 +33,7 @@ import { markOnboardingComplete, shouldShowOnboarding } from './lib/onboarding'
 import { CapturePersistenceService } from './domain/v2/capture'
 import { CanonicalWorkspaceRepository } from './domain/v2/repository'
 import { commitDomainPlan } from './domain/v2/domainCommit'
-import { buildReviewPlan, pendingEvents, reviewDraft, reviewPlanInput, reviewTask, setTaskSelection, toggleReviewMaterial } from './recognition/reviewState'
+import { buildReviewPlan, pendingEvents, setEventDisposition, reviewDraft, reviewPlanInput, reviewTask, setTaskSelection, toggleReviewMaterial } from './recognition/reviewState'
 import { reviewTaskTimePoints } from './recognition/reviewSelection'
 import { isReviewPlaceholder, mergeReviewIssue, mergeReviewItems, splitReviewIssue, splitReviewItem } from './recognition/reviewStructure'
 import { updateReviewItem } from './recognition/reviewEdits'
@@ -61,7 +61,7 @@ async function loadReviewWorkspace() {
   return {
     ...view,
     tasks: view.tasks.map(task => reviewTask(task, taskRecords.get(task.id))),
-    drafts: view.drafts.map(draft => reviewDraft(draft, records.get(draft.id))),
+    drafts: view.drafts.map(draft => reviewDraft(draft, records.get(draft.id), view.recognitionFeedback, view.events)),
   }
 }
 
@@ -108,7 +108,7 @@ function App() {
   const pendingReviewCount = drafts.reduce(
     (count, draft) => draft.workflowStatus === 'archived' ? count : count
       + draft.items.filter((item) => item.status === '待确认').length
-      + pendingEvents(draft, events).length,
+      + pendingEvents(draft, events, recognitionFeedback).length,
     0,
   )
   const selectedDraftSource = selectedDraft
@@ -495,6 +495,20 @@ function App() {
     }])
   }
 
+  const handleEventDisposition = (draftId: string, eventId: string, decision: 'ignored' | 'restored') => {
+    if (submitting.current) return
+    const draft = drafts.find(candidate => candidate.id === draftId)
+    if (!draft) return
+    const changed = setEventDisposition(draft, events, recognitionFeedback, eventId, decision)
+    if (changed.error) return setNotice({ text: changed.error })
+    const feedback = changed.feedback
+    if (!feedback) return
+    setDrafts(current => current.map(item => item.id === draftId ? changed.draft : item))
+    setRecognitionFeedback(current => [...current, feedback])
+    setNotice(null)
+    if (decision === 'restored') setSelectedDraftId(draftId)
+  }
+
   const handleToggleRecognitionEntity = (draftId: string, kind: 'event' | 'material' | 'timePoint', tempId: string, selected: boolean) => {
     setDrafts((current) => current.map((draft) => {
       if (draft.id !== draftId || !draft.recognitionResult) return draft
@@ -556,7 +570,7 @@ function App() {
       for (const id of new Set(ids)) {
         const draft = drafts.find(candidate => candidate.id === id)
         if (!draft?.recognitionResult || draft.workflowStatus === 'archived') continue
-        const review = reviewPlanInput(draft, events, itemId)
+        const review = reviewPlanInput(draft, events, itemId, recognitionFeedback)
         const selection = review.selection
         if (!selection || (!selection.taskTempIds.length && !selection.eventTempIds.length)) {
           error = review.error || '请先选择任务或活动。'
@@ -686,6 +700,8 @@ function App() {
         )
       case 'inbox':
         return <InboxPage
+          feedback={recognitionFeedback}
+          onRestoreEvent={(draftId, eventId) => handleEventDisposition(draftId, eventId, 'restored')}
           drafts={drafts}
           sources={sources}
           onOpenDraft={setSelectedDraftId}
@@ -825,6 +841,8 @@ function App() {
         <DraftReviewPanel
           draft={selectedDraft}
           savedEvents={events}
+          feedback={recognitionFeedback}
+          onEventDecision={(eventId, decision) => handleEventDisposition(selectedDraft.id, eventId, decision)}
           confirming={confirming}
           notice={notice}
           onDismissNotice={() => setNotice(null)}

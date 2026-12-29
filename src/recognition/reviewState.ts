@@ -1,4 +1,6 @@
 import { buildDomainCommitPlan, type DomainCommitSelection } from '../domain/v2/domainCommit'
+import { pendingEvents } from './eventDisposition'
+export { ignoredEvents, pendingEvents, setEventDisposition } from './eventDisposition'
 import { setReviewMaterial } from './reviewMaterials'
 export { setTaskSelection } from './reviewMaterials'
 import { manualEntryFields } from './manualEntry'
@@ -6,12 +8,14 @@ import { includeConfirmedPrerequisites, reviewDependencyIssues } from './reviewD
 import { isolatedReviewFacts } from './reviewShared'
 import { isReviewPlaceholder } from './reviewStructure'
 import type { ExtractionDraft as PersistedDraft, WorkspaceV8 } from '../domain/v2/types'
-import type { DraftItem, Event, ExtractionDraft, Task } from '../types'
+import type { DraftItem, Event, ExtractionDraft, RecognitionFeedbackRecord, Task } from '../types'
 import { isDeadline, reviewSelection, reviewTaskTimePoints, tasksOf } from './reviewSelection'
 
 // This adapter reads the original decision only for items without a saved user
 // choice. It never rebuilds independent v8 facts from the review form.
-export function reviewDraft(draft: ExtractionDraft, persisted?: PersistedDraft): ExtractionDraft {
+export function reviewDraft(
+  draft: ExtractionDraft, persisted?: PersistedDraft, feedback: RecognitionFeedbackRecord[] = [], savedEvents?: Event[],
+): ExtractionDraft {
   const result = draft.recognitionResult
   if (!result || !persisted || persisted.status === 'archived') return draft
   const recorded = persisted.legacyData?.v7Record
@@ -35,11 +39,12 @@ export function reviewDraft(draft: ExtractionDraft, persisted?: PersistedDraft):
       suggestion: { ...item.suggestion, ...(!choices.has(item.id) && manual), evidenceRefs: refs },
     }
   })
-  const pendingEvent = result.events.some(event => !persisted.acceptedEntityTempIds.includes(event.tempId))
+  const pendingEvent = pendingEvents(draft, savedEvents ?? [], feedback)
+    .some(event => savedEvents !== undefined || !persisted.acceptedEntityTempIds.includes(event.tempId))
   const pending = items.some(item => item.status === '待确认') || pendingEvent
   const accepted = persisted.acceptedEntityTempIds.length > 0
   const status = pending ? (accepted ? '部分确认' : '待确认')
-    : accepted ? '已确认' : items.length ? '已拒绝' : draft.status
+    : accepted ? '已确认' : items.length || result.events.length ? '已拒绝' : draft.status
   return { ...draft, items, status }
 }
 
@@ -57,12 +62,6 @@ export function reviewTask(task: Task, saved?: WorkspaceV8['tasks'][number]): Ta
   if (priority === 'urgent' || priority === 'high') return { ...task, priority: '高' }
   if (priority === 'low') return { ...task, priority: '低' }
   return task
-}
-
-export function pendingEvents(draft: ExtractionDraft, events: Event[]) {
-  // Event IDs follow the stable domain-commit ID contract, not the event title.
-  return draft.recognitionResult?.events.filter(event =>
-    !events.some(saved => saved.id === 'event:' + draft.id + ':' + event.tempId)) ?? []
 }
 
 export function materialChoices(draft: ExtractionDraft, taskId: string) {
@@ -86,12 +85,14 @@ export function toggleReviewMaterial(draft: ExtractionDraft, tempId: string, sel
     : setReviewMaterial(current, option.tempId, false, now), changed)
 }
 
-export function reviewPlanInput(draft: ExtractionDraft, events: Event[], itemId?: string) {
+export function reviewPlanInput(
+  draft: ExtractionDraft, events: Event[], itemId?: string, feedback: RecognitionFeedbackRecord[] = [],
+) {
   const result = draft.recognitionResult
   if (!result) return { error: '当前草稿还没有可用的识别结果。' }
   const items = itemId ? draft.items.filter(item => item.id === itemId) : draft.items
   const wanted = items.filter(item => item.status === '待确认' && item.selected !== false)
-  const remaining = pendingEvents(draft, events)
+  const remaining = pendingEvents(draft, events, feedback)
   const selection = reviewSelection({ ...result, events: remaining }, items, itemId ? 'single' : 'batch')
   selection.rejectedTempIds = draft.items.filter(item => item.status === '已拒绝').map(item => item.suggestion.id)
   if (itemId && !wanted.length) return { error: '请先勾选需要加入的任务。' }

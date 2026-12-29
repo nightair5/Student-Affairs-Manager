@@ -3,6 +3,7 @@ import type { RecognitionInput } from './pipeline'
 import type { RecognitionResult, TaskSuggestionV2 } from './types'
 import { addExternalTiming } from './externalTiming'
 import { deadlineType } from './localActions'
+import { timeQuestion } from './uncertainFacts'
 import { scopeNotice } from './noticeScope'
 
 /** Build every relationship from the same scoped action. Never import guessed dates
@@ -42,6 +43,12 @@ export function localGraph(input: RecognitionInput) {
       ambiguities.push({ id: 'ambiguity-' + (ambiguities.length + 1), field: '适用对象',
         message: '请核对是否适用：' + action.quote.slice(0, 200), options: [], evidenceIds })
     }
+    if (action.previousDates?.length) {
+      const field = isEvent ? '原活动时间' : '原截止时间'
+      const current = action.times.length === 1 && !action.times[0].needsConfirmation ? '请核对新时间“' + action.times[0].rawText + '”' : '新时间待确认'
+      ambiguities.push({ id: 'ambiguity-' + (ambiguities.length + 1), field, options: [], evidenceIds,
+        message: '“' + action.title + '”的时间已更正，' + field + '“' + action.previousDates.join('、').slice(0, 180) + '”不再生效，' + current + '。' })
+    }
     const itemMaterials = action.materials.slice(0, Math.min(20, 60 - materials.length)).map((item, index) => ({
       tempId: 'material-' + (materials.length + index + 1), name: item.name, required: !item.conditional,
       formatRequirements: [...new Set(item.format)].slice(0, 10), namingRequirements: item.naming ?? [], quantity: null, submissionChannel: null,
@@ -64,6 +71,7 @@ export function localGraph(input: RecognitionInput) {
     for (const [index, time] of mentions.entries()) {
       const tempId = 'time-' + (timePoints.length + 1)
       const needsConfirmation = conflict || time.needsConfirmation
+      const timeEvidence = time.calendarEvidence ? [...new Set([...evidenceIds, cite(time.calendarEvidence)])] : evidenceIds
       timePointTempIds.push(tempId)
       timePoints.push({
         tempId, type: isEvent && index === 1 && range ? 'event_end' : deadlineType(action),
@@ -71,15 +79,16 @@ export function localGraph(input: RecognitionInput) {
         precision: time.precision, isAllDay: time.isAllDay, timezone: input.timezone,
         needsConfirmation, selected: !needsConfirmation, relatedTaskTempIds: isEvent ? [] : [taskId],
         relatedMaterialTempIds: materialTempIds,
-        evidenceIds: time.calendarEvidence ? [...new Set([...evidenceIds, cite(time.calendarEvidence)])] : evidenceIds,
+        evidenceIds: timeEvidence,
         confidence: needsConfirmation ? 0.4 : 0.9,
       })
-      if (needsConfirmation) ambiguities.push({
-        id: 'ambiguity-' + (ambiguities.length + 1), field: action.title + (isEvent ? '时间' : '截止时间'),
-        message: '请核对“' + time.rawText + '”的具体日期和时间', options: [], evidenceIds,
-      })
+      if (needsConfirmation) timeQuestion(time, action.title, isEvent, timeEvidence, ambiguities)
     }
     if (isEvent) {
+      if (action.venueNote) ambiguities.push({
+        id: 'ambiguity-' + (ambiguities.length + 1), field: '活动地点', options: [],
+        message: '“' + action.title + '”的地点待通知，请留意后续安排。', evidenceIds: [...evidenceIds, cite(action.venueNote)],
+      })
       events.push({
         tempId: 'event-' + (events.length + 1), title: action.title, description: action.quote.slice(0, 500),
         location: action.location ?? null, evidenceIds, startTimePointTempId: timePointTempIds[0] ?? null,

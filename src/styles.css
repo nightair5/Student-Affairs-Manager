@@ -7294,6 +7294,29 @@ fieldset.review-body {
   padding: 10px 0;
 }
 
+.ignored-events article {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  overflow-wrap: anywhere;
+}
+
+.ignored-events article + article {
+  border-top: 1px solid var(--border, #d8ded8);
+}
+
+details.ignored-events {
+  margin-top: 18px;
+}
+
+.event-ignore {
+  grid-column: 1 / -1;
+  justify-self: start;
+  min-height: 40px;
+}
+
 .review-event-time {
   grid-column: 1 / -1;
   min-width: 0;
