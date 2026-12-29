@@ -42,7 +42,8 @@ function refersTo(item: ScopedAction, rawTarget: string) {
 /** Called only for a comma-adjacent background clause. This affects the
  * current extraction only, before any task or event ids are allocated. */
 export function withdrawal(
-  group: ScopedAction[], text: string, dates: LocalTimeMatch[], quote: string, removed: Set<ScopedAction>, meeting?: ScopedAction,
+  group: ScopedAction[], text: string, dates: LocalTimeMatch[], quote: string, removed: Set<ScopedAction>,
+  meeting?: ScopedAction, sharesCarry = false,
 ): WithdrawalNote | undefined {
   if (!group.length || quote.length > 500) return
   const question = /[？?]$/u.test(quote) || /是否(?:已经|已)?(?:取消|作废|撤销)|(?:取消|作废|撤销)了?[吗么]$/u.test(text)
@@ -63,7 +64,10 @@ export function withdrawal(
     return dateChange || refersTo(item, subject)
   })
   const last = group[group.length - 1]
+  // A named cancellation can still refer to the meeting if the item is
+  // needed for a different occasion. Only remove genuinely shared duties.
   const linked = meeting && candidates.includes(meeting)
+    && (sharesCarry || /^(?:本次|该)?(?:会议|开会|班会|例会)$/u.test(target))
   if (!candidates.length || !linked && !candidates.includes(last)) return
   if (question) {
     for (const candidate of candidates) candidate.reviewWithdrawal = true
@@ -88,7 +92,7 @@ export function withdrawal(
     return { quote, message: '“' + title + '”的原时间已作废，新时间待确认。' }
   }
   removed.add(item)
-  if (linked) {
+  if (linked && sharesCarry) {
     const when = item.times[0]?.rawText
     const name = (when ? when + '的' : '') + (title === '开会' ? '会议' : title)
     return { quote, message: name + '已取消，参会和携带物品的要求已从本次建议中移除。已确认的事项保持不变。' }

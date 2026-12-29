@@ -64,8 +64,8 @@ function continuedMeeting(label: string, part: string, time: LocalTimeMatch) {
 
 export function linkedMeeting(event: LocalAction, task: LocalAction, line: string, inline: boolean) {
   return meeting.test(event.object.replace(/^(?:参加|出席)/u, ''))
-    && (inline || /^(?:请|须|需|要|应|务必|记得)*(?:携带|带)/u.test(line)
-      && !/(?:另一次|下次|另一场|其他|活动的|会议的|培训的|答辩的|比赛的)/u.test(task.object))
+    && (inline || /^(?:请|须|需|要|应|务必|记得)*(?:携带|带)/u.test(line))
+    && !/(?:另一次|下次|另一场|其他|活动的|会议的|培训的|答辩的|比赛的)/u.test(task.object)
 }
 
 /** A meeting can be updated by a named clause even if a carry instruction

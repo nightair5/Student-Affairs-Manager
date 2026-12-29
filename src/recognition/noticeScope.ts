@@ -11,7 +11,7 @@ import { withdrawal, type WithdrawalNote } from './withdrawn'
 import { dailyHeadingScope } from './uncertainFacts'
 import { attachAttribute, holdForReview, inlineAttribute, pendingAttribute, pendingEvent, tentativeClock } from './timingNotes'
 import { changeAdjacentMeeting, correctionClauses, effectiveDates, implicitDeadline, linkedMeeting } from './dateCorrection'
-import { carriedItems, linkedClauses, readLinkedAction } from './linkedActions'
+import { carriedItems, choiceSuffix, linkedClauses, optionalCarry, readLinkedAction } from './linkedActions'
 import { completedStatement, scopedSubmission, submissionAudience, candidateAudience, conditionPattern, isPremise, isBackground, optionalPattern, readAction, type LocalAction } from './localActions'
 import { applicationAt } from './applicationScope'
 import { detachedDeadline, extractLocalTimes, type LocalTimeMatch } from './localTime'
@@ -56,10 +56,10 @@ const artifact = /表(?:单)?|单|证(?:书|明)?|报告|说明|稿|文稿|文�
 const submission = /^(?:提交|上传|填写|打印|下载|交付|附|递交|交|报送|制作|撰写|携带|出示|带|带来|带上|领取|发送|上交|补交)$/u
 const conjunction = /(?<=.)并(?:且|同时)?(?=(?:另|请|于|在|按|把|将|提交|上传|交|发送|参加|回复|确认|报告|准备|携|带|签到|完成|附(?!件)))/gu
 
-function attachments(object: string, quote: string, conditional: boolean, explicitList = false): Attachment[] {
-  const cleaned = object.replace(/[（(]?(?:二选一|三选一|任选其一|任选一项|任选一种)[）)]?$/u, '')
+function attachments(object: string, quote: string, conditional: boolean, explicitList = false, carry = false): Attachment[] {
+  const cleaned = object.replace(choiceSuffix, '')
   const alternatives = cleaned.split(/或者|或/u)
-  const differentMaterials = alternatives.length > 1 && alternatives.every(name => artifact.test(name))
+  const differentMaterials = alternatives.length > 1 && (carry || alternatives.every(name => artifact.test(name)))
   const parts = differentMaterials ? alternatives : cleaned.split(/[、和及与]/u)
   const choose = differentMaterials || cleaned !== object && parts.length > 1
   return parts.flatMap(part => {
@@ -69,7 +69,7 @@ function attachments(object: string, quote: string, conditional: boolean, explic
       .replace(/(?:各一份|均须提供|都要一份|缺一不可|都要有|为可选材料|可选|不作强制要求|由申请人自愿附上|有就放|是办理所需|一式\d+份|格式|等材料)$/u, '')
       .replace(/(?:PDF|DOCX?|A[0-5]|竖版|横版)/giu, '').replace(/(?:交至|发至|上传至|到系统|至平台|至邮箱|至指定).*/u, '')
       .replace(/^\d+(?:字|分钟|页)/u, '').trim()
-    if (!name || name.length > 50 || /^(?:材料|附件|格式|文件|电子版|参加|报名|签到|是否参加|至.*|需.*)$/u.test(name) || !explicitList && !artifact.test(name)) return []
+    if (!name || name.length > 50 || /^(?:材料|附件|格式|文件|电子版|参加|报名|签到|是否参加|至.*|需.*)$/u.test(name) || !explicitList && !carry && !artifact.test(name)) return []
     return [{ name, quote, conditional: conditional || choose, choice: choose && !conditional, format }]
   })
 }
@@ -340,8 +340,9 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     if (isBackground(text)) {
       if (previous && /^[，,]$/u.test(piece.breakBefore) && lastEnd === piece.start - piece.breakBefore.length) {
         const end = piece.end + (/^[？?]$/u.test(source[piece.end]) ? 1 : 0)
-        const meeting = carriedMeetings.get(previous)
-        const note = withdrawal(items.slice(sentenceAt), text, active, source.slice(sentenceStart, end).trim(), removed, meeting)
+        const linked = carriedMeetings.get(previous)
+        const meeting = linked ?? (carrying?.task === previous ? carrying.event : undefined)
+        const note = withdrawal(items.slice(sentenceAt), text, active, source.slice(sentenceStart, end).trim(), removed, meeting, !!linked)
         if (meeting && removed.has(meeting)) priorDate = undefined
         if (note) notes.push(note)
       }
@@ -413,7 +414,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     }
     const linked = !!piece.linked && lastEnd === piece.start - piece.breakBefore.length
     const joined = !actor.reset && (linked || /并/u.test(piece.breakBefore))
-    const optional = optionalPattern.test(quote.replace(/二选一|三选一|任选其一|任选一项|任选一种/gu, '')) || !!((joined || ordered) && previous?.optional)
+    const permission = previous?.kind === 'event' && !hardBreak && optionalCarry((linked ? piece.breakBefore : '') + line)
+    const optional = permission || optionalPattern.test(quote.replace(/二选一|三选一|任选其一|任选一项|任选一种/gu, '')) || !!((joined || ordered) && previous?.optional)
     const conditional = !!stage?.audience || !!meeting?.restricted || actor.role === 'restricted' || addressed || !!piece.response || !!piece.checkAttendance || conditionStart !== undefined || conditionPattern.test(text) || !!((joined || ordered) && previous?.conditional)
     // A final parenthesis on a joined attachment qualifies the preceding
     // action. A separately timed upload must keep its own action and deadline.
@@ -533,7 +535,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       if (!piece.reply && !application && !bound && !listWithDeadline.length && !pendingDelivery && (submission.test(action.verb) || artifact.test(action.object))) {
         // “提交作业” names a deliverable. A reception window alone names a procedure.
         const assignment = !action.inferred && submission.test(action.verb) && action.object.endsWith('作业')
-        item.materials.push(...attachments(action.object, quote, false, assignment || inMeeting && carriedItems(action)))
+        item.materials.push(...attachments(action.object, quote, false, assignment, inMeeting && carriedItems(action)))
       }
     }
     const inheritsWindow = previous && !removed.has(previous) && lastEnd === piece.start - piece.breakBefore.length
