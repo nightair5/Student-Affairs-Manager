@@ -1,24 +1,28 @@
 import { AlertTriangle, Check, CheckCheck, Clock3, FileText, FolderTree, ListChecks, PencilLine, ShieldCheck, Trash2, X } from 'lucide-react'
 import { useId, useRef, useState } from 'react'
-import { daySchedule, reviewTimeReasons } from '../recognition/daySchedule'
+import { applyDaySchedule, daySchedule, reviewTimeReasons } from '../recognition/daySchedule'
 import { DayScheduleEditor } from './DayScheduleEditor'
 import { pendingVenueNote, remainingWarnings } from '../recognition/reviewWarnings'
 import { reviewAudience } from '../recognition/reviewAudience'
 import { previewTentativeTime } from '../recognition/tentativeTime'
+import { applyReplyDeadline } from '../recognition/replyDeadline'
 import { ReplyDeadlineEditor } from './ReplyDeadlineEditor'
 import { useDialogFocusTrap } from '../lib/useDialogFocusTrap'
 import type { DraftItem, Event, ExtractionDraft, InferenceLevel, ParsedSuggestion, Project, RecognitionFeedbackRecord, Source, TaskCategory } from '../types'
 import { instantToWallClock, isDateOnly, parseBusinessDateTime, resolveWorkspaceTimeZone } from '../lib/timeSemantics'
+import { updateEventTime } from '../recognition/reviewEventTime'
 import { reviewDependencyIssues } from '../recognition/reviewDependencies'
 import { ignoredEvents, materialChoices, pendingEvents, reviewPlanInput } from '../recognition/reviewState'
 import type { TimePointSuggestionV2 } from '../recognition/types'
 
-interface DraftReviewPanelProps {
+import { draftItemActions, type DraftItemBindings } from './draftItemActions'
+
+interface DraftReviewPanelProps extends DraftItemBindings {
   feedback: RecognitionFeedbackRecord[]
   onEventDecision: (eventId: string, decision: 'ignored' | 'restored') => void
-  onApplyDaySchedule: (yearMonth: string) => void
-  onApplyReplyDeadline: (itemId: string, releasedAt: string) => void
-  onEventTime: (eventId: string, endpoint: 'start' | 'end', value: string) => void
+  onApplyDaySchedule: (changed: ReturnType<typeof applyDaySchedule>) => void
+  onApplyReplyDeadline: (changed: ReturnType<typeof applyReplyDeadline>) => void
+  onEventTime: (changed: ReturnType<typeof updateEventTime>) => void
   onClearDependency: (itemId: string, dependencyId: string) => void
   savedEvents: Event[]
   confirming: boolean
@@ -28,9 +32,7 @@ interface DraftReviewPanelProps {
   source: Source | null
   onArchive: () => void
   onClose: () => void
-  onUpdate: (itemId: string, patch: Partial<DraftItem['suggestion']>) => void
   onConfirm: (itemId: string) => void
-  onReject: (itemId: string) => void
   onConfirmAll: () => void
   projectWillCreate: boolean
   projects: Project[]
@@ -39,8 +41,6 @@ interface DraftReviewPanelProps {
   onMoveTask: (taskTempId: string, milestoneTempId: string) => void
   onToggleRecognitionEntity: (kind: 'event' | 'material' | 'timePoint', tempId: string, selected: boolean) => void
   onToggleTaskSelected: (itemId: string, selected: boolean) => void
-  onSplitTask: (itemId: string) => void
-  onMergeTask: (sourceItemId: string, targetItemId: string) => void
 }
 
 const categories: TaskCategory[] = ['比赛', '保研', '课程', '老师任务', '其他']
@@ -71,11 +71,15 @@ const inferenceLabels: Record<InferenceLevel, string> = {
   optional_suggestion: '可选建议',
 }
 
+type EventTimeEdit = (eventId: string, endpoint: 'start' | 'end', value: string) => void
+
 function EventTimeFields({ eventId, start, end, onEventTime, confirming }: {
   eventId: string
   start?: TimePointSuggestionV2
   end?: TimePointSuggestionV2
-} & Pick<DraftReviewPanelProps, 'onEventTime' | 'confirming'>) {
+  onEventTime: EventTimeEdit
+  confirming: boolean
+}) {
   const [expanded, setExpanded] = useState(!start?.normalizedValue || !!start.needsConfirmation || !!end?.needsConfirmation)
   const zone = resolveWorkspaceTimeZone(start?.timezone ?? end?.timezone)
   return <details className="review-event-time" open={expanded} onToggle={e => setExpanded(e.currentTarget.open)}>
@@ -95,7 +99,8 @@ function EventTimeFields({ eventId, start, end, onEventTime, confirming }: {
   </details>
 }
 
-export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDeadline, feedback, onEventDecision, onEventTime, onClearDependency, savedEvents, confirming, notice, onDismissNotice, draft, source, onClose, onUpdate, onConfirm, onReject, onConfirmAll, projectWillCreate, projects, onProjectChoice, onKeepExplicit, onMoveTask, onToggleRecognitionEntity, onToggleTaskSelected, onSplitTask, onMergeTask }: DraftReviewPanelProps) {
+export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDeadline, feedback, onEventDecision, onEventTime, onClearDependency, savedEvents, confirming, notice, onDismissNotice, draft, source, onClose, onEditItem, onConfirm, onItemNotice, onConfirmAll, projectWillCreate, projects, onProjectChoice, onKeepExplicit, onMoveTask, onToggleRecognitionEntity, onToggleTaskSelected }: DraftReviewPanelProps) {
+  const { onUpdate, onReject, onSplitTask, onMergeTask } = draftItemActions(draft, onEditItem, onItemNotice)
   const titleId = useId()
   const panelRef = useRef<HTMLElement>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -125,6 +130,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
     || remainingEvents.some(event => [event.startTimePointTempId, event.endTimePointTempId].includes(point.tempId))) ?? []
   const scheduleSource = source?.rawText ?? source?.content ?? ''
   const schedule = daySchedule(draft, scheduleSource)
+  const editEventTime: EventTimeEdit = (id, endpoint, value) => onEventTime(updateEventTime(draft, savedEvents, id, endpoint, value))
   const missingScheduleTime = schedule?.items.some(item => error?.includes('“' + item.title + '”的截止时间'))
   const taskMeta = new Map(recognition
     ? [
@@ -227,7 +233,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
           </div>)}
           {schedule && <DayScheduleEditor
             key={draft.id} draft={draft} schedule={schedule} sourceText={scheduleSource}
-            confirming={confirming} onApply={onApplyDaySchedule}
+            confirming={confirming} onApply={month => onApplyDaySchedule(applyDaySchedule(draft, scheduleSource, month))}
           />}
           {issues.filter(issue => issue.clearable || issue.message !== error).map(issue => <div key={issue.itemId + ':' + issue.dependencyTempId} className="recognition-conflicts">
             <p>{issue.message}</p>
@@ -268,7 +274,9 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
           {recognition && pendingPoints.length ? <section className="recognition-entity-list">
             <h3>时间节点</h3>
             {pendingPoints.some(point => point.type === 'result_announcement' && !point.normalizedValue) &&
-              pending.map(item => <ReplyDeadlineEditor key={item.id} item={item} draft={draft} onApply={onApplyReplyDeadline} />)}
+              pending.map(item => <ReplyDeadlineEditor key={item.id} item={item} draft={draft}
+                onApply={(id, releasedAt) => onApplyReplyDeadline(applyReplyDeadline(draft, id, releasedAt))}
+              />)}
             {pendingPoints.map(point => {
               const matches = pending.filter(item => point.relatedTaskTempIds.includes(item.suggestion.id))
               const owners = remainingEvents.filter(event => [event.startTimePointTempId, event.endTimePointTempId].includes(point.tempId))
@@ -293,7 +301,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
                   <button type="button" className="text-button" onClick={() => setActiveEvidence(preview.quote)}>定位时间依据</button>
                   <button type="button" className="text-button" disabled={confirming}
                     onClick={() => preview.kind === 'event'
-                      ? onEventTime(preview.eventId, preview.endpoint, preview.value)
+                      ? editEventTime(preview.eventId, preview.endpoint, preview.value)
                       : onUpdate(preview.itemId, { deadline: preview.value })}>已核实，采用 {label}（{preview.timezone}）</button>
                 </div>
               }
@@ -317,7 +325,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
               </label>
               <span>{inferenceLabels[event.inferenceLevel]}</span><p>{event.description}</p>
               {reviewAudience(recognition, event.evidenceIds) && <p className="review-next">{reviewAudience(recognition, event.evidenceIds)}</p>}
-              <EventTimeFields eventId={event.tempId} onEventTime={onEventTime} confirming={confirming}
+              <EventTimeFields eventId={event.tempId} onEventTime={editEventTime} confirming={confirming}
                 start={recognition?.timePoints.find(point => point.tempId === event.startTimePointTempId)}
                 end={recognition?.timePoints.find(point => point.tempId === event.endTimePointTempId)} />
               <button type="button" className="text-button event-ignore" aria-label={'忽略活动 ' + event.title}
@@ -357,15 +365,13 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
   </div>
 }
 
-interface DraftItemReviewProps {
+interface DraftItemReviewProps extends ReturnType<typeof draftItemActions> {
   index: number
   item: DraftItem
   editing: boolean
   confirming: boolean
   onToggleEdit: () => void
-  onUpdate: DraftReviewPanelProps['onUpdate']
   onConfirm: DraftReviewPanelProps['onConfirm']
-  onReject: DraftReviewPanelProps['onReject']
   onToggleSelected: (selected: boolean) => void
   onFocusEvidence: (quote: string) => void
   condition?: string
@@ -375,8 +381,6 @@ interface DraftItemReviewProps {
   milestoneTempId?: string
   onMoveTask: DraftReviewPanelProps['onMoveTask']
   mergeTargets: Array<{ id: string; title: string }>
-  onSplitTask: DraftReviewPanelProps['onSplitTask']
-  onMergeTask: DraftReviewPanelProps['onMergeTask']
 }
 
 function DraftItemReview({ index, item, editing, confirming, onToggleEdit, onUpdate, onConfirm, onReject, onToggleSelected, onFocusEvidence, condition, prerequisites, inferenceLevel, milestones, milestoneTempId, onMoveTask, mergeTargets, onSplitTask, onMergeTask }: DraftItemReviewProps) {

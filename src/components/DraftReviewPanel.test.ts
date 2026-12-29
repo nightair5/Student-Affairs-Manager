@@ -32,9 +32,9 @@ function view(content: string, selected: boolean[], timeSelection?: boolean,
   const props: ComponentProps<typeof DraftReviewPanel> = {
     feedback, onApplyDaySchedule: noop, onApplyReplyDeadline: noop, onEventTime: noop, onClearDependency: noop,
     savedEvents: [], confirming: false, notice: null, onDismissNotice: noop, draft, source: null,
-    onArchive: noop, onClose: noop, onUpdate: noop, onConfirm: noop, onReject: noop, onConfirmAll: noop,
+    onArchive: noop, onClose: noop, onEditItem: noop, onConfirm: noop, onItemNotice: noop, onConfirmAll: noop,
     projectWillCreate: false, projects: [], onProjectChoice: noop, onKeepExplicit: noop, onMoveTask: noop,
-    onEventDecision: noop, onToggleRecognitionEntity: noop, onToggleTaskSelected: noop, onSplitTask: noop, onMergeTask: noop,
+    onEventDecision: noop, onToggleRecognitionEntity: noop, onToggleTaskSelected: noop,
   }
   const snapshot = structuredClone(draft)
   const html = renderToStaticMarkup(createElement(DraftReviewPanel, props))

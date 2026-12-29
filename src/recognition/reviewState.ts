@@ -7,10 +7,9 @@ import { manualEntryFields } from './manualEntry'
 import { includeConfirmedPrerequisites, reviewDependencyIssues } from './reviewDependencies'
 import { reviewMilestones } from './reviewMilestones'
 import { isolatedReviewFacts } from './reviewShared'
-import { isReviewPlaceholder } from './reviewStructure'
 import type { ExtractionDraft as PersistedDraft, WorkspaceV8 } from '../domain/v2/types'
 import type { DraftItem, Event, ExtractionDraft, RecognitionFeedbackRecord, Task } from '../types'
-import { isDeadline, reviewSelection, reviewTaskTimePoints, tasksOf } from './reviewSelection'
+import { isDeadline, isReviewPlaceholder, reviewSelection, reviewTaskTimePoints, tasksOf } from './reviewSelection'
 
 // This adapter reads the original decision only for items without a saved user
 // choice. It never rebuilds independent v8 facts from the review form.

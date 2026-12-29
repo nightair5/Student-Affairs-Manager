@@ -18,9 +18,6 @@ import { ProxyDeepSeekExtractionService } from './lib/deepseekExtraction'
 import { createReviewPersistence } from './lib/reviewPersistence'
 import { createReviewWrites } from './lib/reviewWrites'
 import { changeReviewArchive } from './recognition/reviewArchive'
-import { applyDaySchedule } from './recognition/daySchedule'
-import { applyReplyDeadline } from './recognition/replyDeadline'
-import { updateEventTime } from './recognition/reviewEventTime'
 import { clearReviewDependency } from './recognition/reviewDependencies'
 import { buildManualEntry } from './recognition/manualEntry'
 import { buildLocalRecognition } from './recognition/pipeline'
@@ -34,9 +31,7 @@ import { CanonicalWorkspaceRepository } from './domain/v2/repository'
 import { commitDomainPlan } from './domain/v2/domainCommit'
 import { buildReviewPlan, pendingEvents, setEventDisposition, reviewDraft, reviewPlanInput, reviewTask, setTaskSelection, toggleReviewMaterial } from './recognition/reviewState'
 import { reviewTaskTimePoints } from './recognition/reviewSelection'
-import { isReviewPlaceholder, mergeReviewIssue, mergeReviewItems, splitReviewIssue, splitReviewItem } from './recognition/reviewStructure'
 import { confirmedContext } from './recognition/confirmedContext'
-import { updateReviewItem } from './recognition/reviewEdits'
 import {
   createManualMilestone,
   createIntegrationState,
@@ -44,7 +39,7 @@ import {
   syncTaskMilestone,
   updateDraftItem,
 } from './lib/workspace'
-import type { CourseBlock, Event, ExtractionDraft, IntegrationState, KnowledgeSettings, MigrationRecord, PageId, ParsedSuggestion, Project, RecognitionFeedbackRecord, Source, Task, WorkPackage, WorkspaceData } from './types'
+import type { CourseBlock, Event, ExtractionDraft, IntegrationState, KnowledgeSettings, MigrationRecord, PageId, Project, RecognitionFeedbackRecord, Source, Task, WorkPackage, WorkspaceData } from './types'
 
 const DraftReviewPanel = lazy(() => import('./components/DraftReviewPanel').then(module => ({ default: module.DraftReviewPanel })))
 const IntakePanel = lazy(() => import('./components/IntakePanel').then(module => ({ default: module.IntakePanel })))
@@ -392,43 +387,6 @@ function App() {
     await handleIntakeInput({ sourceType: 'text', content })
   }
 
-  const handleUpdateDraft = (
-    draftId: string,
-    itemId: string,
-    patch: Partial<ParsedSuggestion>,
-    status?: '待确认' | '已确认' | '已拒绝',
-  ) => {
-    if (patch.materials && (patch.materials.length > 20 || patch.materials.some(name => name.length > 100))) {
-      setNotice({ text: '每个任务最多保留 20 项材料，每个名称不超过 100 字。' })
-      return
-    }
-    const draft = drafts.find(candidate => candidate.id === draftId)
-    const item = draft?.items.find(candidate => candidate.id === itemId)
-    if (!draft || !item) return
-    const changes = patch.title && (isReviewPlaceholder(item) || item.suggestion.nextAction === item.suggestion.title)
-      ? { nextAction: patch.title, ...patch } : patch
-    const now = new Date().toISOString()
-    const edited = updateReviewItem(draft, itemId, changes, status, now)
-    if (edited === draft && !status && Object.entries(changes).some(([field, value]) => item.suggestion[field as keyof ParsedSuggestion] !== value)) {
-      setNotice({ text: '修改超出识别建议的容量，当前内容已保留，请缩短后再试。' })
-      return
-    }
-    setDrafts(current => current.map(candidate =>
-      candidate.id === draftId ? updateReviewItem(candidate, itemId, changes, status, now) : candidate,
-    ))
-    if (Object.keys(patch).length > 0 || status === '已拒绝') {
-      const action = status === '已拒绝' ? 'rejected' : 'modified'
-      setRecognitionFeedback((current) => [...current, {
-        id: `feedback-${Date.now()}-${current.length}`,
-        draftId,
-        originalKind: `task:${itemId}`,
-        correctedKind: status === '已拒绝' ? 'rejected' : `fields:${Object.keys(patch).sort().join(',')}`,
-        action,
-        createdAt: new Date().toISOString(),
-      }])
-    }
-  }
-
   const handleProjectChoice = (draftId: string, value: string) => {
     setDrafts((current) => current.map((draft) => {
       if (draft.id !== draftId || !draft.recognitionResult) return draft
@@ -554,28 +512,6 @@ function App() {
   const handleToggleDraftItemSelection = (draftId: string, itemId: string, selected: boolean) => {
     setNotice(current => current?.selectionError ? null : current)
     setDrafts(current => current.map(draft => draft.id === draftId ? setTaskSelection(draft, itemId, selected) : draft))
-  }
-
-  const handleSplitDraftItem = (draftId: string, itemId: string) => {
-    const draft = drafts.find(item => item.id === draftId)
-    if (!draft) return
-    const issue = splitReviewIssue(draft, itemId)
-    if (issue) return setNotice({ text: issue })
-    const now = new Date().toISOString()
-    setDrafts(current => current.map(candidate => candidate.id === draftId ? splitReviewItem(candidate, itemId, now) : candidate))
-    setRecognitionFeedback((current) => [...current, { id: `feedback-${Date.now()}-${current.length}`, draftId, originalKind: `task:${itemId}`, correctedKind: 'two_tasks', action: 'split', createdAt: new Date().toISOString() }])
-    setNotice({ text: '已拆成两条待确认任务，请分别核对标题、时间和材料。' })
-  }
-
-  const handleMergeDraftItems = (draftId: string, sourceItemId: string, targetItemId: string) => {
-    const draft = drafts.find(item => item.id === draftId)
-    if (!draft) return
-    const issue = mergeReviewIssue(draft, sourceItemId, targetItemId)
-    if (issue) return setNotice({ text: issue })
-    const now = new Date().toISOString()
-    setDrafts(current => current.map(candidate => candidate.id === draftId ? mergeReviewItems(candidate, sourceItemId, targetItemId, now) : candidate))
-    setRecognitionFeedback((current) => [...current, { id: `feedback-${Date.now()}-${current.length}`, draftId, originalKind: `task:${sourceItemId}`, correctedKind: `task:${targetItemId}`, action: 'merged', createdAt: new Date().toISOString() }])
-    setNotice({ text: '已合并到目标建议；原建议保留为已拒绝记录，可追溯。' })
   }
 
   const confirmDrafts = async (ids: string[], itemId?: string) => {
@@ -892,9 +828,7 @@ function App() {
           source={selectedDraftSource}
           onArchive={() => void handleArchiveDrafts([selectedDraft.id])}
           onClose={() => { if (!submitting.current) setSelectedDraftId(null) }}
-          onApplyDaySchedule={month => {
-            const original = selectedDraftSource?.rawText ?? selectedDraftSource?.content ?? ''
-            const changed = applyDaySchedule(selectedDraft, original, month)
+          onApplyDaySchedule={changed => {
             if (changed.error) return setNotice({ text: changed.error })
             const feedback = changed.feedback
             if (!feedback) return
@@ -902,8 +836,7 @@ function App() {
             setRecognitionFeedback(current => [...current, feedback])
             setNotice({ text: '已填入这组日期。可继续编辑，确认后才会加入任务。' })
           }}
-          onApplyReplyDeadline={(id, releasedAt) => {
-            const changed = applyReplyDeadline(selectedDraft, id, releasedAt)
+          onApplyReplyDeadline={changed => {
             if (changed.error) return setNotice({ text: changed.error })
             const feedback = changed.feedback
             if (!feedback) return
@@ -911,8 +844,7 @@ function App() {
             setRecognitionFeedback(current => [...current, feedback])
             setNotice({ text: '已填入回复截止时间。可继续编辑，确认后才会加入任务。' })
           }}
-          onEventTime={(id, endpoint, value) => {
-            const changed = updateEventTime(selectedDraft, events, id, endpoint, value)
+          onEventTime={changed => {
             if (changed.error) return setNotice({ text: changed.error })
             const feedback = changed.feedback
             if (!feedback) return
@@ -927,12 +859,15 @@ function App() {
             if (feedback) setRecognitionFeedback(current => [...current, feedback])
             setNotice({ text: '已解除这条无效关联，草稿中保留了修改记录。' })
           }}
-          onUpdate={(itemId, patch) => handleUpdateDraft(selectedDraft.id, itemId, patch)}
-          onConfirm={(itemId) => void confirmDrafts([selectedDraft.id], itemId)}
-          onReject={(itemId) => {
-            handleUpdateDraft(selectedDraft.id, itemId, {}, '已拒绝')
-            setNotice({ text: '已拒绝该建议，不会创建任务。', undo: () => handleUpdateDraft(selectedDraft.id, itemId, {}, '待确认') })
+          onEditItem={(edit, feedback) => {
+            const draftId = selectedDraft.id
+            setDrafts(current => current.map(candidate => candidate.id === draftId ? edit(candidate) : candidate))
+            if (feedback) setRecognitionFeedback(current => [...current, {
+              id: `feedback-${Date.now()}-${current.length}`, draftId, ...feedback, createdAt: new Date().toISOString(),
+            }])
           }}
+          onItemNotice={setNotice}
+          onConfirm={(itemId) => void confirmDrafts([selectedDraft.id], itemId)}
           onConfirmAll={() => void confirmDrafts([selectedDraft.id])}
           projectWillCreate={selectedDraft.recognitionResult
             ? selectedDraft.recognitionResult.projectMatch.decision === 'new_project' && !projects.some(project => project.id === 'project:' + selectedDraft.id + ':suggested')
@@ -943,8 +878,6 @@ function App() {
           onMoveTask={(taskTempId, milestoneTempId) => handleMoveRecognizedTask(selectedDraft.id, taskTempId, milestoneTempId)}
           onToggleRecognitionEntity={(kind, tempId, selected) => handleToggleRecognitionEntity(selectedDraft.id, kind, tempId, selected)}
           onToggleTaskSelected={(itemId, selected) => handleToggleDraftItemSelection(selectedDraft.id, itemId, selected)}
-          onSplitTask={(itemId) => handleSplitDraftItem(selectedDraft.id, itemId)}
-          onMergeTask={(sourceItemId, targetItemId) => handleMergeDraftItems(selectedDraft.id, sourceItemId, targetItemId)}
         />
         </PanelLoadBoundary>
       )}

@@ -1,17 +1,14 @@
 import { updateDraftItem } from '../lib/workspace'
 import type { DraftItem, ExtractionDraft } from '../types'
 import { readAction } from './localActions'
-import { isDeadline, reviewTaskTimePoints, tasksOf } from './reviewSelection'
+import { isDeadline, isReviewPlaceholder, reviewPlaceholder, reviewTaskTimePoints, tasksOf } from './reviewSelection'
 import { isRecognitionResult } from './schema'
 import type { RecognitionResult, TaskSuggestionV2 } from './types'
 
-const placeholder = '补充步骤（请编辑）'
+export { isReviewPlaceholder } from './reviewSelection'
+
 const unavailable = '只能调整仍在待确认列表中的任务。'
 const tooLarge = '调整后超出单份通知的容量，请保留原建议并分开处理。'
-
-export function isReviewPlaceholder(item: DraftItem) {
-  return item.suggestion.title.trim() === placeholder
-}
 
 function locate(draft: ExtractionDraft, result: RecognitionResult, itemId: string) {
   if (draft.workflowStatus === 'archived') return
@@ -111,7 +108,7 @@ function prepareSplit(draft: ExtractionDraft, itemId: string, now: string): Extr
     }
   } else {
     Object.assign(second, {
-      title: placeholder, actionVerb: '补充', actionObject: '步骤（请编辑）', description: '',
+      title: reviewPlaceholder, actionVerb: '补充', actionObject: '步骤（请编辑）', description: '',
       selected: false, inferenceLevel: 'optional_suggestion', evidenceIds: [], completionCriteria: [],
     })
   }

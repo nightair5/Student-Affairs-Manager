@@ -3,6 +3,12 @@ import { isDateOnly, parseBusinessDateTime } from '../lib/timeSemantics'
 import type { DraftItem, ParsedSuggestion } from '../types'
 import type { RecognitionResult, TaskSuggestionV2, TimePointSuggestionV2 } from './types'
 
+export const reviewPlaceholder = '补充步骤（请编辑）'
+
+export function isReviewPlaceholder(item: DraftItem) {
+  return item.suggestion.title.trim() === reviewPlaceholder
+}
+
 export function tasksOf(result: RecognitionResult) {
   return [
     ...result.standaloneTasks,
