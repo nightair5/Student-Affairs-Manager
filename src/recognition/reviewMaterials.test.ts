@@ -169,6 +169,29 @@ describe('remembering explicit material selections in a review draft', () => {
   })
 })
 
+describe('分开确认省略提交动作的材料', () => {
+  it('首项不带入另一份材料的日期，恢复后明确选中第二项及其时间再提交', () => {
+    const { workspace, draft } = prepare('请提交报名表，成绩单截止4月20日。')
+    expect(draft.items.map(item => item.selected)).toEqual([true, false])
+    const partial = confirm(workspace)
+    expect(partial.tasks).toMatchObject([{ title: '提交报名表' }])
+    expect(partial.materials).toMatchObject([{ name: '报名表' }])
+    expect(partial.timePoints).toEqual([])
+    const restored = read(partial)
+    const second = restored.items.find(item => item.status === '待确认')!
+    expect(second.suggestion.title).toBe('提交成绩单')
+    const enabled = setTaskSelection(restored, second.id, true, later)
+    const date = enabled.recognitionResult!.timePoints[0]
+    expect(reviewPlanInput(enabled, [], second.id).deadlineChoiceId).toBe(date.tempId)
+    date.selected = true
+    const saved = confirm(save(partial, enabled), second.id)
+    expect(saved.tasks).toMatchObject([{ title: '提交报名表' }, { title: '提交成绩单' }])
+    expect(saved.materials).toMatchObject([{ name: '报名表' }, { name: '成绩单' }])
+    expect(saved.timePoints).toMatchObject([{ normalizedValue: '2026-04-20',
+      relatedTaskIds: [saved.tasks[1].id], relatedMaterialIds: [saved.materials[1].id] }])
+  })
+})
+
 describe('相同标题和截止时间的两份材料', () => {
   const content = '明天16点前在教务系统交报告，另于明天16点前在学院办公室交报告。'
   it.each([0, 1])('先确认第 %i 项，刷新后只保存各自渠道且重复操作不翻倍', first => {

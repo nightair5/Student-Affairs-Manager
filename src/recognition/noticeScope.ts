@@ -3,6 +3,7 @@ import { asksAboutDelivery, canRoute, deliveryAction, deliveryRoute, extraDelive
 import { stageClauses, type NoticeStage } from './stageClauses'
 import { allMustAttend, roleHeading, selectionSchedule } from './noticeActor'
 import { materialFields } from './materialFields'
+import { materialDeadline, unrelatedDeadline } from './materialDeadline'
 import { adjacentOptions, materialParts, noticeClause, voluntaryMaterial } from './materialGroups'
 import { deadlineBlocks } from './deadlineBlocks'
 import { actorContext, audienceText } from './actorContext'
@@ -57,6 +58,7 @@ export interface ScopedAction extends LocalAction {
 const adjunct = /(?:随(?:表|文|件|申请|材料|报名表)?(?:一并)?附(?:上|带)?|一并附(?:上)?|附带|另附|须附|需附|附上)(.+)$/u
 const listIntro = /(?:附件材料清单|所需材料|材料清单|附件材料|附件说明|交付物|交付内容|交付件|补录材料|材料|包括|须交|要用|含)(?:列明|包括|含|是|为|有|如下)?[：:]?(.*)$/u
 const artifact = /表(?:单)?|单|证(?:书|明)?|报告|说明|稿|文稿|文件|文档|录音|视频|PPT|幻灯片|记录|协议|问卷|图表|流程图|设计图|海报|卡|票据|复印件|链接|提纲|问题|授权书|简历|材料|名单|论文|代码|压缩包|综述|声明|摘要|件|成片|反思|方案|数据|作品|陈述|文书|同意书|函|照片|书|扫描版|信/iu
+const documentName = new RegExp('^(.*)(' + artifact.source + '|' + courseDocumentSuffix.source + ')(.*)$', 'iu')
 const courseDocument = new RegExp(courseDocumentSuffix.source + '$', 'u')
 const submission = /^(?:提交|上传|填写|打印|下载|交付|附|递交|交回|交|报送|制作|撰写|携带|出示|带|带来|带上|领取|发送|上交|补交)$/u
 const conjunction = /(?<=.)(?:并(?:且|同时)?|之后再|然后|后再|再|但是?)/gu
@@ -439,8 +441,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       conditionStart = undefined
       continue
     }
-    const extra = channel && extraDelivery(withoutTimes(body, allTimes), neighbor)
-    if (extra === null) {
+    const routed = channel && extraDelivery(withoutTimes(body, allTimes), neighbor)
+    if (routed === null) {
       notes.push({ field: '提交要求', quote: line, message: '通知要求另交一份，请核对要交的材料和渠道。' })
       conditionStart = undefined
       continue
@@ -565,7 +567,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const inMeeting = !hardBreak && (previous?.kind === 'event'
       || previous?.kind === 'task' && /^(?:携带|带|带上|出示)$/u.test(previous.verb) && items.length - sentenceAt >= 2 && items.at(-2)?.kind === 'event')
     function resolveAction(): LocalAction | null {
-      if (extra) return extra
+      if (routed) return routed
       if (piece.reply) return piece.reply
       if (piece.response) return piece.response.action
       const delayed = !active.length && pendingEvent(text, source, piece.end, inline?.timing)
@@ -583,7 +585,31 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
         ? readAction(pendingDelivery[1] + pending.map(m => m.name).join('、'), true)
         : readLinkedAction(text, !!active.length || !!previousDates.length, inMeeting, linked)
     }
-    const parsedAction = (active.length === 1 || previousDates.length ? implicitDeadline(text, !!piece.subjectText || !!previousDates.length) : null) ?? resolveAction()
+    const candidate = (active.length === 1 || previousDates.length ? implicitDeadline(text, !!piece.subjectText || !!previousDates.length) : null) ?? resolveAction()
+    const asksDeadline = /[？?]/u.test(source.charAt(piece.end)) || /(?:是否|能否|吗$)/u.test(text)
+    let field: ReturnType<typeof materialDeadline>
+    if (previous && active.length && !hardBreak && !routed && !bound && (!candidate || candidate.inferred)
+      && !previousDates.length && !piece.subjectText) {
+      const adjacent = !!neighbor && !conditional && !optional && !channel && !inline && !asksDeadline
+      field = materialDeadline(previous, body, active, adjacent, documentName)
+      if (!field && !candidate && !previous.times.length && (unrelatedDeadline(text, previous)
+        || asksDeadline && /截止|期限|最晚/u.test(text))) field = 'review'
+    }
+    if (field === 'review' || field === 'same') {
+      if (field === 'same' && previous) {
+        if (!previous.times.length) previous.times = active
+        citeDelivery(previous, source.slice(lastStart, piece.end).trim())
+        lastEnd = piece.end
+      } else {
+        const end = piece.end + (/[？?]/u.test(source.charAt(piece.end)) ? 1 : 0)
+        notes.push({ field: '提交要求', quote: source.slice(piece.start, end).trim(),
+          message: '请核对日期对应哪份材料，以及是否需要另行提交。' })
+      }
+      conditionStart = undefined
+      continue
+    }
+    const extra = field || routed
+    const parsedAction = field || candidate
     const assignmentName = parsedAction?.inferred && parsedAction.verb === '提交' && active.length === 1
       ? windowSubject(text) : undefined
     const action = assignmentName && parsedAction
@@ -634,7 +660,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     if (extra) {
       item.reviewWithdrawal = { deliveryQuote: item.quote }
       notes.push({ field: '提交要求', quote: item.quote,
-        message: '通知未重复写明材料名称，请核对另交的是否为“' + item.object + '”。' })
+        message: field ? '通知未重复写明动作，请核对是否需要“' + item.title + '”。'
+          : '通知未重复写明材料名称，请核对另交的是否为“' + item.object + '”。' })
     }
     if (!conditional && action.kind === 'event' && selectionSchedule(action.title, actor.role)) {
       item.conditional = true
