@@ -671,6 +671,7 @@ function App() {
         return (
           <DashboardPage
             stageLabels={stageLabels}
+            channelsByMaterial={channelsByMaterial}
             tasks={tasks}
             projects={projects}
             pendingReviewCount={pendingReviewCount}
@@ -704,6 +705,7 @@ function App() {
         return (
           <TasksPage
             stageLabels={stageLabels}
+            channelsByMaterial={channelsByMaterial}
             tasks={tasks}
             projects={projects}
             onOpenTask={(task) => setSelectedTaskId(task.id)}
@@ -716,6 +718,7 @@ function App() {
             venueChecks={venueChecks}
             eventNotes={eventNotes}
             stageLabels={stageLabels}
+            channelsByMaterial={channelsByMaterial}
             tasks={tasks}
             events={events}
             courseBlocks={courseBlocks}

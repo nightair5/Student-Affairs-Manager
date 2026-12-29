@@ -8,6 +8,7 @@ interface TasksPageProps {
   tasks: Task[]
   projects: Project[]
   stageLabels?: ReadonlyMap<string, string>
+  channelsByMaterial?: ReadonlyMap<string, string>
   onOpenTask: (task: Task) => void
   onCompleteTask: (taskId: string) => void
 }
@@ -18,6 +19,7 @@ export function TasksPage({
   tasks,
   projects,
   stageLabels,
+  channelsByMaterial,
   onOpenTask,
   onCompleteTask,
 }: TasksPageProps) {
@@ -34,10 +36,11 @@ export function TasksPage({
           task.status === filter
         const matchesQuery = `${task.title} ${task.nextAction} ${stageLabels?.get(task.id) ?? ''}`
           .toLowerCase()
-          .includes(query.toLowerCase())
+          .includes(query.toLowerCase()) || task.materials.some(material =>
+            channelsByMaterial?.get(material.id)?.toLowerCase().includes(query.toLowerCase()))
         return matchesFilter && matchesQuery
       }),
-    [filter, query, tasks, stageLabels],
+    [filter, query, tasks, stageLabels, channelsByMaterial],
   )
 
   return (
@@ -64,7 +67,7 @@ export function TasksPage({
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索任务或下一步动作"
+            placeholder="搜索任务、下一步或提交渠道"
           />
         </label>
         <div className="filter-group" aria-label="筛选任务">
@@ -92,6 +95,7 @@ export function TasksPage({
               key={task.id}
               task={task}
               allTasks={tasks}
+              channelsByMaterial={channelsByMaterial}
               stageTitle={stageLabels?.get(task.id)}
               projectTitle={projects.find((project) => project.id === task.projectId)?.title}
               onOpen={onOpenTask}

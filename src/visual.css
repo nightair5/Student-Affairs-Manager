@@ -245,6 +245,19 @@
 .review-next span,
 .review-edit-form legend { font-size: 10px; }
 
+.task-card .task-channel,
+.agenda-copy .task-channel,
+.work-slot .task-channel {
+  display: block;
+  margin: 6px 0 0;
+  color: #205e56;
+  font-size: 14px;
+  line-height: 1.55;
+  font-weight: 600;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .review-next.review-channel {
   font-size: 14px;
   font-weight: 600;

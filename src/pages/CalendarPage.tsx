@@ -1,3 +1,4 @@
+import { taskChannels } from '../lib/taskChannels'
 import { useTaskClock } from '../lib/useTaskClock'
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Clock3, Lightbulb, Plus, Trash2 } from 'lucide-react'
 import { useMemo, useState, type FormEvent } from 'react'
@@ -13,6 +14,7 @@ interface CalendarPageProps {
   venueChecks?: ReadonlyMap<string, string>
   eventNotes?: ReadonlyMap<string, string>
   stageLabels?: ReadonlyMap<string, string>
+  channelsByMaterial?: ReadonlyMap<string, string>
   courseBlocks: CourseBlock[]
   onOpenTask: (task: Task) => void
   onAddCourseBlock: (block: CourseBlock) => void
@@ -67,7 +69,7 @@ function EventAgendaItem({ item, date, stage, note, venueCheck }: { venueCheck?:
   )
 }
 
-export function CalendarPage({ tasks, events, stageLabels, eventNotes, venueChecks, courseBlocks, onOpenTask, onAddCourseBlock, onRemoveCourseBlock }: CalendarPageProps) {
+export function CalendarPage({ tasks, events, stageLabels, channelsByMaterial, eventNotes, venueChecks, courseBlocks, onOpenTask, onAddCourseBlock, onRemoveCourseBlock }: CalendarPageProps) {
   const today = useTaskClock()
   const [viewDate, setViewDate] = useState(() => new Date(today.getFullYear(), today.getMonth(), 1))
   const [selectedDateKey, setSelectedDateKey] = useState(() => localDateKey(today))
@@ -166,9 +168,14 @@ export function CalendarPage({ tasks, events, stageLabels, eventNotes, venueChec
                   venueCheck={venueChecks?.get(item.event.id)} note={eventNotes?.get(item.event.id)}
                   stage={stageLabels?.get(item.event.id)} />
                 const { task } = item
+                const destination = taskChannels(task, channelsByMaterial)
                 return <button className="agenda-item" key={task.id} type="button" onClick={() => onOpenTask(task)}>
                   <span className="agenda-time">{agendaTime(item, item.start.dateKey)}</span>
-                  <span className="agenda-copy"><strong>{stageLabels?.has(task.id) && stageLabels.get(task.id) + ' · '}{task.title}</strong><small><Clock3 size={13} />{!selected && dayLabel(item.start.dateKey) + ' · '}预计 {formatDuration(task.estimatedMinutes)} · {task.status}</small></span>
+                  <span className="agenda-copy">
+                    <strong>{stageLabels?.has(task.id) && stageLabels.get(task.id) + ' · '}{task.title}</strong>
+                    {destination && <small className="task-channel">{destination}</small>}
+                    <small><Clock3 size={13} />{!selected && dayLabel(item.start.dateKey) + ' · '}预计 {formatDuration(task.estimatedMinutes)} · {task.status}</small>
+                  </span>
                 </button>
               })
             : <div className="calendar-empty-agenda"><strong>近期没有安排</strong><p>已确认的任务和活动会出现在对应日期。</p></div>}
@@ -193,14 +200,17 @@ export function CalendarPage({ tasks, events, stageLabels, eventNotes, venueChec
           <div className="work-slot-panel">
             <h3>建议开工时段</h3>
             <p className="muted-copy">只查看未来 14 天，每次至少预留 30 分钟。建议不会写入系统日历。</p>
-            {suggestions.length ? suggestions.map(({ task, slot }) =>
-              <button type="button" className="work-slot" key={task.id} onClick={() => onOpenTask(task)}>
+            {suggestions.length ? suggestions.map(({ task, slot }) => {
+              const destination = taskChannels(task, channelsByMaterial)
+              return <button type="button" className="work-slot" key={task.id} onClick={() => onOpenTask(task)}>
                 <span>
                   <strong>{stageLabels?.has(task.id) && stageLabels.get(task.id) + ' · '}{task.title}</strong>
+                  {destination && <small className="task-channel">{destination}</small>}
                   <small>{slotStart.format(new Date(slot.start))}–{slotEnd.format(new Date(slot.end))} <span>预计 {formatDuration(task.estimatedMinutes)}</span></small>
                 </span>
                 <em>{slot.reason}</em>
-              </button>) : <p className="muted-copy">近期没有合适的连续空档。请核对未完成任务的日期、耗时和前置事项。</p>}
+              </button>
+            }) : <p className="muted-copy">近期没有合适的连续空档。请核对未完成任务的日期、耗时和前置事项。</p>}
           </div>
         </div>
       </section>
