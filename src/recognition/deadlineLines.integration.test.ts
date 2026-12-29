@@ -23,6 +23,11 @@ const cases = [
     expected: [first, next],
   },
   {
+    label: '清单后的交付声明分别成为两份材料的依据', title: '校园比赛',
+    rawText: '第一阶段：\n1．提交报名表。\n2．上传授权书。\n以上材料均须在4月8日17点前提交，提交渠道：课程系统。',
+    expected: [{ ...first, stage: '第一阶段' }, { ...first, stage: '第一阶段', title: '上传授权书' }],
+  },
+  {
     label: '阶段截止时间统领编号清单', title: '校园比赛',
     rawText: '初赛：\n截止时间：4月8日17点\n1.提交报名表\n2.上传介绍视频\n复赛：\n截止时间：4月12日18点\n1.提交报名表\n2.上传展示视频',
     expected: [first, { ...first, title: '上传介绍视频' }, next, { ...next, title: '上传展示视频' }],
