@@ -1660,15 +1660,40 @@ details.ignored-events article {
 }
 
 .work-slot strong {
-  font-size: 11px;
+  font-size: 15px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .work-slot small,
 .work-slot em {
   margin-top: 4px;
   color: var(--ink-soft);
-  font-size: 9px;
+  font-size: 13px;
+  line-height: 1.55;
   font-style: normal;
+}
+
+.work-slot small {
+  color: var(--ink);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.work-slot small span {
+  display: inline-block;
+  margin-left: 4px;
+}
+
+.work-slot-panel .muted-copy,
+.course-item small {
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.course-form .inline-error {
+  grid-column: 1 / -1;
+  margin: 0;
 }
 
 .work-slot em {

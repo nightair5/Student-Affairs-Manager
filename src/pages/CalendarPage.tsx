@@ -3,7 +3,7 @@ import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Clock3, Lightbulb
 import { useMemo, useState, type FormEvent } from 'react'
 import { buildMonthCells, localDateKey } from '../lib/calendar'
 import { agendaTime, buildCalendarAgenda, summarizeAgendaDay, type AgendaEntry } from '../lib/calendarEvents'
-import { findSuggestedWorkSlot } from '../lib/scheduling'
+import { findSuggestedWorkSlots } from '../lib/scheduling'
 import { formatDuration } from '../lib/taskLogic'
 import type { CourseBlock, Event, Task } from '../types'
 
@@ -17,6 +17,11 @@ interface CalendarPageProps {
   onAddCourseBlock: (block: CourseBlock) => void
   onRemoveCourseBlock: (blockId: string) => void
 }
+
+const slotStart = new Intl.DateTimeFormat('zh-CN', {
+  month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+})
+const slotEnd = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 
 const weekdays: Array<{ value: CourseBlock['weekday']; label: string }> = [
   { value: 1, label: '周一' },
@@ -79,14 +84,10 @@ export function CalendarPage({ tasks, events, stageLabels, eventNotes, courseBlo
     ? item.start.dateKey >= todayKey
     : item.task.status !== '已完成').slice(0, 5)
   const agendaTitle = selected ? `${dayLabel(selectedDateKey)} · ${selected.length} 项` : '近期安排'
-  const activeTasks = useMemo(() => tasks
-    .filter((task) => task.status !== '已完成')
-    .slice()
-    .sort((a, b) => new Date(a.deadline).getTime() - new Date(b.deadline).getTime()), [tasks])
-  const suggestions = useMemo(() => activeTasks
-    .map((task) => ({ task, slot: findSuggestedWorkSlot(task, courseBlocks) }))
-    .filter((item) => item.slot)
-    .slice(0, 3), [activeTasks, courseBlocks])
+  const suggestions = useMemo(() => findSuggestedWorkSlots(tasks, courseBlocks, events ?? [], today),
+    [tasks, courseBlocks, events, today])
+  const courseError = courseStart && courseEnd && courseStart >= courseEnd ? '结束时间须晚于开始时间。'
+    : courseTitle && !courseTitle.trim() ? '请填写课程名称。' : ''
 
   const changeMonth = (offset: number) => {
     const next = new Date(viewDate.getFullYear(), viewDate.getMonth() + offset, 1)
@@ -96,7 +97,7 @@ export function CalendarPage({ tasks, events, stageLabels, eventNotes, courseBlo
 
   const addCourse = (event: FormEvent) => {
     event.preventDefault()
-    if (!courseTitle.trim() || courseStart >= courseEnd) return
+    if (!courseTitle.trim() || !courseStart || !courseEnd || courseError) return
     onAddCourseBlock({
       id: `course-${Date.now()}`,
       title: courseTitle.trim(),
@@ -171,7 +172,7 @@ export function CalendarPage({ tasks, events, stageLabels, eventNotes, courseBlo
       </div>
 
       <section className="schedule-section" aria-labelledby="schedule-title">
-        <div className="section-heading"><div><span className="section-index">PLAN</span><h2 id="schedule-title">课程表避让</h2><p>录入每周固定课程，本机规则会寻找 08:00–22:00 的连续空档。</p></div><CalendarDays size={20} /></div>
+        <div className="section-heading"><div><span className="section-index">PLAN</span><h2 id="schedule-title">课程表避让</h2><p>结合已录入的固定课程和已确认活动，在每天 08:00–22:00 建议开工时间。</p></div><CalendarDays size={20} /></div>
         <div className="schedule-grid">
           <div className="course-panel">
             <form className="course-form" onSubmit={addCourse}>
@@ -179,11 +180,23 @@ export function CalendarPage({ tasks, events, stageLabels, eventNotes, courseBlo
               <label className="field"><span>星期</span><select value={courseWeekday} onChange={(event) => setCourseWeekday(Number(event.target.value) as CourseBlock['weekday'])}>{weekdays.map((day) => <option key={day.value} value={day.value}>{day.label}</option>)}</select></label>
               <label className="field"><span>开始</span><input type="time" value={courseStart} onChange={(event) => setCourseStart(event.target.value)} required /></label>
               <label className="field"><span>结束</span><input type="time" value={courseEnd} onChange={(event) => setCourseEnd(event.target.value)} required /></label>
-              <button className="secondary-button" type="submit" disabled={courseStart >= courseEnd}><Plus size={15} />添加课程</button>
+              <button className="secondary-button" type="submit" disabled={!!courseError}><Plus size={15} />添加课程</button>
+              {courseError && <p className="inline-error" role="alert">{courseError}</p>}
             </form>
-            <div className="course-list">{courseBlocks.length ? courseBlocks.map((block) => <div className="course-item" key={block.id}><span><strong>{block.title}</strong><small>{weekdays.find((day) => day.value === block.weekday)?.label} · {block.startTime}–{block.endTime}</small></span><button className="icon-button" type="button" aria-label={`删除课程 ${block.title}`} onClick={() => onRemoveCourseBlock(block.id)}><Trash2 size={15} /></button></div>) : <p className="muted-copy">尚未录入课程；建议不会假设你的空闲时间。</p>}</div>
+            <div className="course-list">{courseBlocks.length ? courseBlocks.map((block) => <div className="course-item" key={block.id}><span><strong>{block.title}</strong><small>{weekdays.find((day) => day.value === block.weekday)?.label} · {block.startTime}–{block.endTime}</small></span><button className="icon-button" type="button" aria-label={`删除课程 ${block.title}`} onClick={() => onRemoveCourseBlock(block.id)}><Trash2 size={15} /></button></div>) : <p className="muted-copy">尚未录入固定课程。添加后会重新计算建议时段。</p>}</div>
           </div>
-          <div className="work-slot-panel"><h3>建议开工时段</h3>{suggestions.length ? suggestions.map(({ task, slot }) => slot && <button type="button" className="work-slot" key={task.id} onClick={() => onOpenTask(task)}><span><strong>{stageLabels?.has(task.id) && stageLabels.get(task.id) + ' · '}{task.title}</strong><small>{new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(slot.start))} 开始 · {formatDuration(task.estimatedMinutes)}</small></span><em>{slot.reason}</em></button>) : <p className="muted-copy">当前没有可计算的未完成任务或连续空档。</p>}</div>
+          <div className="work-slot-panel">
+            <h3>建议开工时段</h3>
+            <p className="muted-copy">只查看未来 14 天，每次至少预留 30 分钟。建议不会写入系统日历。</p>
+            {suggestions.length ? suggestions.map(({ task, slot }) =>
+              <button type="button" className="work-slot" key={task.id} onClick={() => onOpenTask(task)}>
+                <span>
+                  <strong>{stageLabels?.has(task.id) && stageLabels.get(task.id) + ' · '}{task.title}</strong>
+                  <small>{slotStart.format(new Date(slot.start))}–{slotEnd.format(new Date(slot.end))} <span>预计 {formatDuration(task.estimatedMinutes)}</span></small>
+                </span>
+                <em>{slot.reason}</em>
+              </button>) : <p className="muted-copy">近期没有合适的连续空档。请核对未完成任务的日期、耗时和前置事项。</p>}
+          </div>
         </div>
       </section>
     </main>

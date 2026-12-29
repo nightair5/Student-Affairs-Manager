@@ -110,3 +110,47 @@ describe('confirmed calendar events', () => {
     }
   })
 })
+
+describe('calendar work suggestions with the local clock', () => {
+  function schedule(options: { fixed?: boolean; postponed?: boolean; occupied?: boolean } = {}) {
+    const tasks = ['初赛', '决赛'].map((stage, i) => ({
+      ...task('2026-09-02T18:00'), id: stage, title: '提交报名表',
+      estimatedMinutes: 30, dependencyIds: [], dependencies: [], plannedStart: undefined,
+      pinnedUntil: undefined, snoozedUntil: i === 1 && options.postponed ? '2026-09-03T18:00' : undefined,
+    }))
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date(2026, 8, 2, 13, 30, 2))
+      const html = renderToStaticMarkup(createElement(CalendarPage, {
+        tasks, stageLabels: new Map(tasks.map(t => [t.id, t.id])),
+        events: options.occupied ? [event('2026-09-02T14:30', '2026-09-02T15:30')] : [],
+        courseBlocks: options.fixed ? [{ id: 'class', title: '测试课程', weekday: 3,
+          startTime: '14:00', endTime: '14:30', createdAt: new Date().toISOString() }] : [],
+        onOpenTask: vi.fn(), onAddCourseBlock: vi.fn(), onRemoveCourseBlock: vi.fn(),
+      }))
+      return html.slice(html.indexOf('建议开工时段'))
+    } finally { vi.useRealTimers() }
+  }
+
+  it('shows distinct intervals and the right round rather than the same or past starting minute', () => {
+    const html = schedule()
+    expect(html).toContain('初赛 · 提交报名表')
+    expect(html).toContain('决赛 · 提交报名表')
+    expect(html).toContain('14:00–14:30')
+    expect(html).toContain('14:30–15:00')
+    expect(html).not.toContain('13:30')
+  })
+
+  it('uses the next two slots after a class and a confirmed event', () => {
+    const html = schedule({ fixed: true, occupied: true })
+    expect(html).toContain('15:30–16:00')
+    expect(html).toContain('16:00–16:30')
+    expect(html).not.toContain('14:00–14:30')
+  })
+
+  it('does not fill a spare suggestion with a postponed task', () => {
+    const html = schedule({ postponed: true })
+    expect(html).toContain('初赛 · 提交报名表')
+    expect(html).not.toContain('决赛 · 提交报名表')
+  })
+})
