@@ -60,6 +60,7 @@ export interface ScopedAction extends LocalAction {
   channelReview?: string
   after?: { quote: string; title: string }
   materials: Attachment[]
+  attributedFields?: { start: number; end: number; files?: Attachment[] }[]
 }
 
 const adjunct = /(?:随(?:表|文|件|申请|材料|报名表)?(?:一并)?附(?:上|带)?|一并附(?:上)?|附带|另附|须附|需附|附上)(.+)$/u

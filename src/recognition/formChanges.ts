@@ -10,7 +10,11 @@ import type { WithdrawalNote } from './withdrawn'
 // Only step across clauses already attributed to this submission. Inspect
 // the following clause separately so a later correction still blocks it.
 export function requirementEnd(item: ScopedAction, source: string, start: number, end: number) {
-  const [primary, ...extra] = item.materials
+  const [primary, ...attachments] = item.materials
+  const spans = item.attributedFields ?? []
+  // Independently named attachments may precede the action or follow
+  // another task. Only positional suffixes require adjacency.
+  const extra = attachments.filter(file => !spans.some(span => span.files?.includes(file)))
   const fields = new Set(primary.fieldQuotes ?? [])
   for (const file of extra) {
     if (file.choice || !file.quote.includes(file.name)) return
@@ -19,8 +23,16 @@ export function requirementEnd(item: ScopedAction, source: string, start: number
     fields.add(file.quote)
   }
   let cursor = end
-  for (const part of source.slice(end, end + 245).matchAll(/[，,]([^，,。；;！!？?\r\n]+)/gu)) {
-    if (end + part.index !== cursor) break
+  while (cursor < end + 245) {
+    const suffix = source.slice(cursor, end + 245)
+    const gap = /^(?:[，,。；;]|\r?\n)[ \t]*/u.exec(suffix)
+    const field = gap && spans.find(span => span.start === cursor + gap[0].length && span.end <= end + 245)
+    if (field) {
+      cursor = field.end
+      continue
+    }
+    const part = /^[，,]([^，,。；;！!？?\r\n]+)/u.exec(suffix)
+    if (!part) break
     const clause = part[1].trim()
     const counted = primary.quantity && primary.quote.endsWith(part[0].trimEnd()) && /^一式.+份$/u.test(clause)
     if (!counted && !fields.has(clause)) break

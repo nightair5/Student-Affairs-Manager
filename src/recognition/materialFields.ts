@@ -62,6 +62,23 @@ function enclosureOwner(items: ScopedAction[], subject: string) {
   return (deliveries.length ? deliveries : candidates).map(c => c.item)
 }
 
+// A repeated document name is unambiguous only along one explicit
+// fill → (print →) submit chain. Separate hand-ins must stay unresolved.
+function namedOwners(items: ScopedAction[], subject: string) {
+  const matches = items.filter(item => item.object === subject || item.materials.some(m => m.name === subject))
+  const last = matches.at(-1)
+  if (matches.length < 2 || !last || !canRoute(last) || !namedForm(subject)
+    || !/^(?:填写|填报)$/u.test(matches[0].verb)
+    || matches.length > 3 || matches.length === 3 && matches[1].verb !== '打印') return matches
+  for (const [i, step] of matches.entries()) {
+    if (step.object !== subject || step.optional || step.conditional || step.inferred || step.reviewWithdrawal
+      || step.stage !== last.stage || step.roleQuote !== last.roleQuote) return matches
+    if (i && (step.after?.title !== matches[i - 1].title || step.after.quote !== matches[i - 1].quote
+      || items[items.indexOf(step) - 1] !== matches[i - 1])) return matches
+  }
+  return [last]
+}
+
 function recordRequirement(file: Attachment, kind: 'format' | 'naming', value: string, quote: string) {
   const target = kind === 'naming' ? file.naming ??= [] : file.format
   const evidence = file.fieldQuotes ??= []
@@ -87,7 +104,7 @@ export function adjacentRequirement(item: ScopedAction, quote: string) {
 // closes both directions of the lookup, including numbered items after a blank.
 export function materialFields(make: MakeAttachments, unresolved: string[]) {
   const groups = new Map<ScopedAction, number>()
-  const fields: (Field & { group: number; conditional: boolean; end: number; prefix?: string })[] = []
+  const fields: (Field & { group: number; conditional: boolean; start: number; end: number; prefix?: string })[] = []
   let group = 0
 
   function collect(line: string, start: number, end: number, source: string, condition?: number, restricted = false, role?: string) {
@@ -96,6 +113,7 @@ export function materialFields(make: MakeAttachments, unresolved: string[]) {
       && /^(?:二选一|三选一|任选其一|任选一项|任选一种)$/u.test(line)) {
       prior.value += line
       prior.quote += source.slice(prior.end, end)
+      prior.end = end
       return true
     }
     const enclosure = formEnclosure(line)
@@ -110,15 +128,15 @@ export function materialFields(make: MakeAttachments, unresolved: string[]) {
     const field = enclosure ?? materialField(line)
     if (!field) return false
     const quote = condition === undefined ? line : source.slice(condition, end).trim()
-    if (enclosure && (/[？?]/u.test(source.charAt(end)) || /是否|能否|可否|[吗么呢]$/u.test(line))) {
-      unresolved.push(quote)
+    if (/[？?]/u.test(source.charAt(end)) || /是否|能否|可否|[吗么呢]$/u.test(line)) {
+      unresolved.push(quote + (/[？?]/u.test(source.charAt(end)) ? source.charAt(end) : ''))
       return true
     }
     const from = condition ?? start
     const before = from + Math.max(0, source.slice(from, end).search(/\S/u))
     const prefix = enclosure ? source.slice(Math.max(0, before - 450), before) : undefined
     if (condition !== undefined && field.kind !== 'list') unresolved.push(quote)
-    else fields.push({ ...field, quote, group, conditional: condition !== undefined || !!enclosure && (restricted || enclosure.conditional), end, prefix })
+    else fields.push({ ...field, quote, group, conditional: condition !== undefined || !!enclosure && (restricted || enclosure.conditional), start: before, end, prefix })
     return true
   }
   function bind(items: ScopedAction[]) {
@@ -127,24 +145,24 @@ export function materialFields(make: MakeAttachments, unresolved: string[]) {
       const { kind, subject, value, quote } = field
       const nearby = items.filter(item => groups.get(item) === field.group && item.kind === 'task')
       const matches = field.prefix !== undefined ? enclosureOwner(nearby, subject)
-        : nearby.filter(item => item.object === subject || item.materials.some(m => m.name === subject))
+        : namedOwners(nearby, subject)
       if (matches.length !== 1) { unresolved.push(quote); continue }
       const owner = matches[0]
+      let attachedFiles: Attachment[] | undefined
       const files = owner.materials.filter(m => m.name === subject)
       if (kind === 'list') {
         const optional = voluntaryMaterial(value)
         const extra = make(value, quote, field.conditional || optional, true)
-        if (!extra.length) unresolved.push(quote)
-        else {
-          owner.materials.push(...extra)
-          // Only extend the task excerpt across punctuation. When another
-          // task intervenes, use the attachment’s separate evidence instead.
-          const prefix = field.prefix
-          if (prefix && !items.some(item => item.after?.quote === owner.quote)) {
-            const leading = prefix.replace(/[，,。；; \t\r\n]+$/u, '')
-            if (leading.endsWith(owner.quote) && owner.quote.length + prefix.length - leading.length + quote.length <= 450) {
-              owner.quote += prefix.slice(leading.length) + quote
-            }
+        if (!extra.length) { unresolved.push(quote); continue }
+        attachedFiles = extra
+        owner.materials.push(...extra)
+        // Only extend the task excerpt across punctuation. When another
+        // task intervenes, use the attachment’s separate evidence instead.
+        const prefix = field.prefix
+        if (prefix && !items.some(item => item.after?.quote === owner.quote)) {
+          const leading = prefix.replace(/[，,。；; \t\r\n]+$/u, '')
+          if (leading.endsWith(owner.quote) && owner.quote.length + prefix.length - leading.length + quote.length <= 450) {
+            owner.quote += prefix.slice(leading.length) + quote
           }
         }
       } else if (kind === 'route' && canRoute(owner) && (owner.object === subject || files.length === 1)) {
@@ -158,8 +176,10 @@ export function materialFields(make: MakeAttachments, unresolved: string[]) {
         } else if (taskWide) owner.channel = { name, quote }
         else files[0].channel = { name, quote }
       } else if ((kind === 'format' || kind === 'naming') && files.length === 1) {
-        if (!recordRequirement(files[0], kind, value, quote)) unresolved.push(quote)
-      } else unresolved.push(quote)
+        if (!recordRequirement(files[0], kind, value, quote)) { unresolved.push(quote); continue }
+      } else { unresolved.push(quote); continue }
+      const spans = owner.attributedFields ??= []
+      spans.push({ start: field.start, end: field.end, files: attachedFiles })
     }
   }
 
