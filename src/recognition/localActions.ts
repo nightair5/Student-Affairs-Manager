@@ -9,6 +9,21 @@ export interface LocalAction {
 }
 
 export const conditionPattern = /^(?:(?:(?:申请人|参赛者|同学们?|学生|候选人|团队|队伍)?(?:如若|如果|若|如)|凡|仅限|仅已|只限|仅对)(?!下|期|何)|(?:已|未)?(?:进入|获|入选|入围|录用|通过|需要|使用|参加|申请|选用|涉及|符合|换过|更换|换班|有).{0,32}?(?:的同学|的学生|的团队|的队伍|的申请人|人员|者|后[需须请再]|的话)|(?:入围|入选|已录用|已报名|晋级)(?:团队|学生|同学|者|后|选手)|.{1,24}的(?:同学|学生|队伍|团队|申请人)(?:还|请|应|需|须|另|要|务必|记得))/u
+// A named role can address the reader or be part of a document name.
+// Only a subject introducing a request or a restricted window qualifies.
+export function candidateAudience(text: string) {
+  const match = /^(.{0,30}?)(?:候选人|入围选手|获奖者|入选者)(.*)$/u.exec(text)
+  if (!match || /(?:提交|转交|上传|填写|打印|下载|核对|公布|联系|收集|汇总|推荐给)/u.test(match[1])) return false
+  return /^(?:注意|请注意|看这里)?$/u.test(match[2])
+    || /^(?:须|需|请|务必|应|于|在|记得|办理|完成)/u.test(match[2])
+    || (/^的.{0,18}(?:核验|资格确认|认证|登记)/u.test(match[2])
+      && /(?:窗口|截止|关闭|不再受理|不再接受|就关)/u.test(text))
+}
+
+function procedureName(value: string) {
+  return value.replace(/^.{0,24}?(?:者|学生|团队|队伍|申请人|候选人|入围选手)的/u, '')
+}
+
 // Test the body after the actor. The 请 in 申请人 is not a request, and
 // an eligibility phrase can itself contain an action ("若已提交申请表").
 export function isPremise(text: string) {
@@ -80,7 +95,7 @@ export function readAction(value: string, timed: boolean): LocalAction | null {
   text = text.replace(/^(?:原定|原来|现在|现已|现|[：:])/u, '').replace(/[｜|]/gu, '')
   if (/^(?:.*?)(?:自愿报名|参加自愿|自愿参加)$/u.test(text) && !eventNoun.test(text)) return null
   const restrictedWindow = text.match(/(?:不再接受|不再受理)(.{1,60}(?:核验|认证|确认|申请))$/u)
-  if (timed && restrictedWindow) return task('完成', restrictedWindow[1], true)
+  if (timed && restrictedWindow) return task('完成', procedureName(restrictedWindow[1]), true)
   // A named administrative procedure can precede its verb. Require a timed
   // request and a specific procedure, not a generic office or closing notice.
   if (timed) {
@@ -95,7 +110,7 @@ export function readAction(value: string, timed: boolean): LocalAction | null {
     return { kind: 'task', verb: '完成', object, title: '找' + object }
   }
   const qualify = text.match(/^(.{1,32}?)(?:资格确认|身份核验)(?:窗口|到|截止|受理|就关|关闭)/u)
-  if (qualify) return task('完成', text.split(/窗口|到|截止|受理|就关|关闭/u)[0].replace(/^.{1,24}?(?:者|学生|团队|队伍|申请人)的/u, ''), true)
+  if (qualify) return task('完成', procedureName(text.split(/窗口|到|截止|受理|就关|关闭/u)[0]), true)
   if (/^(?:.*?)(?:项目|入学|评奖|资助|补助|奖学金|交换|补录|入校|助学金)申请截止/u.test(text)) {
     return task('完成', text.split('截止')[0], true)
   }

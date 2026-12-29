@@ -1,10 +1,12 @@
 import { dailyHeadingScope, pendingVenue } from './uncertainFacts'
 import { correctionClauses, effectiveDates, implicitDeadline } from './dateCorrection'
 import { linkedClauses, readLinkedAction } from './linkedActions'
-import { conditionPattern, isPremise, isBackground, optionalPattern, readAction, type LocalAction } from './localActions'
-import { extractLocalTimes, type LocalTimeMatch } from './localTime'
+import { candidateAudience, conditionPattern, isPremise, isBackground, optionalPattern, readAction, type LocalAction } from './localActions'
+import { applicationAt } from './applicationScope'
+import { detachedDeadline, extractLocalTimes, type LocalTimeMatch } from './localTime'
 import { bindFormatObjects } from './scopeObject'
 import { laterSameDayClocks } from './scopeAnchor'
+import { bindShiftResponses } from './shiftScope'
 
 interface Attachment {
   name: string
@@ -103,10 +105,11 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
   let procedure: { subject: string; start: number } | undefined
   let lastStart = 0
   let pendingInterval: { times: LocalTimeMatch[]; start: number } | undefined
-  const pieces = bindFormatObjects(clauses(source), value => extractLocalTimes(value, referenceTime, zone))
+  const readTimes = (text: string) => extractLocalTimes(text, referenceTime, zone)
+  const formatted = bindFormatObjects(clauses(source), readTimes)
+  const pieces = bindShiftResponses(source, formatted, readTimes, withoutTimes)
   let lastEnd = -1
   const applyHeading = dailyHeadingScope()
-  const readTimes = (text: string) => extractLocalTimes(text, referenceTime, zone)
   const linkedPieces = linkedClauses(pieces, text => readTimes(text).length > 0)
   for (const piece of correctionClauses(source, linkedPieces, readTimes, withoutTimes)) {
     const interval = /^[，,]$/u.test(piece.breakBefore) ? pendingInterval : undefined
@@ -142,6 +145,17 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
       conditionStart = undefined
       continue
     }
+    const application = applicationAt(source, piece, text, active, materialList, artifact)
+    if (application === null) {
+      pending = []
+      procedure = undefined
+      conditionStart = undefined
+      continue
+    }
+    if (application) {
+      procedure = application
+      pending = application.materials
+    }
     const subject = text.match(/^([^：:、]{1,32}(?:复核|备案|认证|核验|登记))所需材料/u)?.[1]
     if (subject) {
       procedure = { subject, start: piece.start }
@@ -150,7 +164,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
     }
     // A premise such as "如已报名" describes applicability, not a new registration.
     const audience = /^(?:已|未|使用|参与|参加|申请|进入|入选|入围|涉及|符合|需要|获得|选用|换过|更换|有).{1,32}的(?:同学|学生|团队|队伍|申请人)$/u.test(text)
-    if (audience && !active.length) {
+    const addressed = candidateAudience(text)
+    if ((audience || (addressed && /(?:候选人|入围选手|获奖者|入选者)(?:请?注意|看这里)?$/u.test(text))) && !active.length) {
       conditionStart = piece.start
       continue
     }
@@ -184,7 +199,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
     const linked = !!piece.linked && lastEnd === piece.start - piece.breakBefore.length
     const joined = linked || /并/u.test(piece.breakBefore)
     const optional = optionalPattern.test(quote.replace(/二选一|三选一|任选其一|任选一项|任选一种/gu, '')) || !!(joined && previous?.optional)
-    const conditional = conditionStart !== undefined || conditionPattern.test(text) || !!(joined && previous?.conditional)
+    const conditional = addressed || !!piece.response || conditionStart !== undefined || conditionPattern.test(text) || !!(joined && previous?.conditional)
     // A final parenthesis on a joined attachment qualifies the preceding
     // action. A separately timed upload must keep its own action and deadline.
     const joinedAttachment = joined && text.match(/^附(?:上)?(.+?)[（(](?:提交|上传|交付|收件)?(?:窗口|期限|时间|截止)[：:]?(?:前)?[）)]$/u)
@@ -215,11 +230,12 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
     const bound = piece.delivery
     const listWithDeadline = active.length && /^(?:[（(](?:前)?截止[)）])?交付(?:内容|物|件)(?:是|为|包括|[：:])/u.test(text)
       ? materialList(text.replace(/^[（(].+?[)）]/u, ''), quote) : []
-    const procedureDeadline = procedure && active.length
+    const procedureDeadline = !!application || procedure && active.length
       && /^(?:办理(?:期限|截止|时间)(?:之前|前)?|(?:备案|复核|认证|核验|登记)手续(?:应|需|须)?(?:于|在)?(?:前)?(?:办结|办理))$/u.test(text)
       && (!text.includes('手续') || procedure.subject.endsWith(text.split('手续')[0]))
     const pendingDelivery = pending.length && active.length && text.match(/^(?:请|于|前|在|后|关闭)*(交|提交|上传|交付|报送|传上去)(?:截止.*)?$/u)
     function resolveAction(): LocalAction | null {
+      if (piece.response) return piece.response.action
       if (bound) return { kind: 'task', verb: bound.verb, object: bound.object, title: bound.verb + bound.object, inferred: bound.inferred }
       if (procedureDeadline && procedure) {
         const verb = text.includes('办结') ? '办结' : '办理'
@@ -239,8 +255,11 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
         pendingInterval = { times: active, start: quoteStart }
       } else if (active.length && /^(?:[：:]*|(?:安排|时间|要求|节点|事项)(?:如下)?[：:]?)$/u.test(text)) {
         header = { time: active[0], start: piece.start }
-      } else if (active.length && previous && !previous.times.length && !hardBreak && /截止|期限|最晚|备注/u.test(text)) {
-        previous.times = active
+      } else if (active.length && previous && !previous.times.length && !hardBreak
+        && (/截止|期限|最晚|备注/u.test(text) || (previous.kind === 'task' && lastEnd === piece.start - piece.breakBefore.length
+          && /^[，,]$/u.test(piece.breakBefore) && detachedDeadline(text, active)))) {
+        previous.times = /(?:时间|日期)(?:请|需)核对/u.test(text)
+          ? active.map(time => ({ ...time, needsConfirmation: true })) : active
         previous.quote = source.slice(lastStart, piece.end).trim()
       } else {
         const list = materialList(text, quote)
@@ -266,12 +285,13 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
     }
     if (action.kind === 'task') {
       const matchesProcedure = !procedure || action.object.includes(procedure.subject)
-      item.materials = bound
+      item.materials = piece.response ? [] : bound
         ? [{ name: bound.object, quote, conditional: false, format: bound.format, naming: bound.naming }]
         : listWithDeadline.length ? listWithDeadline : matchesProcedure ? pending : []
+      if (piece.response?.form) item.materials.push({ name: piece.response.form, quote, conditional: true, format: [] })
       pending = []
       procedure = undefined
-      if (!bound && !listWithDeadline.length && !pendingDelivery && (submission.test(action.verb) || artifact.test(action.object))) {
+      if (!application && !bound && !listWithDeadline.length && !pendingDelivery && (submission.test(action.verb) || artifact.test(action.object))) {
         item.materials.push(...attachments(action.object, quote, false))
       }
     }

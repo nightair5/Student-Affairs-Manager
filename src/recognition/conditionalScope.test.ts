@@ -24,6 +24,25 @@ describe('separate eligibility from the requested action', () => {
     expect(result.timePoints[0]?.normalizedValue).toContain('10-11T12:00')
     expect(tasks[0].description).toContain(clause)
   })
+  it.each([
+    '交流项目候选人须于7月10日19:00前完成线上身份核验。',
+    '候选人注意，线上身份核验到7月10日19:00就关。',
+    '交流项目候选人的线上身份核验窗口将在7月10日19:00关闭。',
+    '7月10日19:00后系统不再接受交流项目候选人的线上身份核验。',
+    '入围选手须于7月10日19:00前完成线上身份核验。',
+    '请候选人于7月10日19:00前完成线上身份核验。',
+  ])('keeps the addressed audience out of the action object in %s', content => {
+    const { tasks, result } = read(content + '所有同学请提交学期总结。')
+    expect(tasks.map(task => [task.title, task.selected])).toEqual([['完成线上身份核验', false], ['提交学期总结', true]])
+    expect(result.timePoints[0]?.normalizedValue).toContain('07-10T19:00')
+    expect(result.ambiguities.some(a => a.field === '适用对象' && /候选人|入围选手/u.test(a.message))).toBe(true)
+  })
+  it.each(['请提交候选人名单。', '请提交候选人的证明文件。', '请在7月2日提交候选人申请表。', '候选人注意。请提交暑期报告。'])('does not apply an object as an audience in %s', content => {
+    const { tasks, result } = read(content)
+    expect(tasks).toHaveLength(1)
+    expect(tasks[0].selected).toBe(true)
+    expect(result.ambiguities.every(a => a.field !== '适用对象')).toBe(true)
+  })
   it('distinguishes the holder of a qualification from the qualification', () => {
     const { tasks } = read('入围复赛者的参赛资格确认窗口在10月11日12:00关闭。')
     expect(tasks[0]).toMatchObject({ title: '确认参赛资格', selected: false, inferenceLevel: 'strong_inference' })

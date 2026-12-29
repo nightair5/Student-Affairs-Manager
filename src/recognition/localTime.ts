@@ -39,6 +39,51 @@ const token = new RegExp(
   + '(?:[ \\t]*(?<time>' + timestamp.source + '|' + time.source + '))?'
   + '|(?<clock>' + time.source + '))', 'gu',
 )
+// Read a damaged calendar/clock as one source span before ordinary matching can
+// accept a partial date. Never substitute a likely digit or infer its month.
+const mixedGlyph = /[IOlioＩＯｌｉｏ]/u
+const scanDigit = /[\d０-９IOlioＩＯｌｉｏ]/u.source
+const gap = /[ \t\u3000]*/u.source
+const scanPair = scanDigit + gap + scanDigit
+const scanNumber = scanDigit + '(?:' + gap + scanDigit + ')?'
+const scannedDateTime = new RegExp(
+  '(?<scan>(?:' + scanPair + gap + scanPair + gap + '年' + gap + ')?'
+  + scanNumber + gap + '月' + gap + scanNumber + gap + '[日号]' + gap
+  + '(?:(?:' + period.source + ')' + gap + ')?' + scanNumber + gap
+  + '(?:[:：]' + gap + scanPair + '|[时点](?:' + gap + scanNumber + '(?:' + gap + '分)?)?))', 'gu',
+)
+
+function* timeTokens(text: string) {
+  if (!mixedGlyph.test(text)) { yield* text.matchAll(token); return }
+  const stamps = text.includes('月') ? [...text.matchAll(scannedDateTime)].filter(m => mixedGlyph.test(m[0])) : []
+  let index = 0
+  let end = 0
+  for (const match of text.matchAll(token)) {
+    while (stamps[index] && stamps[index].index <= match.index) {
+      const stamp = stamps[index++]
+      end = stamp.index + stamp[0].length
+      yield stamp
+    }
+    if (match.index >= end) yield match
+  }
+  yield* stamps.slice(index)
+}
+
+function resemblesIdentifier(text: string, start: number, rawText: string) {
+  if (!mixedGlyph.test(rawText)) return false
+  const prefix = text.slice(Math.max(0, start - 12), start)
+  const suffix = text.slice(start + rawText.length, start + rawText.length + 12)
+  return !/[\d０-９]/u.test(rawText)
+    || /(?:[a-zA-Z0-9_]|(?:编号|代码|编码|序列号|学号|型号)\s*[:：#]?\s*)$/u.test(prefix)
+    || /^(?:[a-zA-Z0-9_]|\s*(?:材料)?(?:编号|代码|编码|序列号|型号))/u.test(suffix)
+}
+
+export function detachedDeadline(text: string, times: LocalTimeMatch[]) {
+  const [stamp] = times
+  if (times.length !== 1 || !stamp.hasDate || stamp.isRangeEnd) return false
+  return /^(?:请)?(?:于|在)?(?:之前|前)(?:弄好|完成|办好|交齐)?(?:[（(](?:日期|时间)?(?:请|需)?核对[）)])?$/u.test(text)
+}
+
 const pad = (value: number) => String(value).padStart(2, '0')
 
 function numberOf(value: string) {
@@ -109,7 +154,8 @@ export function extractLocalTimes(text: string, referenceTime: Date, timezone: s
   const matches: LocalTimeMatch[] = []
   let context = inheritedDate && isDateOnly(inheritedDate) ? inheritedDate : undefined
   let lastPeriod = ''
-  for (const match of text.matchAll(token)) {
+  for (const match of timeTokens(text)) {
+    if (resemblesIdentifier(text, match.index, match[0])) continue
     // Most clauses contain no date. Resolve the reference day only on the first mention.
     today ??= instantToWallClock(referenceTime, timezone).toISOString().slice(0, 10)
     const groups = match.groups!
@@ -119,6 +165,15 @@ export function extractLocalTimes(text: string, referenceTime: Date, timezone: s
     const previous = matches.at(-1)
     const between = text.slice(previous?.end ?? 0, match.index)
     const isRangeEnd = !!previous && /^\s*(?:至|到|[-–—~～])\s*$/u.test(between)
+    if (groups.scan) {
+      context = undefined
+      lastPeriod = ''
+      matches.push({
+        start: match.index, end: match.index + rawText.length, rawText, normalizedValue: null, precision: 'vague',
+        isAllDay: false, needsConfirmation: true, hasDate: true, hasClock: false, isRangeEnd,
+      })
+      continue
+    }
     if (/[。！？!?\n]/u.test(between) && !/^(?:同日|当日|次日|第二天)$/u.test(rawDate)) context = undefined
     const hint = rawDate.endsWith('晚') ? '晚' : isRangeEnd && !rawDate ? lastPeriod : ''
     const clock = clockValue(rawTime, hint)
