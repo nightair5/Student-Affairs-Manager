@@ -36,7 +36,7 @@ const period = /清晨|早晨|早上|上午|中午|下午|傍晚|晚上|夜间|�
 const clock = new RegExp(
   '(?:(' + period.source + '|晚)\\s*)?(' + numeral.source + ')\\s*'
   + '(?:[:：]\\s*([\\dIOl]{2})(?!\\d)|[点时](?:\\s*(' + numeral.source + ')(?:\\s*分)?|\\s*(半))?)'
-  + '(?!要求|意见|建议|说明|事项|以内|长|间|限|段|小时|钟头)', 'u',
+  + '(?!要求|意见|建议|说明(?!会)|事项|以内|长|间|限|段|小时|钟头)', 'u',
 )
 // An offset from another event cannot be anchored to the date of the notice itself.
 const eventRelative = /下次[\p{Script=Han}]{0,8}?(?:开始|结束|上课|课|课上)前|(?:(?:讲座|活动|课程|答辩|会议|比赛|面试|考试|培训)?结束|听完|(?:自结果)?发布|公布|收到)(?:后(?:的)?|之时起)(?:(?:次日|第二天)(?:中午|上午|下午|晚上)?前?|\d+\s*(?:小时|天|日)内)/u
@@ -230,8 +230,9 @@ export function extractLocalTimes(text: string, referenceTime: Date, timezone: s
     const rawTime = groups.time ?? groups.weekTime ?? groups.elapsedTime ?? groups.clock ?? ''
     const rawText = match[0].trimEnd()
     const relativeDay = relativeDate.test(rawDate) || monthPhrase.test(rawDate)
-    if ((groups.week || groups.elapsed || relativeDay || yearLabel.test(rawDate)) && (!rawTime || text[match.index + rawText.length] === '的')
-      && describesDocument(text, match.index, match.index + rawText.length)) continue
+    const end = match.index + rawText.length
+    const subject = (groups.week || groups.elapsed || relativeDay || yearLabel.test(rawDate)) && (!rawTime || text[end] === '的')
+    if ((subject || text.startsWith('说明会', end)) && describesDocument(text, match.index, end)) continue
     const previous = matches.at(-1)
     const between = text.slice(previous?.end ?? 0, match.index)
     const isRangeEnd = !!previous && /^\s*(?:至|到|[-–—~～])\s*$/u.test(between)

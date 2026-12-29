@@ -541,7 +541,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       ...(ordered && action.kind === 'task' ? { after: { quote: previous.quote, title: previous.title } } : {}),
       ...(stage ? { stage } : {}),
       ...(actor.roleQuote || stage?.audience ? { roleQuote: actor.roleQuote ?? stage?.audience } : {}),
-      optional, conditional, materials: [], ...(previousDates.length ? { previousDates } : {}),
+      optional: optional || action.kind === 'event' && /^可以?(?:[于在].{0,24}?)?(?:参加|出席)/u.test(text),
+      conditional, materials: [], ...(previousDates.length ? { previousDates } : {}),
     }
     if (!conditional && action.kind === 'event' && selectionSchedule(action.title, actor.role)) {
       item.conditional = true

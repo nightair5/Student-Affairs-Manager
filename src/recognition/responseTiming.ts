@@ -161,7 +161,7 @@ export function responseClauses<T extends Clause>(pieces: T[], readTimes: (s: st
     const paired = next && /^[，,][ \t]*$/u.test(next.breakBefore) && next.end - first.start <= 450 && answer.test(next.text)
     if ((!activity.test(text) && !deliveryQuestion.test(text)) || !paired && !answer.test(text)) { result.push(first); continue }
     const times = readTimes(text)
-    if (!times.length && !question.test(text)) { result.push(first); continue }
+    if (!times.length && !question.test(text) && !/(?:确认|回复)(?:参加|出席)/u.test(text)) { result.push(first); continue }
     const intro = /^(.{1,68}?的(?:同学|学生|人员))(?=(?:才)?(?:请|应|需|须|务必))/u.exec(text)?.[1]
     const audience = intro && condition.exec(intro)?.[1]
     if (audience && intro && times.some(t => t.end <= intro.length)) {
@@ -176,7 +176,14 @@ export function responseClauses<T extends Clause>(pieces: T[], readTimes: (s: st
     const verb = answer.exec(text)
     const head = verb ? text.slice(0, verb.index + verb[0].length) : ''
     const object = text.slice(head.length).trim()
-    const asked = question.test(object) && (activity.test(object) || deliveryQuestion.test(object)) && object.length <= 78
+    // “请确认参加明天的说明会” gives the reply verbatim. Keep an
+    // embedded time only when it introduces the named activity.
+    const attend = /^(?:参加|出席)/u.exec(object)?.[0]
+    const mention = attend && times.find(time => time.start >= head.length)
+    const direct = (verb?.[0] === '确认' || verb?.[0] === '回复') && attend
+      && (!mention || text.slice(head.length, mention.start).trim() === attend)
+      && activityTopic(plain(object.slice(attend.length)).replace(/^(?:定于)?(?:举行|举办|召开)的/u, ''))
+    const asked = object.length <= 78 && (direct || question.test(object) && (activity.test(object) || deliveryQuestion.test(object)))
     const label = withoutTimes(text, times)
     if (paired && !isBackground(text)) {
       const body = withoutTimes(next.text, readTimes(next.text))

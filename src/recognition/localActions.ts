@@ -244,6 +244,14 @@ export function readAction(value: string, timed: boolean): LocalAction | null {
     return task(verb, before.replace(/^(?:把|将)/u, ''))
   }
   if (verb === '参加' || verb === '出席') {
+    if (/(?:不(?:再|会|能|愿意?|想|打算|准备)?|未能?|没有?|无法|拒绝|是否|能否|可否|若|如(?:果)?|问)$/u.test(before)
+      || /(?:吗|么|呢)$/u.test(after)) return null
+    if (/^(?:他|她)们?(?:将|会|要)?$/u.test(before) || /^(?:通知|转告|邀请).+/u.test(before)) return null
+    if (eventNoun.test(after) && /(?:材料|名单|签到表|通知)(?:提交|收集|汇总)?$/u.test(after)) return null
+    // Removing a time can leave a connector in “参加[明天15点]的说明会”.
+    // Require a named event so “参加的同学” is still only an audience.
+    const connector = timed && /^(?:定于)?(?:举行|举办|召开)?的(.+)$/u.exec(after)
+    if (connector && endsInEvent.test(connector[1])) return event(verb + connector[1], value)
     if (!after || /^(?:者|人员|的|条件|自愿|意向|资格|证明|名单)/u.test(after)) return null
     return event(text, value)
   }
