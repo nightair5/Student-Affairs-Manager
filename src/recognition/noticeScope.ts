@@ -1,5 +1,7 @@
 import { suppliesDeliveryTime, windowSubject, windowTitle } from './deliveryWindow'
 import { canRoute, deliveryAction, deliveryRoute, labeledRoute, type DeliveryChannel } from './deliveryChannel'
+import { roleHeading } from './noticeActor'
+import { actorContext } from './actorContext'
 import { orderedAfter, orderedClauses, prerequisite } from './orderedActions'
 import { withdrawal, type WithdrawalNote } from './withdrawn'
 import { dailyHeadingScope } from './uncertainFacts'
@@ -26,6 +28,7 @@ interface Attachment {
 export interface ScopedAction extends LocalAction {
   quote: string
   conditional: boolean
+  roleQuote?: string
   optional: boolean
   times: (LocalTimeMatch & { proposed?: boolean })[]
   venueNote?: string
@@ -150,6 +153,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   const pieces = bindShiftResponses(source, formatted, readTimes, withoutTimes)
   let lastEnd = -1
   const applyHeading = dailyHeadingScope()
+  const resolveActor = actorContext()
   const linkedPieces = linkedClauses(pieces, text => readTimes(text).length > 0)
   for (const piece of correctionClauses(source, linkedPieces, readTimes, withoutTimes)) {
     const interval = /^[，,]$/u.test(piece.breakBefore) ? pendingInterval : undefined
@@ -169,6 +173,15 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     }
     if (previous && !removed.has(previous) && lastEnd === piece.start - piece.breakBefore.length
       && /^[，,]$/u.test(piece.breakBefore) && piece.end - lastStart <= 500) {
+      if (/^(?:只限|仅限|仅|限)/u.test(line) && roleHeading(line) === 'restricted'
+        && !/[：:]$/u.test(line) && /^\s*(?:[。！？!?；;\r\n]|$)/u.test(source.slice(piece.end))) {
+        previous.conditional = true
+        previous.roleQuote = line
+        previous.quote = source.slice(lastStart, piece.end).trim()
+        lastEnd = piece.end
+        conditionStart = undefined
+        continue
+      }
       const field = pendingAttribute(line, previous)
       if (field) {
         attachAttribute(previous, field)
@@ -204,10 +217,13 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       if (!gate) { priorDate = undefined; continue }
       text = gate
     }
+    const actor = resolveActor(text, line, piece.breakBefore, bullet)
+    if (actor.reset && conditionStart !== piece.start) conditionStart = undefined
+    text = actor.text
     const status = submissionAudience(text)
     const inherited = /^[，,]\s*$/u.test(piece.breakBefore) ? pendingStatus : undefined
     pendingStatus = undefined
-    if (completedStatement(text)) {
+    if (actor.heading || actor.role === 'staff' || completedStatement(text)) {
       // A reported date cannot anchor a later, otherwise undated clock.
       priorDate = undefined
       conditionStart = undefined
@@ -276,7 +292,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       conditionStart = piece.start
       continue
     }
-    const ordered = conditionStart === undefined && previous?.kind === 'task' && !removed.has(previous)
+    const ordered = !actor.reset && conditionStart === undefined && previous?.kind === 'task' && !removed.has(previous)
       && lastEnd === piece.start - piece.breakBefore.length && orderedAfter(piece.breakBefore, text)
     const quoteStart = conditionStart ?? piece.contextStart ?? (ordered ? lastStart : piece.start)
     const quote = source.slice(quoteStart, piece.end).trim()
@@ -302,9 +318,9 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       continue
     }
     const linked = !!piece.linked && lastEnd === piece.start - piece.breakBefore.length
-    const joined = linked || /并/u.test(piece.breakBefore)
+    const joined = !actor.reset && (linked || /并/u.test(piece.breakBefore))
     const optional = optionalPattern.test(quote.replace(/二选一|三选一|任选其一|任选一项|任选一种/gu, '')) || !!((joined || ordered) && previous?.optional)
-    const conditional = addressed || !!piece.response || conditionStart !== undefined || conditionPattern.test(text) || !!((joined || ordered) && previous?.conditional)
+    const conditional = actor.role === 'restricted' || addressed || !!piece.response || conditionStart !== undefined || conditionPattern.test(text) || !!((joined || ordered) && previous?.conditional)
     // A final parenthesis on a joined attachment qualifies the preceding
     // action. A separately timed upload must keep its own action and deadline.
     const joinedAttachment = joined && text.match(/^附(?:上)?(.+?)[（(](?:提交|上传|交付|收件)?(?:窗口|期限|时间|截止)[：:]?(?:前)?[）)]$/u)
@@ -401,6 +417,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       ...(channel && canRoute(action) ? { channel } : {}),
       ...(availability ? { inferred: true } : {}),
       ...(ordered && action.kind === 'task' ? { after: { quote: previous.quote, title: previous.title } } : {}),
+      ...(actor.roleQuote ? { roleQuote: actor.roleQuote } : {}),
       optional, conditional, materials: [], ...(previousDates.length ? { previousDates } : {}),
     }
     if (inline) attachAttribute(item, inline)

@@ -50,6 +50,11 @@ export function localGraph(input: RecognitionInput) {
     const inferenceLevel = action.optional ? 'optional_suggestion' : action.inferred ? 'strong_inference' : 'explicit'
     const selected = inferenceLevel === 'explicit' && !action.conditional && !audience && !action.reviewWithdrawal
     const evidenceIds = [cite(action.quote)]
+    const roleQuote = action.roleQuote && !action.quote.includes(action.roleQuote) ? action.roleQuote : undefined
+    if (roleQuote) {
+      const id = cite(roleQuote)
+      if (!evidenceIds.includes(id)) evidenceIds.push(id)
+    }
     if (audience) {
       const audienceId = cite(audience)
       if (!evidenceIds.includes(audienceId)) evidenceIds.push(audienceId)
@@ -57,7 +62,7 @@ export function localGraph(input: RecognitionInput) {
         message: '请核对是否适用：' + audience, options: [], evidenceIds: [audienceId] })
     } else if (action.conditional || action.optional) {
       ambiguities.push({ id: 'ambiguity-' + (ambiguities.length + 1), field: '适用对象',
-        message: '请核对是否适用：' + action.quote.slice(0, 200), options: [], evidenceIds })
+        message: '请核对是否适用：' + (roleQuote ? roleQuote + ' · ' + action.title : action.quote).slice(0, 200), options: [], evidenceIds })
     }
     if (action.previousDates?.length) {
       const field = isEvent ? '原活动时间' : '原截止时间'

@@ -2,6 +2,7 @@ import { AlertTriangle, Check, CheckCheck, Clock3, FileText, FolderTree, ListChe
 import { useId, useRef, useState } from 'react'
 import { daySchedule, reviewTimeReasons } from '../recognition/daySchedule'
 import { DayScheduleEditor } from './DayScheduleEditor'
+import { reviewAudience } from '../recognition/reviewAudience'
 import { previewTentativeTime } from '../recognition/tentativeTime'
 import { ReplyDeadlineEditor } from './ReplyDeadlineEditor'
 import { useDialogFocusTrap } from '../lib/useDialogFocusTrap'
@@ -163,8 +164,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
       inferenceLevel={metadata?.inferenceLevel}
       prerequisites={metadata?.dependencyTempIds.map(id => draft.items.find(d => d.suggestion.id === id)?.suggestion.title)
         .filter(Boolean).join('、')}
-      condition={recognition?.ambiguities.find(entry => entry.field === '适用对象'
-        && entry.evidenceIds.some(id => metadata?.evidenceIds.includes(id)))?.message}
+      condition={reviewAudience(recognition, metadata?.evidenceIds)}
       milestones={recognition?.milestones.map((milestone) => ({ id: milestone.tempId, title: milestone.title })) ?? []}
       milestoneTempId={milestoneTempId}
       onMoveTask={onMoveTask}
@@ -303,6 +303,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
                 <strong>{event.title}</strong>
               </label>
               <span>{inferenceLabels[event.inferenceLevel]}</span><p>{event.description}</p>
+              {reviewAudience(recognition, event.evidenceIds) && <p className="review-next">{reviewAudience(recognition, event.evidenceIds)}</p>}
               <EventTimeFields eventId={event.tempId} onEventTime={onEventTime} confirming={confirming}
                 start={recognition?.timePoints.find(point => point.tempId === event.startTimePointTempId)}
                 end={recognition?.timePoints.find(point => point.tempId === event.endTimePointTempId)} />
