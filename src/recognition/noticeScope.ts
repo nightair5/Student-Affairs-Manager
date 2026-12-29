@@ -3,6 +3,7 @@ import { asksAboutDelivery, canRoute, deliveryAction, deliveryRoute, extraDelive
 import { stageClauses, type NoticeStage } from './stageClauses'
 import { allMustAttend, roleHeading, selectionSchedule } from './noticeActor'
 import { materialFields } from './materialFields'
+import { deliveryWording } from './deliveryWording'
 import { groupedDeadlines } from './groupedDeadlines'
 import { materialDeadline, unrelatedDeadline } from './materialDeadline'
 import { adjacentOptions, materialParts, noticeClause, voluntaryMaterial } from './materialGroups'
@@ -58,7 +59,7 @@ export interface ScopedAction extends LocalAction {
 
 const adjunct = /(?:随(?:表|文|件|申请|材料|报名表)?(?:一并)?附(?:上|带)?|一并附(?:上)?|附带|另附|须附|需附|附上)(.+)$/u
 const listIntro = /(?:附件材料清单|所需材料|材料清单|附件材料|附件说明|交付物|交付内容|交付件|补录材料|材料|包括|须交|要用|含)(?:列明|包括|含|是|为|有|如下)?[：:]?(.*)$/u
-const artifact = /表(?:单)?|单|证(?:书|明)?|报告|说明|稿|文稿|文件|文档|录音|视频|PPT|幻灯片|记录|协议|问卷|图表|流程图|设计图|海报|卡|票据|复印件|链接|提纲|问题|授权书|简历|材料|名单|论文|代码|压缩包|综述|声明|摘要|件|成片|反思|方案|数据|作品|陈述|文书|同意书|函|照片|书|扫描版|信/iu
+const artifact = /表(?:单)?|单|证(?:书|明)?|报告|说明|稿|文稿|文件|文档|录音|视频|PPT|幻灯片|记录|协议|问卷|图表|流程图|设计图|海报|卡|票据|复印件|链接|提纲|问题|授权书|简历|材料|名单|论文|代码|压缩包|综述|声明|摘要|件|成片|反思|方案|数据|作品|陈述|文书|同意书|函|照片|书|扫描版|信|(?:奖状|护照)$/iu
 const documentName = new RegExp('^(.*)(' + artifact.source + '|' + courseDocumentSuffix.source + ')(.*)$', 'iu')
 const courseDocument = new RegExp(courseDocumentSuffix.source + '$', 'u')
 const submission = /^(?:提交|上传|填写|打印|下载|交付|附|递交|交回|交|报送|制作|撰写|携带|出示|带|带来|带上|领取|发送|上交|补交)$/u
@@ -88,7 +89,7 @@ function attachments(object: string, quote: string, conditional: boolean, explic
       return /(?:书面|纸质|电子版)|[\d一二两三四五六七八九十百]+[个条组份道项][\p{Script=Han}A-Za-z]{2,20}问题$/u.test(name)
     }
     if (name.endsWith('信息')) return false
-    if (artifact.test(name.replace(/信息/gu, '')) || /(?:奖状|护照)$/u.test(name)) return true
+    if (artifact.test(name.replace(/信息/gu, ''))) return true
     if (!explicitList && context !== 'submission' || name.includes('或') || !courseDocument.test(name)) return false
     const join = name.indexOf('并')
     return join < 0 || !readAction(name.slice(join + 1), false)
@@ -351,7 +352,9 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const body = inline?.body ?? piece.text
     // The verified object in 带4月5日记录 contains a date, not a deadline.
     const allTimes = piece.meetingCarry ? [] : extractLocalTimes(body, referenceTime, zone, priorDate, months.anchors.get(piece.start))
-    const route = deliveryRoute(piece.subjectText ?? body.trim(), piece.meetingLabel ?? withoutTimes(piece.subjectText ?? body, allTimes))
+    const wording = !piece.subjectText && !piece.meetingLabel && !piece.reply && !piece.response
+      ? deliveryWording(body, allTimes, source.charAt(piece.end), documentName) : undefined
+    const route = wording?.route ?? deliveryRoute(piece.subjectText ?? body.trim(), piece.meetingLabel ?? withoutTimes(piece.subjectText ?? body, allTimes))
     const channel = piece.revisedChannel ?? (route.name ? { name: route.name, quote: line } : undefined)
     let text = allTimes.length ? route.text.replace(/[（(][）)]/gu, '') : route.text
     text = text.replace(/^(?:报名|提交|申请|答辩)(?:之)?前(?=请|须|应|需|先|务必)/u, '')
@@ -423,10 +426,11 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       conditionStart = undefined
       continue
     }
-    if (!piece.reply && !piece.response && asksAboutDelivery(line, source.charAt(piece.end))) {
+    const asksChannel = !piece.reply && !piece.response && asksAboutDelivery(line, source.charAt(piece.end))
+    if (wording?.question || asksChannel) {
       const end = piece.end + (/[？?]/u.test(source.charAt(piece.end)) ? 1 : 0)
       notes.push({ field: '提交要求', quote: source.slice(piece.start, end).trim(),
-        message: '通知在询问交件要求，请核对是否需要按该渠道提交。' })
+        message: asksChannel ? '通知在询问交件要求，请核对是否需要按该渠道提交。' : '通知在询问办理要求，请核对是否需要办理及其时间。' })
       conditionStart = undefined
       priorDate = undefined
       continue
@@ -515,7 +519,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const linked = !!piece.linked && lastEnd === piece.start - piece.breakBefore.length
     const joined = !actor.reset && (linked || /并/u.test(piece.breakBefore))
     const permission = (piece.checkAttendance || previous?.kind === 'event' && !hardBreak) && optionalCarry((linked ? piece.breakBefore : '') + line)
-    const optional = permission || voluntaryMaterial(quote) || !!((joined || ordered) && previous?.optional)
+    const optional = !!wording?.optional || permission || voluntaryMaterial(quote) || !!((joined || ordered) && previous?.optional)
     const conditional = !!stage?.audience || !!meeting?.restricted || actor.role === 'restricted' || addressed || !!piece.response || !!piece.checkAttendance || conditionStart !== undefined || conditionPattern.test(text) || !!((joined || ordered) && previous?.conditional)
     // A final parenthesis on a joined attachment qualifies the preceding
     // action. A separately timed upload must keep its own action and deadline.

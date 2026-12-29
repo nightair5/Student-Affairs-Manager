@@ -19,18 +19,23 @@ export function unrelatedDeadline(label: string, previous: ScopedAction) {
   return owner !== previous.object && owner !== previous.title && owner !== previous.verb
 }
 
+export function deadlineSubject(text: string) {
+  return labeled.exec(text)?.[1] ?? after.exec(text)?.[1]
+}
+
 export function materialDeadline(
   previous: ScopedAction, body: string, active: ScopedAction['times'],
   adjacent: boolean, documentName: RegExp,
 ): 'same' | 'review' | LocalAction | undefined {
-  if (previous.inferred && !previous.reviewWithdrawal || !handoff.test(previous.verb) || !previous.materials.length || !active.length || body.length > 100) return
+  if (previous.inferred && !previous.reviewWithdrawal || !handoff.test(previous.verb) && previous.verb !== '填写' || !previous.materials.length || !active.length || body.length > 100) return
   const [time] = active
   const text = (body.slice(0, time.start) + '@' + body.slice(time.end)).replace(/\s+/gu, '')
   const header = before.exec(text)
-  const name = labeled.exec(text)?.[1] ?? after.exec(text)?.[1]
+  const name = deadlineSubject(text)
     ?? (text === previous.object + '@' ? previous.object : undefined)
     ?? (header && (header[1] || previous.times.length) ? header[2] : undefined)
   const object = name === previous.object + previous.verb ? previous.object : name
+  if (previous.verb === '填写' && object !== previous.object) return
   // A named but incomplete label must not fall through to the generic
   // deadline rule: that would date every material on the prior task.
   if (!object && !/截止|期限/u.test(text)) return

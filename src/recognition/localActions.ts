@@ -52,7 +52,7 @@ export function submissionAudience(text: string) {
   if (application && !/^(?:名单|信息|总数|数量|数|的)/u.test(application[2])) {
     return { object: '', boundary: application[1], request: application[2].replace(/^可以(?=参加|出席)/u, '') }
   }
-  const match = /^(?:已报名(?:但|且|而))?(?:截至|截止至|之前|前)?((?:还|尚)?(?:未|没(?:有)?)|已(?:经)?|不|免于?)(?:提交|上交|上传|补交|交(?!换|流|接|通)|填写|完成)(.{0,32}?)(的(?:同学|学生|团队|队伍|申请人|人员|人)|者)(.*)$/u.exec(text)
+  const match = /^(?:已报名(?:但|且|而))?(?:截至|截止至|之前|前)?((?:还|尚)?(?:未|没(?:有)?)|已(?:经)?|不|免于?)(?:提交|上交|上传|补交|选交|交(?!换|流|接|通)|填写|完成)(.{0,32}?)(的(?:同学|学生|团队|队伍|申请人|人员|人)|者)(.*)$/u.exec(text)
   if (!match || /^(?:名单|信息|总数|数量|数|的)/u.test(match[4])) return
   return { object: match[1].startsWith('已') ? '' : match[2], boundary: match[3], request: match[4] }
 }
@@ -67,7 +67,7 @@ export function completedStatement(text: string) {
     if (/^.{0,32}?(?:上传|提交|缴费|登记|办理|报名)完毕了?$/u.test(text) && !/前|之前|务请|务须|最晚|最迟/u.test(text)) return true
   }
   const match = /^(.{0,24}?)已(?:经)?(?:于)?(.+)$/u.exec(text.trim())
-  if (!match || action.test(match[1]) || action.exec(match[2])?.index !== 0) return false
+  if (!match || action.test(match[1]) || action.exec(match[2])?.index !== 0 && !/^选交/u.test(match[2])) return false
   if (conditionPattern.test(text) || submissionAudience(text)) return false
   return !/(?:若|如果|是否|(?<!申)请|应当|还要|需|须|务必|记得|要求|之前|前要|的话|的(?:同学|学生|人员|团队|申请人|人)|者|后再)/u.test(text)
 }
@@ -262,7 +262,8 @@ export function readAction(value: string, timed: boolean): LocalAction | null {
   if (noun && (timed || /(?:自愿参加|自愿报名|可自愿参加)/u.test(text)) && (!match || noun.index < match.index) && !/前(?:需|请)?准备|材料|文稿|报告(?!厅)|报名|提交|上传|回复|确认|讲稿|文件|名单|通知书|总结|结束后|开始前/u.test(text)) {
     return event(text.replace(/(?:为|可)?自愿(?:参加|报名)/u, ''), value)
   }
-  if (/报名(?:受理|就关|截止|截至|到|结束|为止)|停止报名|关闭报名|报名$/u.test(text) && !/完成报名/u.test(text)) {
+  if (/报名(?:受理|就关|截止|截至|到|结束|为止)|停止报名|关闭报名|报名$/u.test(text) && !/完成报名/u.test(text)
+    && !(match?.index === 0 && delivery.test(match[0]))) {
     const name = tidy(text.split(/停止|关闭|报名/u)[0])
     return { kind: 'task', verb: '报名', object: name || '报名', title: name ? '报名' + name : '报名' }
   }

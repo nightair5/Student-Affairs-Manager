@@ -169,6 +169,35 @@ describe('remembering explicit material selections in a review draft', () => {
   })
 })
 
+describe('分开确认选交任务、材料和时间', () => {
+  it('首批只建必交项，主动采用选交材料和时限后才另行加入', () => {
+    const { workspace, draft, result } = prepare('请于4月7日12点前提交申请书，选交成绩单截止4月20日17点。')
+    expect(draft.items.map(item => item.selected)).toEqual([true, false])
+    expect(result.materials).toMatchObject([
+      { name: '申请书', required: true, selected: true },
+      { name: '成绩单', required: false, selected: false },
+    ])
+    const partial = confirm(workspace)
+    expect(partial.tasks.map(t => t.title)).toEqual(['提交申请书'])
+    expect(partial.materials.map(m => m.name)).toEqual(['申请书'])
+    expect(partial.timePoints.map(p => p.normalizedValue)).toEqual(['2026-04-07T12:00:00+08:00'])
+    const restored = read(partial)
+    const second = restored.items.find(item => item.status === '待确认')!
+    const active = setTaskSelection(restored, second.id, true)
+    const material = active.recognitionResult!.materials.find(m => m.name === '成绩单')!
+    const chosen = setReviewMaterial(active, material.tempId, true)
+    const date = chosen.recognitionResult!.timePoints.find(p => p.relatedMaterialTempIds.includes(material.tempId))!
+    expect(date.selected).toBe(false)
+    expect(reviewPlanInput(chosen, [], second.id).deadlineChoiceId).toBe(date.tempId)
+    date.selected = true
+    const saved = confirm(save(partial, chosen), second.id)
+    expect(saved.tasks.map(t => t.title)).toEqual(['提交申请书', '交成绩单'])
+    expect(saved.materials[1]).toMatchObject({ name: '成绩单', required: false, relatedTaskIds: [saved.tasks[1].id] })
+    expect(saved.timePoints[1]).toMatchObject({ normalizedValue: '2026-04-20T17:00:00+08:00',
+      relatedTaskIds: [saved.tasks[1].id], relatedMaterialIds: [saved.materials[1].id] })
+  })
+})
+
 describe('分开确认省略提交动作的材料', () => {
   it('首项不带入另一份材料的日期，恢复后明确选中第二项及其时间再提交', () => {
     const { workspace, draft } = prepare('请提交报名表，成绩单截止4月20日。')

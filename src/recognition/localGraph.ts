@@ -7,6 +7,7 @@ import type { RecognitionInput } from './pipeline'
 import type { RecognitionResult, TaskSuggestionV2 } from './types'
 import { addExternalTiming } from './externalTiming'
 import { deadlineType } from './localActions'
+import { canRoute } from './deliveryChannel'
 import { timeQuestion } from './uncertainFacts'
 import { scopeNotice } from './noticeScope'
 
@@ -51,6 +52,7 @@ export function localGraph(input: RecognitionInput) {
     const isEvent = action.kind === 'event'
     const inferenceLevel = action.optional ? 'optional_suggestion' : action.inferred ? 'strong_inference' : 'explicit'
     const selected = inferenceLevel === 'explicit' && !action.conditional && !audience && !action.reviewWithdrawal
+    const optionalDelivery = action.optional && (canRoute(action) || action.verb === '填写')
     const deliveryReview = typeof action.reviewWithdrawal === 'object' && action.reviewWithdrawal
     const evidenceIds = [cite(action.quote)]
     if (deliveryReview && deliveryReview.deliveryQuote !== action.quote) evidenceIds.push(cite(deliveryReview.deliveryQuote))
@@ -86,7 +88,7 @@ export function localGraph(input: RecognitionInput) {
     const itemMaterials = action.materials.slice(0, Math.min(20, 60 - materials.length)).map((item, index) => {
       const destination = item.channel === undefined ? channel : item.channel
       return {
-        tempId: 'material-' + (materials.length + index + 1), name: item.name, required: !item.conditional,
+        tempId: 'material-' + (materials.length + index + 1), name: item.name, required: !item.conditional && !optionalDelivery,
         formatRequirements: [...new Set(item.format)].slice(0, 10), namingRequirements: item.naming ?? [],
         quantity: null, submissionChannel: destination?.name ?? null, relatedTaskTempIds: [taskId],
         evidenceIds: [...new Set([cite(item.quote), ...(item.fieldQuotes ?? []).map(q => cite(q)),
@@ -120,7 +122,7 @@ export function localGraph(input: RecognitionInput) {
         tempId, type: isEvent && index === 1 && range ? 'event_end' : deadlineType(action),
         rawText: time.rawText.slice(0, 160), normalizedValue: time.normalizedValue,
         precision: time.precision, isAllDay: time.isAllDay, timezone: input.timezone,
-        needsConfirmation, selected: !needsConfirmation && !deliveryReview,
+        needsConfirmation, selected: !needsConfirmation && !deliveryReview && !optionalDelivery,
         relatedTaskTempIds: isEvent ? [] : [taskId],
         relatedMaterialTempIds: materialTempIds,
         evidenceIds: timeEvidence,

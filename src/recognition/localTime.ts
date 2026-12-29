@@ -44,7 +44,7 @@ const clock = new RegExp(
 )
 // An offset from another event cannot be anchored to the date of the notice itself.
 const eventRelative = /下次[\p{Script=Han}]{0,8}?(?:开始|结束|上课|课|课上)前|(?:(?:讲座|活动|课程|答辩|会议|比赛|面试|考试|培训)?结束|听完|(?:自结果)?发布|公布|收到)(?:后(?:的)?|之时起)(?:(?:次日|第二天)(?:中午|上午|下午|晚上)?前?|\d+\s*(?:小时|天|日)内)/u
-const unspecified = new RegExp('近期|近日|月底|月末|另行通知|时间待定|(?:时间|日期)(?:尚未确定|目前未知|未定|未知)'
+const unspecified = new RegExp('近期|近日|月底|月末|另行通知|(?:时间|日期)(?:待定|尚未确定|目前未知|未定|未知)'
   + '|(?<=(?:' + revisionPattern.source + ')[ \\t]*)(?:待定|未定)', 'u')
 const time = new RegExp(clock.source + '|' + period.source, 'u')
 // Consume a whole month expression before the bare-day branch can use the
