@@ -19,13 +19,85 @@ const markerPattern = new RegExp(replacement, 'gu')
 const continuation = new RegExp('^(?:目前|现已|现|现在|再次|又|再|后|最终|截止时间|日期|时间)?(?:' + replacement + ')[：:]?(?:之前|前|了)?$', 'u')
 const adjacent = (piece?: Clause) => piece && /^[，,][ \t]*$/u.test(piece.breakBefore)
 
+const meeting = /^(?:线[上下])?(?:开(?:个|班|例)?会|会议|班会|例会|召开会议)$/u
+const changeLead = new RegExp('^(.*?)[，,]?(?:时间)?(?:现已|现在|现|再次|又|再)?(?:' + revisionPattern.source + ')[：:]?$', 'u')
+const tentativeChange = /(?:可能|暂定|拟|或将)$/u
+const unasserted = /(?:尚未|并未|还未|未|(?:还|并)?没(?:有)?|不(?:会|再)?|是否|能否)$/u
+
+function meetingSubject(text: string) {
+  // A bare venue needs to pass the same campus place check as a normal meeting.
+  const body = text.replace(/^(?:在|到|赴|去)/u, '')
+  const action = readAction(/^[A-Za-z]?-?\d+[A-Za-z]?开/u.test(body) ? text : body, true)
+  if (action?.kind !== 'event') return
+  const name = action.location && body.startsWith(action.location) ? body.slice(action.location.length) : body
+  if (meeting.test(name)) return { name, location: action.location }
+}
+
+// A denied or proposed time isn't itself an appointment. Keep a request to
+// check the proposal ("请确认是否改为…") on the ordinary task path.
+function proposedMeeting<T extends Clause>(source: string, piece: T, readTimes: ReadTimes) {
+  if (!piece.text.includes('会') || !revisionPattern.test(piece.text)) return
+  const times = readTimes(piece.text)
+  if (times.length !== 1) return
+  const prefix = changeLead.exec(piece.text.slice(0, times[0].start).replace(/\s+/gu, ''))?.[1]
+  if (prefix === undefined) return
+  const before = prefix.replace(unasserted, '').replace(tentativeChange, '').replace(/时间$/u, '')
+  const after = piece.text.slice(times[0].end).trim()
+  if (before && !meeting.test(before) || after && !meetingSubject(after)) return
+  if (unasserted.test(prefix) || /[？?]/u.test(source.charAt(piece.end))) return 'skip'
+  if (tentativeChange.test(prefix)) return { ...piece, meetingLabel: after || before, tentative: true }
+}
+
+// A chain of changes may repeat the meeting verb or update its venue.
+function continuedMeeting(label: string, part: string, time: LocalTimeMatch) {
+  const prefix = changeLead.exec(part.slice(0, time.start).replace(/\s+/gu, ''))?.[1]
+  if (prefix === undefined || prefix.replace(tentativeChange, '')) return
+  const tail = part.slice(time.end).trim()
+  const updated = tail && meetingSubject(tail)
+  if (tail && (!updated || updated.name !== meetingSubject(label)?.name)) return
+  return { meetingLabel: updated && updated.location ? tail : label, tentative: !!prefix }
+}
+
+/** A revision can repeat the predicate or omit it after a negative original
+ * ("今天不开会，改为明天"). Require two dates and account for both sides;
+ * a venue on the effective side supersedes the old one. */
+function meetingCorrection<T extends Clause>(source: string, first: T, next: T | undefined, readTimes: ReadTimes) {
+  if (!first.text.includes('会')) return
+  const last = revisionPattern.test(first.text) ? first : next && adjacent(next) && revisionPattern.test(next.text) ? next : undefined
+  if (!last || last.end - first.start > 450 || /[？?]/u.test(source.charAt(last.end))) return
+  const text = source.slice(first.start, last.end)
+  const times = readTimes(text)
+  if (times.length !== 2 || times[1].isRangeEnd) return
+  const [from, to] = times
+  const middle = changeLead.exec(text.slice(from.end, to.start).replace(/\s+/gu, ''))
+  if (!middle || !/^(?:原定于?|从|由)?$/u.test(text.slice(0, from.start).trim())) return
+  const tentative = tentativeChange.test(middle[1])
+  const original = middle[1].replace(unasserted, '').replace(tentativeChange, '').replace(/[，,]$/u, '')
+  const before = original.replace(/^(?:不再|不)/u, '')
+  const after = text.slice(to.end).replace(/\s+/gu, '')
+  const previous = meetingSubject(before)
+  const current = after ? meetingSubject(after) : undefined
+  if (!previous || after && current?.name !== previous.name) return
+  if (unasserted.test(middle[1])) {
+    // An inline denial preserves the original schedule. Keep the span for
+    // verbatim evidence and expose only the asserted time to date extraction.
+    if (last !== first || original !== before) return
+    return { ...first, text: text.slice(0, from.end), meetingLabel: before }
+  }
+  const meetingLabel = current?.location ? after : original !== before ? previous.name : before
+  return { ...first, text, end: last.end, meetingLabel, tentative }
+}
+
 /** Only a subjectless confirmation can complete an adjacent tentative date
  * across a full stop. Never search backwards across unrelated statements. */
 export function correctionClauses<T extends Clause>(source: string, pieces: T[], readTimes: ReadTimes,
   withoutTimes: (text: string, times: LocalTimeMatch[]) => string) {
-  const result: Array<T & { subjectText?: string; revisedChannel?: DeliveryChannel; withdrawn?: boolean; oldNote?: string }> = []
+  const result: Array<T & { subjectText?: string; meetingLabel?: string; tentative?: boolean; revisedChannel?: DeliveryChannel; withdrawn?: boolean; oldNote?: string }> = []
   for (let i = 0; i < pieces.length; i++) {
-    const first = pieces[i]
+    const proposal = proposedMeeting(source, pieces[i], readTimes)
+    if (proposal === 'skip') continue
+    const first: (typeof result)[number] = proposal ?? meetingCorrection(source, pieces[i], pieces[i + 1], readTimes) ?? pieces[i]
+    if (first.end !== pieces[i].end) i++
     const next = pieces[i + 1]
     const postponed = delayed.test(first.text.trim())
     if (next && /^[，,。][ \t]*$/u.test(next.breakBefore) && next.end - first.start <= 450
@@ -57,15 +129,19 @@ export function correctionClauses<T extends Clause>(source: string, pieces: T[],
     let revisedChannel: DeliveryChannel | undefined
     if (postponed || firstTimes.length) {
       const firstText = withoutTimes(first.text, firstTimes)
-      const subject = (implicitDeadline(firstText, true) ?? readAction(firstText, true))?.object.replace(/^参加/u, '')
+      const subject = first.meetingLabel ? meetingSubject(first.meetingLabel)?.name
+        : (implicitDeadline(firstText, true) ?? readAction(firstText, true))?.object.replace(/^参加/u, '')
       while (adjacent(pieces[end + 1]) && pieces[end + 1].end - first.start <= 450) {
         const part = pieces[end + 1].text
+        if (subject && meeting.test(subject) && /[？?]/u.test(source.charAt(pieces[end + 1].end))) break
         const times = end === i ? nextTimes : readTimes(part)
         const label = withoutTimes(part, times)
         const rest = subject && label.startsWith(subject) ? label.slice(subject.length) : label
         if (!times.length && withdrawn.test(rest)) { cancelled = true; end++; break }
         if (!times.length) break
-        if (!continuation.test(rest)) {
+        const meetingChange = first.meetingLabel && times.length === 1 && continuedMeeting(first.meetingLabel, part, times[0])
+        if (meetingChange) Object.assign(first, meetingChange)
+        else if (!continuation.test(rest)) {
           const channel = times.length === 1 && revisedDelivery(first.text, firstText, part, rest)
           if (!channel) break
           revisedChannel = channel

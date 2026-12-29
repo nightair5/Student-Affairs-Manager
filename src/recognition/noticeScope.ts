@@ -250,7 +250,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const inline = piece.subjectText ? undefined : inlineAttribute(piece.text)
     const body = inline?.body ?? piece.text
     const allTimes = extractLocalTimes(body, referenceTime, zone, priorDate)
-    const route = deliveryRoute(piece.subjectText ?? body.trim(), withoutTimes(piece.subjectText ?? body, allTimes))
+    const route = deliveryRoute(piece.subjectText ?? body.trim(), piece.meetingLabel ?? withoutTimes(piece.subjectText ?? body, allTimes))
     const channel = piece.revisedChannel ?? (route.name ? { name: route.name, quote: line } : undefined)
     let text = allTimes.length ? route.text.replace(/[（(][）)]/gu, '') : route.text
     text = text.replace(/^(?:报名|提交|申请|答辩)(?:之)?前(?=请|须|应|需|先|务必)/u, '')
@@ -292,7 +292,9 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const times = status ? allTimes.filter(time => time.start > piece.text.indexOf(status.boundary)) : allTimes
     const { current, previousDates } = effectiveDates(piece.text, applyHeading(piece.text, times, piece.breakBefore), piece.withdrawn)
     if (piece.oldNote) previousDates.push(piece.oldNote)
-    const provisional = tentativeClock(body, current)
+    const provisional = piece.tentative || tentativeClock(body, current)
+    // An unconfirmed proposal does not invalidate the original date.
+    if (piece.tentative) previousDates.length = 0
     if (times.length) priorDate = provisional || inline?.timing ? undefined : current.at(-1)?.normalizedValue?.slice(0, 10)
     if (provisional) text = text.replace(/^(?:拟于|暂定(?:于|为)?)/u, '')
     const resolved = current.map(time => ({
