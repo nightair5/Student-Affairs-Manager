@@ -307,6 +307,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
               const enabled = material.relatedTaskTempIds.some(id => selectedPending.some(item => item.suggestion.id === id))
               const group = groups.find(options => options.some(option => option.tempId === material.tempId))
               const constraints = [
+                ...(material.quantity == null ? [] : [material.quantity + ' 份']),
                 ...material.formatRequirements, ...material.namingRequirements.map(name => '命名为“' + name + '”'),
               ].join('、')
               return <label key={material.tempId}>

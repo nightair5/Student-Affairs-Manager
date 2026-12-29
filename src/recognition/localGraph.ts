@@ -93,7 +93,8 @@ export function localGraph(input: RecognitionInput) {
       return {
         tempId: 'material-' + (materials.length + index + 1), name: item.name, required: !item.conditional && !optionalDelivery,
         formatRequirements: [...new Set(item.format)].slice(0, 10), namingRequirements: item.naming ?? [],
-        quantity: null, submissionChannel: destination?.name ?? null, relatedTaskTempIds: [taskId],
+        quantity: selected && !item.conditional && action.materials.length === 1 ? item.quantity ?? null : null,
+        submissionChannel: destination?.name ?? null, relatedTaskTempIds: [taskId],
         evidenceIds: [...new Set([cite(item.quote), ...(item.fieldQuotes ?? []).map(q => cite(q)),
           ...(destination ? [cite(destination.quote)] : [])])],
         confidence: 0.8, selected: selected && !item.conditional,

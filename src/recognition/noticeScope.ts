@@ -5,6 +5,7 @@ import { allMustAttend, roleHeading, selectionSchedule } from './noticeActor'
 import { materialFields } from './materialFields'
 import { deliveryWording } from './deliveryWording'
 import { groupedDeadlines } from './groupedDeadlines'
+import { countedDeadline, countedMaterials } from './materialQuantity'
 import { formattedFile, materialDeadline, unrelatedDeadline, writingDeadline } from './materialDeadline'
 import { adjacentOptions, maskFormats, materialName, materialParts, noticeClause, splitMaterials, voluntaryMaterial } from './materialGroups'
 import { deadlineBlocks } from './deadlineBlocks'
@@ -31,6 +32,7 @@ import { bindEventContext } from './eventContext'
 
 interface Attachment {
   name: string
+  quantity?: number
   quote: string
   conditional: boolean
   format: string[]
@@ -594,7 +596,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       const owners = items.flatMap(item => item.materials).filter(m => text.startsWith(m.name))
       if (owners.length === 1) {
         const file = owners[0]
-        if (maskFormats(file.quote) !== file.quote) {
+        if (file.quantity || maskFormats(file.quote) !== file.quote) {
           const refs = file.fieldQuotes ??= []
           if (file.format.length >= 10 || refs.length >= 18) { unresolved.push(line); continue }
           refs.push(line)
@@ -635,11 +637,13 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const candidate = (active.length === 1 || previousDates.length ? implicitDeadline(text, !!piece.subjectText || !!previousDates.length) : null) ?? resolveAction()
     const asksDeadline = /[？?]/u.test(source.charAt(piece.end)) || /(?:是否|能否|吗$)/u.test(text)
     let field: ReturnType<typeof materialDeadline>
-    if (previous && active.length && !hardBreak && !routed && !bound
-      && (!candidate || candidate.inferred || writingDeadline(previous, body, active))
-      && !previousDates.length && !piece.subjectText) {
+    if (previous && active.length && !hardBreak && !routed && !bound && !previousDates.length && !piece.subjectText) {
       const adjacent = !!neighbor && !conditional && !optional && !channel && !inline && !asksDeadline
-      field = materialDeadline(previous, body, active, adjacent, documentName)
+      const copy = adjacent && countedDeadline(previous, source, body, active, documentName, lastStart, piece.end)
+      if (copy) field = 'same'
+      else if (!candidate || candidate.inferred || writingDeadline(previous, body, active)) {
+        field = materialDeadline(previous, body, active, adjacent, documentName)
+      }
       if (!field && !candidate && !previous.times.length && (unrelatedDeadline(text, previous)
         || asksDeadline && /截止|期限|最晚/u.test(text))) field = 'review'
     }
@@ -735,6 +739,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
         const carry = (inMeeting || !!piece.checkAttendance) && carriedItems(action)
         const context = extra ? 'submission' : materialContext(action, carry, handoff)
         item.materials.push(...attachments(action.object, extra || form ? item.quote : quote, false, false, context))
+        // Establish the base name before later labels try to bind by name.
+        item.materials = countedMaterials(item, source, documentName)
       }
     }
     const inheritsWindow = previous && !removed.has(previous) && lastEnd === piece.start - piece.breakBefore.length
