@@ -7,7 +7,7 @@ export const pendingVenue = /^(?:具体)?(?:地点|教室|会场|场地|会议�
 /** A date introducing a list of clocks is their context, not another deadline.
  * The clock parser alone supplies exact dates. An omitted month stays unknown. */
 export function dailyHeadingScope() {
-  let heading: Pick<LocalTimeMatch, 'calendarEvidence' | 'yearMissing'> | undefined
+  let heading: Pick<LocalTimeMatch, 'calendarEvidence' | 'monthEvidence' | 'yearMissing'> | undefined
   return (text: string, times: LocalTimeMatch[], separator: string) => {
     const [day, first] = times
     const headingHere = day?.hasDate && !day.hasClock && !text.slice(0, day.start).trim()
@@ -15,7 +15,11 @@ export function dailyHeadingScope() {
       && first?.hasClock && !first.hasDate && !first.isRangeEnd
       && dayLabel.test(text.slice(day.end, first.start).replace(/\s+/gu, ''))
     if (headingHere) {
-      heading = { calendarEvidence: text.slice(day.start, first.start).trim(), ...(day.yearMissing ? { yearMissing: true } : {}) }
+      heading = {
+        calendarEvidence: text.slice(day.start, first.start).trim(),
+        ...(day.monthEvidence ? { monthEvidence: day.monthEvidence } : {}),
+        ...(day.yearMissing ? { yearMissing: true } : {}),
+      }
       times = times.slice(1)
     } else if (!/^[，,；;]$/u.test(separator) || !times.length || times.some(t => t.hasDate || !t.hasClock)) {
       heading = undefined
@@ -39,7 +43,7 @@ export function timeQuestion(
     return
   }
   const month = time.calendarEvidence?.match(/^(\d{1,2}\s*[日号]).*[：:]$/u)
-  if (month && time.hasClock && !time.normalizedValue) {
+  if (month && !time.monthEvidence && time.hasClock && !time.normalizedValue) {
     const id = evidenceIds[evidenceIds.length - 1]
     if (ambiguities.some(a => a.field === '日程月份' && a.evidenceIds.includes(id))) return
     ambiguities.push({

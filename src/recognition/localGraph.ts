@@ -113,7 +113,8 @@ export function localGraph(input: RecognitionInput) {
       const time = problem ? holdForReview(original) : original
       const tempId = 'time-' + (timePoints.length + 1)
       const needsConfirmation = conflict || time.needsConfirmation
-      const timeEvidence = time.calendarEvidence ? [...new Set([...evidenceIds, cite(time.calendarEvidence)])] : evidenceIds
+      const anchors = [time.monthEvidence, time.calendarEvidence].flatMap(quote => quote ? [cite(quote)] : [])
+      const timeEvidence = anchors.length ? [...new Set([...evidenceIds, ...anchors])] : evidenceIds
       timePointTempIds.push(tempId)
       timePoints.push({
         tempId, type: isEvent && index === 1 && range ? 'event_end' : deadlineType(action),

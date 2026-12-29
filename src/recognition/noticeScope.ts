@@ -10,6 +10,7 @@ import { meetingTiming } from './afterMeeting'
 import { orderedAfter, orderedClauses, prerequisite } from './orderedActions'
 import { citeDelivery, deliveryEmphasis, questionDelivery, repeatsDelivery, singleDelivery } from './deliveryEmphasis'
 import { withdrawal, type WithdrawalNote } from './withdrawn'
+import { monthHeadings } from './monthHeading'
 import { dailyHeadingScope } from './uncertainFacts'
 import { attachAttribute, holdForReview, inlineAttribute, pendingAttribute, pendingEvent, tentativeClock } from './timingNotes'
 import { changeAdjacentMeeting, correctionClauses, effectiveDates, implicitDeadline, linkedMeeting } from './dateCorrection'
@@ -222,7 +223,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   const readTimes = (text: string) => extractLocalTimes(text, referenceTime, zone)
   const fields = materialFields(attachments, unresolved)
   const deadlines = deadlineBlocks(source, readTimes)
-  const staged = stageClauses(clauses(source, readTimes), readTimes)
+  const months = monthHeadings(clauses(source, readTimes), readTimes)
+  const staged = stageClauses(months.pieces, readTimes)
   const steps = orderedClauses(staged.pieces, s => withoutTimes(s, readTimes(s)))
   const formatted = bindFormatObjects(steps, readTimes)
   const pieces = bindShiftResponses(source, formatted, readTimes, withoutTimes)
@@ -344,7 +346,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const inline = piece.subjectText ? undefined : inlineAttribute(piece.text)
     const body = inline?.body ?? piece.text
     // The verified object in 带4月5日记录 contains a date, not a deadline.
-    const allTimes = piece.meetingCarry ? [] : extractLocalTimes(body, referenceTime, zone, priorDate)
+    const allTimes = piece.meetingCarry ? [] : extractLocalTimes(body, referenceTime, zone, priorDate, months.anchors.get(piece.start))
     const route = deliveryRoute(piece.subjectText ?? body.trim(), piece.meetingLabel ?? withoutTimes(piece.subjectText ?? body, allTimes))
     const channel = piece.revisedChannel ?? (route.name ? { name: route.name, quote: line } : undefined)
     let text = allTimes.length ? route.text.replace(/[（(][）)]/gu, '') : route.text

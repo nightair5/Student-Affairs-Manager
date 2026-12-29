@@ -7,6 +7,7 @@ import type { ExtractionDraft } from '../types'
 import { buildLocalRecognition } from './pipeline'
 import { updateReviewItem } from './reviewEdits'
 import { reviewSelection } from './reviewSelection'
+import { materialChoices, reviewPlanInput, toggleReviewMaterial } from './reviewState'
 import { isRecognitionResult } from './schema'
 import type { RecognitionResult } from './types'
 
@@ -151,6 +152,26 @@ describe('user corrections to unconfirmed recognition facts', () => {
     const { draft, id } = prepare()
     expect(updateReviewItem(draft, id, { materials: ['表'.repeat(101)] })).toBe(draft)
     expect(updateReviewItem(draft, id, { materials: Array.from({ length: 21 }, (_, index) => `表${index}`) })).toBe(draft)
+  })
+
+  it('isolates both alternatives before clearing one task and then switching its shared choice', () => {
+    const { workspace, draft, result, id } = prepare('请提交报告或海报（二选一）。请上传报名表。', (result) => {
+      const [first, second] = result.standaloneTasks
+      second.materialTempIds.push(...first.materialTempIds)
+      for (const material of result.materials.filter(m => first.materialTempIds.includes(m.tempId))) {
+        material.relatedTaskTempIds.push(second.tempId)
+      }
+    })
+    const chosen = toggleReviewMaterial(draft, result.materials[0].tempId, true)
+    const cleared = updateReviewItem(chosen, id, { materials: [] })
+    expect(reviewPlanInput(cleared, [], id).error).toMatch(/选一/u)
+    expect(reviewPlanInput(cleared, [], draft.items[1].id).error).toBe('')
+    const options = materialChoices(cleared, draft.items[0].suggestion.id)[0]
+    const switched = toggleReviewMaterial(cleared, options.find(m => m.name === '海报')!.tempId, true)
+    expect(switched.items[1]).toEqual(chosen.items[1])
+    expect(reviewPlanInput(switched, []).error).toBe('')
+    const { view } = confirm(workspace, switched)
+    expect(view.tasks.map(task => task.materials.map(m => m.name))).toEqual([['海报'], ['报告', '报名表']])
   })
 
   it('keeps already committed shared materials and dates unchanged when the remaining task is edited', () => {

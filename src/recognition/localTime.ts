@@ -1,5 +1,6 @@
 import { addDateOnlyDays, instantToWallClock, isDateOnly, zonedLocalDateTimeToInstant } from '../lib/timeSemantics'
 import { courseDocumentSuffix, eventNoun } from './localActions'
+import type { CalendarMonth } from './monthHeading'
 import type { TimePointSuggestionV2 } from './types'
 
 export interface LocalTimeMatch extends Pick<TimePointSuggestionV2,
@@ -10,6 +11,7 @@ export interface LocalTimeMatch extends Pick<TimePointSuggestionV2,
   hasClock: boolean
   isRangeEnd: boolean
   calendarEvidence?: string
+  monthEvidence?: string
   yearMissing?: boolean
 }
 
@@ -233,7 +235,7 @@ function exactTime(day: string, time: NonNullable<ReturnType<typeof clockValue>>
 }
 
 /** Unmodified source offsets are used by the caller to assign each mention to an action or event. */
-export function extractLocalTimes(text: string, referenceTime: Date, timezone: string, inheritedDate?: string): LocalTimeMatch[] {
+export function extractLocalTimes(text: string, referenceTime: Date, timezone: string, inheritedDate?: string, month?: CalendarMonth): LocalTimeMatch[] {
   let today: string | undefined
   const matches: LocalTimeMatch[] = []
   let context = inheritedDate && isDateOnly(inheritedDate) ? inheritedDate : undefined
@@ -286,8 +288,12 @@ export function extractLocalTimes(text: string, referenceTime: Date, timezone: s
     const denied = relative && /(?:不是|并非|不在|不于|不定于)[ \t]*$/u.test(between)
     // Only uninterrupted lists share the preceding date's explicit future year.
     const datedList = previous && /^\s*(?:以?后)?\s*[、,，]\s*$/u.test(between)
-    const yearMissing = missingYear(rawDate, today, isRangeEnd || datedList ? context : undefined, isRangeEnd)
-    context = unresolved || denied || groups.vague || yearMissing ? undefined : resolveDate(rawDate, today, context, isRangeEnd)
+    // Compose only for calendar validation. Source offsets and the quoted day stay verbatim.
+    const fromHeading = month && /^\d{1,2}\s*[日号]$/u.test(rawDate) && (!previous || previous.monthEvidence)
+    const calendar = fromHeading ? month.raw + rawDate : rawDate
+    const monthEvidence = fromHeading ? month.quote : !rawDate && context ? previous?.monthEvidence : undefined
+    const yearMissing = missingYear(calendar, today, isRangeEnd || datedList ? context : undefined, isRangeEnd)
+    context = unresolved || denied || groups.vague || yearMissing ? undefined : resolveDate(calendar, today, fromHeading ? undefined : context, isRangeEnd)
     const weekday = groups.weekday?.match(weekdayLabel)?.[1]
     if (context && weekday && weekdayOf(context) !== weekdayNumber(weekday)) context = undefined
     let normalizedValue: string | null = null
@@ -308,6 +314,7 @@ export function extractLocalTimes(text: string, referenceTime: Date, timezone: s
       start: match.index, end: match.index + rawText.length, rawText,
       normalizedValue, precision, isAllDay: precision === 'date_only',
       ...(yearMissing ? { yearMissing } : {}),
+      ...(monthEvidence ? { monthEvidence } : {}),
       needsConfirmation: normalizedValue === null, hasDate: !!rawDate, hasClock: !!clock, isRangeEnd,
     })
   }

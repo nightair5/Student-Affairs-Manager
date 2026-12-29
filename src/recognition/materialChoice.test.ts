@@ -4,6 +4,7 @@ import { createGoldenWorkspaceV8 } from '../domain/v2/fixtures'
 import { mergeLegacyViewIntoWorkspaceV8, workspaceV8ToLegacyView } from '../domain/v2/legacyView'
 import type { WorkspaceV8 } from '../domain/v2/types'
 import { buildLocalRecognition } from './pipeline'
+import { updateReviewItem } from './reviewEdits'
 import { buildReviewPlan, reviewDraft, reviewPlanInput, setTaskSelection, toggleReviewMaterial } from './reviewState'
 import { tasksOf } from './reviewSelection'
 import { isRecognitionResult } from './schema'
@@ -92,6 +93,46 @@ describe('an audience or a choice qualifies only the corresponding action or mat
 })
 
 describe('必交材料与单独的任选组', () => {
+  it('清空已选材料后仍须选择，原始候选及其依据可恢复并重新确认', () => {
+    const { draft, result, save } = open('请于4月12日17点前在学院网站上传报告或海报（二选一）。')
+    const id = draft.items[0].id
+    const chosen = toggleReviewMaterial(draft, result.materials[0].tempId, true)
+    const cleared = updateReviewItem(chosen, id, { materials: [] })
+    expect(reviewPlanInput(cleared, []).error).toMatch(/报告、海报中选一/u)
+    expect(reviewPlanInput(cleared, [], id).error).toMatch(/选一/u)
+    expect(cleared.recognitionResult).toEqual(result)
+    expect(cleared.items[0].suggestion.materials).toEqual([])
+    expect(cleared.items[0].history?.at(-1)).toMatchObject({ actor: 'user', field: '识别建议' })
+    const second = toggleReviewMaterial(cleared, result.materials[1].tempId, true)
+    expect(save(second).tasks[0].materials.map(m => m.name)).toEqual(['海报'])
+    const first = updateReviewItem(second, id, { materials: ['报告'] })
+    expect(save(first).tasks[0].materials.map(m => m.name)).toEqual(['报告'])
+    expect(reviewPlanInput(updateReviewItem(first, id, { materials: ['报告', '海报'] }), []).error).toMatch(/选一/u)
+  })
+
+  it('用手填附件替换某组选项时，保留其余必交件和已选组，手填附件不冒用原文', () => {
+    const { draft, result, save } = open('请在学院网站上传申请书和（成绩单或奖状，二选一）和（身份证或学生证，二选一）。')
+    const one = toggleReviewMaterial(draft, result.materials[1].tempId, true)
+    const both = toggleReviewMaterial(one, result.materials[4].tempId, true)
+    const changed = updateReviewItem(both, draft.items[0].id, { materials: ['申请书', '手填附件', '学生证'] })
+    expect(reviewPlanInput(changed, []).error).toMatch(/成绩单、奖状中选一/u)
+    const unchecked = toggleReviewMaterial(both, result.materials[1].tempId, false)
+    expect(changed.recognitionResult?.materials.slice(0, 5)).toEqual(unchecked.recognitionResult?.materials)
+    expect(changed.recognitionResult?.materials[5]).toMatchObject({
+      name: '手填附件', selected: true, submissionChannel: null, evidenceIds: [],
+    })
+    const restored = toggleReviewMaterial(changed, result.materials[2].tempId, true)
+    expect(save(restored).tasks[0].materials.map(m => m.name)).toEqual(['申请书', '奖状', '学生证', '手填附件'])
+  })
+
+  it('新增附件时不会顺带勾选与必交件同名的另一选项', () => {
+    const { draft, result, save } = open('请提交成绩单和（成绩单或奖状，二选一）。')
+    const chosen = toggleReviewMaterial(draft, result.materials[2].tempId, true)
+    const edited = updateReviewItem(chosen, draft.items[0].id, { materials: ['成绩单', '奖状', '补充说明'] })
+    expect(edited.recognitionResult?.materials.slice(0, 3)).toEqual(chosen.recognitionResult?.materials)
+    expect(save(edited).tasks[0].materials.map(m => m.name)).toEqual(['成绩单', '奖状', '补充说明'])
+  })
+
   it.each([
     ['请交申请表，另附身份证或学生证复印件（二选一）', '申请表', '身份证', '学生证复印件'],
     ['请提交申请书和（成绩单或奖状，二选一）', '申请书', '成绩单', '奖状'],

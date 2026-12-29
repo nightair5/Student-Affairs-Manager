@@ -1,7 +1,7 @@
 import { isDateOnly, parseBusinessDateTime, resolveWorkspaceTimeZone } from '../lib/timeSemantics'
 import { updateDraftItem } from '../lib/workspace'
 import type { DraftItem, ExtractionDraft, ParsedSuggestion } from '../types'
-import { isDeadline, reviewTaskTimePoints, tasksOf } from './reviewSelection'
+import { isDeadline, materialChoices, reviewTaskTimePoints, tasksOf } from './reviewFacts'
 import { isRecognitionResult } from './schema'
 import type { RecognitionResult, TaskSuggestionV2, TimePointSuggestionV2 } from './types'
 
@@ -19,7 +19,7 @@ function nextId(result: RecognitionResult, kind: 'time' | 'material'): string {
 
 // A committed v8 entity keeps its original ID on subsequent partial commits.
 // Isolate the edited task before changing a shared date or attachment.
-function isolateSharedFacts(result: RecognitionResult, task: TaskSuggestionV2, names: string[]) {
+function isolateSharedFacts(result: RecognitionResult, task: TaskSuggestionV2, names: string[], choiceIds: Set<string>) {
   const id = task.tempId
   const deadlines = reviewTaskTimePoints(result, id).filter(isDeadline)
   const owners = new Map(result.materials.map((material) => [material.tempId, material.relatedTaskTempIds]))
@@ -37,8 +37,11 @@ function isolateSharedFacts(result: RecognitionResult, task: TaskSuggestionV2, n
   }
   for (const material of [...result.materials]) {
     if (!material.relatedTaskTempIds.includes(id) || !material.relatedTaskTempIds.some((owner) => owner !== id)) continue
-    if (material.selected === false && !names.includes(material.name)) continue
+    // Isolate unchecked alternatives too, so selecting one later cannot change a different task.
+    const isChoice = choiceIds.has(material.tempId)
+    if (!isChoice && material.selected === false && !names.includes(material.name)) continue
     const copy = { ...material, tempId: nextId(result, 'material'), relatedTaskTempIds: [id] }
+    if (isChoice) choiceIds.add(copy.tempId)
     material.relatedTaskTempIds = material.relatedTaskTempIds.filter((owner) => owner !== id)
     task.materialTempIds = task.materialTempIds.map((key) => key === material.tempId ? copy.tempId : key)
     result.materials.push(copy)
@@ -76,9 +79,11 @@ function setDeadline(result: RecognitionResult, task: TaskSuggestionV2, value: s
   task.timePointTempIds = [point.tempId, ...task.timePointTempIds.filter((id) => id !== point.tempId)]
 }
 
-function setMaterials(result: RecognitionResult, task: TaskSuggestionV2, previous: string[], names: string[]) {
+function setMaterials(result: RecognitionResult, task: TaskSuggestionV2, previous: string[], names: string[], choiceIds: ReadonlySet<string>) {
   const owned = result.materials.filter((material) => material.relatedTaskTempIds.includes(task.tempId))
-  const removed = owned.filter((material) => material.selected !== false && previous.includes(material.name) && !names.includes(material.name))
+  // The text list edits the selection, never the source alternatives or their evidence.
+  const removed = owned.filter((material) => !choiceIds.has(material.tempId) && material.selected !== false
+    && previous.includes(material.name) && !names.includes(material.name))
   const added = names.filter((name) => !owned.some((material) => material.name === name))
   if (removed.length === 1 && added.length === 1 && previous.length === names.length) {
     removed[0].name = added[0]
@@ -92,7 +97,11 @@ function setMaterials(result: RecognitionResult, task: TaskSuggestionV2, previou
     point.relatedMaterialTempIds = point.relatedMaterialTempIds.filter((id) => !deleted.has(id))
   }
   for (const material of owned) {
-    if (names.includes(material.name)) material.selected = true
+    const selected = names.includes(material.name)
+    if (choiceIds.has(material.tempId)) {
+      // Unchanged labels can refer to distinct IDs in different groups.
+      if (selected !== previous.includes(material.name)) material.selected = selected
+    } else if (selected) material.selected = true
   }
   const deadline = primaryDeadline(result, task.tempId)
   for (const name of added) {
@@ -134,8 +143,9 @@ export function updateReviewItem(
   const task = tasksOf(result).find((candidate) => candidate.tempId === id)
   if (!task) return draft
   if (priorityChanged) task.prioritySuggestion = changes.priority === '高' ? 'high' : changes.priority === '低' ? 'low' : 'medium'
-  if (deadlineChanged || materialsChanged) isolateSharedFacts(result, task, changes.materials ?? [])
+  const choiceIds = new Set(materialChoices(draft, id).flat().map(option => option.tempId))
+  if (deadlineChanged || materialsChanged) isolateSharedFacts(result, task, changes.materials ?? [], choiceIds)
   if (deadlineChanged && changes.deadline !== undefined) setDeadline(result, task, changes.deadline, timezone)
-  if (materialsChanged && changes.materials) setMaterials(result, task, item.suggestion.materials, changes.materials)
+  if (materialsChanged && changes.materials) setMaterials(result, task, item.suggestion.materials, changes.materials, choiceIds)
   return isRecognitionResult(result) ? { ...updated, recognitionResult: result } : draft
 }
