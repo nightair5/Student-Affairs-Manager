@@ -10,7 +10,7 @@ import { orderedAfter, orderedClauses, prerequisite } from './orderedActions'
 import { withdrawal, type WithdrawalNote } from './withdrawn'
 import { dailyHeadingScope } from './uncertainFacts'
 import { attachAttribute, holdForReview, inlineAttribute, pendingAttribute, pendingEvent, tentativeClock } from './timingNotes'
-import { correctionClauses, effectiveDates, implicitDeadline } from './dateCorrection'
+import { changeAdjacentMeeting, correctionClauses, effectiveDates, implicitDeadline, linkedMeeting } from './dateCorrection'
 import { carriedItems, linkedClauses, readLinkedAction } from './linkedActions'
 import { completedStatement, scopedSubmission, submissionAudience, candidateAudience, conditionPattern, isPremise, isBackground, optionalPattern, readAction, type LocalAction } from './localActions'
 import { applicationAt } from './applicationScope'
@@ -165,6 +165,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   const formatted = bindFormatObjects(steps, readTimes)
   const pieces = bindShiftResponses(source, formatted, readTimes, withoutTimes)
   let lastEnd = -1
+  const carriedMeetings = new Map<ScopedAction, ScopedAction>()
   let carrying: { event: ScopedAction; task: ScopedAction; start: number } | undefined
   let previousEnd = 0
   const applyHeading = dailyHeadingScope()
@@ -196,7 +197,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const interval = /^[，,]$/u.test(piece.breakBefore) ? pendingInterval : undefined
     pendingInterval = undefined
     if (/[。！？!?；;\r\n]/u.test(piece.breakBefore)) { sentenceAt = items.length; sentenceStart = piece.start }
-    const previous = newSection ? undefined : items.at(-1)
+    const last = newSection ? undefined : items.at(-1)
+    const previous = piece.meetingCarry && last ? carriedMeetings.get(last) ?? last : last
     // If the meeting was excluded (e.g. staff only), so is its instruction.
     if (piece.meetingCarry && (previous?.kind !== 'event' || lastEnd !== piece.start - piece.breakBefore.length)) continue
     const hardBreak = newSection || /[。！？!?\n]/u.test(piece.breakBefore)
@@ -216,6 +218,14 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       const pair = carrying?.task === previous && !removed.has(carrying.event) && piece.end - carrying.start <= 500
         ? carrying : undefined
       const event = pair?.event ?? (previous.kind === 'event' ? previous : undefined)
+      if (event && (!pair || carriedMeetings.has(previous)) && !/[？?]/u.test(source.charAt(piece.end))
+        && changeAdjacentMeeting(event, pair?.task, line, source.slice(pair?.start ?? lastStart, piece.end).trim(),
+          value => extractLocalTimes(value, referenceTime, zone, priorDate))) {
+        priorDate = event.times.at(-1)?.normalizedValue?.slice(0, 10)
+        lastStart = pair?.start ?? lastStart
+        lastEnd = piece.end
+        continue
+      }
       const audience = event ? line.replace(/(?:参加|出席|参与)$/u, '') : line
       if (/^(?:只限|仅限|仅|限)/u.test(line) && roleHeading(audience) === 'restricted'
         && !/[：:]$/u.test(line) && /^\s*(?:[。！？!?；;\r\n]|$)/u.test(source.slice(piece.end))) {
@@ -330,7 +340,9 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     if (isBackground(text)) {
       if (previous && /^[，,]$/u.test(piece.breakBefore) && lastEnd === piece.start - piece.breakBefore.length) {
         const end = piece.end + (/^[？?]$/u.test(source[piece.end]) ? 1 : 0)
-        const note = withdrawal(items.slice(sentenceAt), text, active, source.slice(sentenceStart, end).trim(), removed)
+        const meeting = carriedMeetings.get(previous)
+        const note = withdrawal(items.slice(sentenceAt), text, active, source.slice(sentenceStart, end).trim(), removed, meeting)
+        if (meeting && removed.has(meeting)) priorDate = undefined
         if (note) notes.push(note)
       }
       conditionStart = undefined
@@ -531,6 +543,9 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       && !removed.has(previous) && lastEnd === piece.start - piece.breakBefore.length
       && (piece.meetingCarry || /^[，,]\s*$/u.test(piece.breakBefore))
       ? { event: previous, task: item, start: lastStart } : undefined
+    if (carrying && linkedMeeting(carrying.event, item, line, !!piece.meetingCarry)) {
+      carriedMeetings.set(item, carrying.event)
+    }
     if (inheritsWindow) {
       item.times = previous.times
       item.title = windowTitle(previous.object, item)
@@ -544,6 +559,10 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     items.push(item)
     conditionStart = undefined
     lastEnd = piece.end
+  }
+  for (const [task, meeting] of carriedMeetings) {
+    if (removed.has(meeting)) removed.add(task)
+    if (meeting.reviewWithdrawal) task.reviewWithdrawal = true
   }
   const kept = items.filter(item => !removed.has(item))
   deadlines?.bind(kept)

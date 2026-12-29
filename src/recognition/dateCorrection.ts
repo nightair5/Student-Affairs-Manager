@@ -1,5 +1,8 @@
 import { revisedDelivery, type DeliveryChannel } from './deliveryChannel'
 import { isBackground, readAction, revisionPattern, type LocalAction } from './localActions'
+import { bindVenue } from './eventVenue'
+import { holdForReview } from './timingNotes'
+import type { ScopedAction } from './noticeScope'
 import type { LocalTimeMatch } from './localTime'
 
 interface Clause {
@@ -7,11 +10,12 @@ interface Clause {
   end: number
   text: string
   breakBefore: string
+  meetingCarry?: boolean
 }
 
 type ReadTimes = (value: string) => LocalTimeMatch[]
 const delayed = /(?:延期|推迟|延后|延迟|提前)(?:了|啦)?$/u
-const withdrawn = /^(?:目前|现已|现|现在|已经)?(?:延期|推迟|延后|延迟)(?:了|啦)?$/u
+const withdrawn = /^(?:目前|现已|现|现在|已经|已)?(?:改期|延期|推迟|延后|延迟)(?:了|啦)?$/u
 const oldLead = /^(?:原定|原来|之前|此前|原截止时间|原收件日)(?:于|为|是)?[：:]?(?:前)?$/u
 const confirmed = /(?:最终|现已|现)(?:确)?定(?:为|于|在)/u
 const replacement = revisionPattern.source + '|延(?:后|迟)(?:至|到)|' + confirmed.source
@@ -58,6 +62,48 @@ function continuedMeeting(label: string, part: string, time: LocalTimeMatch) {
   return { meetingLabel: updated && updated.location ? tail : label, tentative: !!prefix }
 }
 
+export function linkedMeeting(event: LocalAction, task: LocalAction, line: string, inline: boolean) {
+  return meeting.test(event.object.replace(/^(?:参加|出席)/u, ''))
+    && (inline || /^(?:请|须|需|要|应|务必|记得)*(?:携带|带)/u.test(line)
+      && !/(?:另一次|下次|另一场|其他|活动的|会议的|培训的|答辩的|比赛的)/u.test(task.object))
+}
+
+/** A meeting can be updated by a named clause even if a carry instruction
+ * intervenes. A date in the item name is not part of the change. */
+export function changeAdjacentMeeting(event: ScopedAction, task: ScopedAction | undefined, line: string,
+  quote: string, readTimes: ReadTimes) {
+  const label = event.object.replace(/^(?:参加|出席)/u, '')
+  if (!meeting.test(label)) return false
+  if (event.times.length !== 1 && !(event.times.length === 2 && event.times[1].isRangeEnd)) return false
+  const name = /^(?:本次|该)?(会议|开会|例会|班会)/u.exec(line)
+  if (name && name[1] !== '会议' && name[1] !== label) return false
+  const part = name ? line.slice(name[0].length) : line
+  const postponed = withdrawn.test(part)
+  if (!postponed && !revisionPattern.test(part)) return false
+  const times = readTimes(part)
+  if (times.slice(1).some((time, i) => !time.isRangeEnd
+    && !continuation.test(part.slice(times[i].end, time.start).replace(/^[，,]\s*/u, '')))) return false
+  const change = times.length && continuedMeeting(label, part, { ...times[0], end: times[times.length - 1].end })
+  if (!postponed && !change) return false
+  const { current, previousDates } = effectiveDates(part, times)
+  if (change && change.tentative) {
+    event.times = current.map(holdForReview)
+  } else {
+    event.previousDates = [...(event.previousDates ?? []), ...event.times.map(time => time.rawText), ...previousDates]
+    event.times = current
+    const location = change && readAction(change.meetingLabel, true)?.location
+    if (location) {
+      delete event.location
+      delete event.venueNote
+      delete event.venueConflict
+      bindVenue(event, location, line)
+    }
+  }
+  if (task && quote.startsWith(task.quote)) task.quote = quote
+  event.quote = quote
+  return true
+}
+
 /** A revision can repeat the predicate or omit it after a negative original
  * ("今天不开会，改为明天"). Require two dates and account for both sides;
  * a venue on the effective side supersedes the old one. */
@@ -94,6 +140,7 @@ export function correctionClauses<T extends Clause>(source: string, pieces: T[],
   withoutTimes: (text: string, times: LocalTimeMatch[]) => string) {
   const result: Array<T & { subjectText?: string; meetingLabel?: string; tentative?: boolean; revisedChannel?: DeliveryChannel; withdrawn?: boolean; oldNote?: string }> = []
   for (let i = 0; i < pieces.length; i++) {
+    if (pieces[i].meetingCarry) { result.push(pieces[i]); continue }
     const proposal = proposedMeeting(source, pieces[i], readTimes)
     if (proposal === 'skip') continue
     const first: (typeof result)[number] = proposal ?? meetingCorrection(source, pieces[i], pieces[i + 1], readTimes) ?? pieces[i]

@@ -19,6 +19,12 @@ function sameDate(item: ScopedAction, dates: LocalTimeMatch[]) {
   if (dates.length !== 1 || item.times.length !== 1) return false
   const mentioned = dates[0].normalizedValue
   const active = item.times[0].normalizedValue
+  // A relative day alone is never auto-scheduled. It can still identify
+  // a meeting when both clauses explicitly name that same relative day.
+  const day = dates[0].rawText
+  if (item.kind === 'event' && active && !mentioned && /^(?:今天|今日|明天|明日|后天|大后天)$/u.test(day)) {
+    return item.times[0].rawText.startsWith(day)
+  }
   return !!mentioned && !!active && (mentioned === active || dates[0].isAllDay && active.slice(0, 10) === mentioned)
 }
 
@@ -28,6 +34,7 @@ function refersTo(item: ScopedAction, rawTarget: string) {
   if (rawTarget === '该任务' || rawTarget === '该项任务') return item.kind === 'task'
   if (generic.test(rawTarget)) return true
   const target = rawTarget.replace(/^(?:该|本次)/u, '')
+  if (target === '会议' && item.kind === 'event' && /^(?:线[上下])?(?:开会|班会|例会|会议)$/u.test(name)) return true
   return target === name || target === item.title || target === name + item.verb
     || target === item.verb + '要求' || target === '提交要求' && delivered.test(item.verb)
 }
@@ -35,7 +42,7 @@ function refersTo(item: ScopedAction, rawTarget: string) {
 /** Called only for a comma-adjacent background clause. This affects the
  * current extraction only, before any task or event ids are allocated. */
 export function withdrawal(
-  group: ScopedAction[], text: string, dates: LocalTimeMatch[], quote: string, removed: Set<ScopedAction>,
+  group: ScopedAction[], text: string, dates: LocalTimeMatch[], quote: string, removed: Set<ScopedAction>, meeting?: ScopedAction,
 ): WithdrawalNote | undefined {
   if (!group.length || quote.length > 500) return
   const question = /[？?]$/u.test(quote) || /是否(?:已经|已)?(?:取消|作废|撤销)|(?:取消|作废|撤销)了?[吗么]$/u.test(text)
@@ -52,9 +59,12 @@ export function withdrawal(
       return (verb === item.verb || verb === '提交' && delivered.test(item.verb))
         && (!object || object === item.object.replace(/^(?:参加|出席)/u, ''))
     }
-    return dateChange || refersTo(item, target)
+    const subject = dates.length && item.kind === 'event' ? target.replace(/^的(?=(?:会议|开会|班会|例会)$)/u, '') : target
+    return dateChange || refersTo(item, subject)
   })
-  if (!candidates.length || !candidates.includes(group[group.length - 1])) return
+  const last = group[group.length - 1]
+  const linked = meeting && candidates.includes(meeting)
+  if (!candidates.length || !linked && !candidates.includes(last)) return
   if (question) {
     for (const candidate of candidates) candidate.reviewWithdrawal = true
     return { quote, message: '通知询问是否取消，请核对后再选择。' }
@@ -78,5 +88,10 @@ export function withdrawal(
     return { quote, message: '“' + title + '”的原时间已作废，新时间待确认。' }
   }
   removed.add(item)
+  if (linked) {
+    const when = item.times[0]?.rawText
+    const name = (when ? when + '的' : '') + (title === '开会' ? '会议' : title)
+    return { quote, message: name + '已取消，参会和携带物品的要求已从本次建议中移除。已确认的事项保持不变。' }
+  }
   return { quote, message: '通知已取消“' + title + '”，本次不再生成这项建议。已确认的事项保持不变。' }
 }
