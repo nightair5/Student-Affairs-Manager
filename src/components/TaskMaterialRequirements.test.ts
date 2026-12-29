@@ -46,11 +46,11 @@ async function save(rawText: string, change?: 'rename' | 'replace', include?: st
   return (await new CanonicalWorkspaceRepository(store).load())!
 }
 
-function render(workspace: WorkspaceV8, requirementsByMaterial = confirmedMaterialRequirements(workspace)) {
+function render(workspace: WorkspaceV8, requirementsByMaterial = confirmedMaterialRequirements(workspace), taskIndex = 0) {
   const { tasks, sources } = workspaceV8ToLegacyView(workspace)
   const channelsByMaterial = new Map(workspace.materials.flatMap(m => m.submissionChannel ? [[m.id, m.submissionChannel] as const] : []))
   const html = renderToStaticMarkup(createElement(TaskDetailPanel, {
-    task: tasks[0], sources, channelsByMaterial, requirementsByMaterial, onClose: () => undefined,
+    task: tasks[taskIndex], sources, channelsByMaterial, requirementsByMaterial, onClose: () => undefined,
     onComplete: () => undefined, onUpdate: () => undefined, notificationPermission: 'unsupported',
     onRequestNotificationPermission: async () => 'unsupported' as const,
   }))
@@ -59,6 +59,40 @@ function render(workspace: WorkspaceV8, requirementsByMaterial = confirmedMateri
 }
 
 describe('任务详情按已确认材料显示要求', () => {
+  it.each(['经导师签字', '签字', '经学院盖章'])('提交详情把签章和文件格式分开，保留原始依据 %s', async requirement => {
+    const phrase = '请于4月7日前填写报名表，' + requirement + '后于4月10日前上传至教学平台。报名表格式为PDF。'
+    const workspace = await save(phrase)
+    const snapshot = structuredClone(workspace)
+    const details = confirmedMaterialRequirements(workspace)
+    expect(render(workspace, details)).not.toContain('签章要求')
+    const row = render(workspace, details, 1)
+    expect(row).toContain('签章要求 ' + requirement)
+    expect(row).toContain('格式 PDF')
+    expect(row).not.toContain('格式 ' + requirement)
+    expect(row).toContain('核对材料原文')
+    expect(row).toContain(requirement + '后于4月10日前上传至教学平台')
+    expect(workspace).toEqual(snapshot)
+  })
+
+  it('签章与格式在同一条中，逐字保留选择关系', async () => {
+    const workspace = await save(notice)
+    const text = '上传PDF或提交导师签字的纸质版'
+    workspace.materials[0].formatRequirements = [text]
+    const row = render(workspace)
+    expect(row).toContain('材料要求 ' + text)
+    expect(row).not.toContain('格式 ' + text)
+    expect(row).not.toContain('签章要求 ' + text)
+  })
+
+  it('多种文件格式仍需核对，手写签名独立显示', async () => {
+    const workspace = await save(notice)
+    workspace.materials[0].formatRequirements = ['PDF', '手写签名', 'DOCX']
+    const row = render(workspace)
+    expect(row).toContain('格式涉及 PDF、DOCX（请核对原文）')
+    expect(row).toContain('签章要求 手写签名')
+    expect(row).not.toContain('格式涉及 PDF、手写签名')
+  })
+
   it('格式数组不增加交件份数或推断组合关系，保留逐字核对入口', async () => {
     const text = '请提交PDF或DOCX格式的课程心得，课程心得截止2027年2月26日17点。'
     const workspace = await save(text)
