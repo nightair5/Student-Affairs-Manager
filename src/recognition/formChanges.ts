@@ -49,8 +49,8 @@ export function restrictionAfter(source: string, start: number, cursor: number, 
   if (!rest) return
   const tail = rest[1].trim().replace(/^上述/u, '以上')
   const action = tail.startsWith(name) ? tail.slice(name.length) : tail.endsWith(name) ? tail.slice(0, -name.length) : tail
-  const waiver = /^(?:暂不|无需|无须|不必|不用|可不|不再)(提交|上交|递交|报送|上传|交回|交付|补交|交|打印|填写|填报)(?:[至到](.{2,48}))?$/u.exec(action)
-  const waived = waiver?.[1]
+  const waiver = /^(?:暂不|无需|无须|不必|不用|可不|不再)(提交|上交|递交|报送|上传|交回|交付|补交|交|打印|填写|填报|(?:本人)?签字|签署|签名)(?:[至到](.{2,48}))?$/u.exec(action)
+  const waived = waiver?.[1].replace(/^(?:本人签字|签字|签名)$/u, '签署')
   const restricted = waived
     || /^以上(?:均|都)?(?:已经|已)?(?:取消|作废|撤销)$/u.test(tail)
     || hasFields && /^(?:改为|更正为|现改为)/u.test(tail)
@@ -156,6 +156,20 @@ export function formChanges(source: string, notes: WithdrawalNote[]) {
       link = current.after
     }
     const candidates = limit.place ? steps.filter(step => step.channel?.name === limit.place) : steps
+    const combined = !all && (waived === '签署' || waived === '打印') && candidates.find(step =>
+      step.combinedVerb === '打印并签署' || step.combinedVerb === '签署并打印')
+    if (combined) {
+      const title = combined.title
+      combined.verb = waived === '签署' ? '打印' : '签署'
+      combined.combinedVerb = undefined
+      combined.title = combined.verb + combined.object
+      combined.contextQuote = quote
+      if (waived === '签署') combined.materials[0].format = combined.materials[0].format.filter(f => !f.startsWith('手写'))
+      for (const step of steps) {
+        if (step.after?.title === title && step.after.quote === combined.quote) step.after.title = combined.title
+      }
+      return
+    }
     const target = !waived ? item : candidates.find(step => sameDeliveryVerb(waived, step.verb))
       ?? (waived === '提交' ? candidates.find(step => startingDelivery.test(step.verb)) : undefined)
     if (!target) return

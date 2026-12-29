@@ -13,7 +13,7 @@ import { deadlineBlocks } from './deadlineBlocks'
 import { actorContext, audienceText } from './actorContext'
 import { meetingTiming } from './afterMeeting'
 import { formChanges } from './formChanges'
-import { delegatedHandIn, earlierForms, formHandoff, orderedAfter, orderedClauses, preparedDelivery, prerequisite, printedForm } from './orderedActions'
+import { delegatedHandIn, earlierForms, formHandoff, orderedAfter, orderedClauses, preparedDelivery, prerequisite, formPreparations } from './orderedActions'
 import { citeDelivery, deliveryEmphasis, questionDelivery, repeatsDelivery, singleDelivery } from './deliveryEmphasis'
 import { withdrawal, type WithdrawalNote } from './withdrawn'
 import { monthHeadings } from './monthHeading'
@@ -613,16 +613,24 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const permission = (piece.checkAttendance || previous?.kind === 'event' && !hardBreak) && optionalCarry((linked ? piece.breakBefore : '') + line)
     const optional = !!prepared?.optional || !!wording?.optional || permission || voluntaryMaterial(quote) || !!((joined || ordered) && previous?.optional)
     const conditional = !!stage?.audience || !!meeting?.restricted || actor.role === 'restricted' || addressed || !!piece.response || !!piece.checkAttendance || conditionStart !== undefined || conditionPattern.test(text) || !!((joined || ordered) && previous?.conditional)
-    const printed = !!previous && items.length === sentenceAt + 2 && !removed.has(items[sentenceAt])
-      && !removed.has(previous) && previous.stage === stage && printedForm(items[sentenceAt], previous, piece.breakBefore)
+    const preparations = previous && previous.stage === stage && items.length - sentenceAt <= 3
+      ? formPreparations(items.slice(sentenceAt), piece.breakBefore, removed) : undefined
     // Identify the omitted object from the original step. Only the corrected
     // date is active. Check its order against the prerequisite after binding.
     const handoff = route.review && text === route.text && active.length === 1 ? route.handoff : undefined
-    const form = prepared?.step || previous && (printed || endingFill.test(previous.verb)) && !conditional && !optional
+    const form = prepared?.step || previous && (preparations || endingFill.test(previous.verb)) && !conditional && !optional
       && !actor.reset && !inline && (!route.review || handoff) && (!previousDates.length || revised)
       && !/[？?]/u.test(source.charAt(piece.end)) && lastEnd === piece.start - piece.breakBefore.length
-      && (neighbor || printed || ((joined && !linked) || ordered) && !removed.has(previous)) && piece.end - lastStart <= 450
-      && formHandoff(previous, handoff || text, piece.breakBefore, handoffDates, body, printed, channel?.name)
+      && (neighbor || preparations || ((joined && !linked) || ordered) && !removed.has(previous)) && piece.end - lastStart <= 450
+      && formHandoff(previous, handoff || text, piece.breakBefore, handoffDates, body, preparations, channel?.name)
+    // A signature page is a document, and “签字吗” is a question.
+    // Neither supplies the missing object of a signing instruction.
+    if (!form && /^(?:请|于|在|之?前|本人)*(?:签字|签名)(?:页|照片|图片|样本|扫描件|复印件|原件|吗|呢|么)$/u.test(text)) {
+      notes.push({ field: '提交要求', quote: line, message: '请核对是否需要签字或另交签字材料。' })
+      conditionStart = undefined
+      priorDate = undefined
+      continue
+    }
     if (form && form.shared && previous) {
       Object.assign(previous, completedForm(form.action.verb, form.action.object, previous.verb))
       if (channel) previous.channel = channel
@@ -820,7 +828,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
         item.materials.push(...attachments(action.object, extra || form || parallel ? item.quote : quote, false, false, context))
         // Establish the base name before later labels try to bind by name.
         item.materials = countedMaterials(item, source, documentName)
-        if (prepared?.format && item.materials.length === 1) item.materials[0].format.push(prepared.format)
+        const format = prepared?.format ?? (form && 'format' in form ? form.format : undefined)
+        if (format && item.materials.length === 1) item.materials[0].format.push(format)
         bindMediaRequirements(item, source, start, piece.end, notes)
       }
     }

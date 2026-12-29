@@ -89,13 +89,13 @@ function enclosureOwner(items: ScopedAction[], subject: string) {
 }
 
 // A repeated document name is unambiguous only along one explicit
-// fill → (print →) submit chain. Separate hand-ins must stay unresolved.
+// fill → optional printing and signing → submit chain. Separate hand-ins must stay unresolved.
 function namedOwners(items: ScopedAction[], subject: string) {
   const matches = items.filter(item => item.object === subject || item.materials.some(m => m.name === subject))
   const last = matches.at(-1)
   if (matches.length < 2 || !last || !canRoute(last) || !namedForm(subject)
     || !/^(?:填写|填报)$/u.test(matches[0].verb)
-    || matches.length > 3 || matches.length === 3 && matches[1].verb !== '打印') return matches
+    || matches.length > 4 || matches.slice(1, -1).some(step => !['打印', '签署'].includes(step.verb))) return matches
   for (const [i, step] of matches.entries()) {
     if (step.object !== subject || step.optional || step.conditional || step.inferred || step.reviewWithdrawal
       || step.stage !== last.stage || step.roleQuote !== last.roleQuote) return matches
