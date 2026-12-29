@@ -1,5 +1,7 @@
 import { AlertTriangle, Check, CheckCheck, Clock3, FileText, FolderTree, ListChecks, PencilLine, ShieldCheck, Trash2, X } from 'lucide-react'
 import { useId, useRef, useState } from 'react'
+import { daySchedule, reviewTimeReasons } from '../recognition/daySchedule'
+import { DayScheduleEditor } from './DayScheduleEditor'
 import { ReplyDeadlineEditor } from './ReplyDeadlineEditor'
 import { useDialogFocusTrap } from '../lib/useDialogFocusTrap'
 import type { DraftItem, Event, ExtractionDraft, InferenceLevel, ParsedSuggestion, Project, RecognitionFeedbackRecord, Source, TaskCategory } from '../types'
@@ -11,6 +13,7 @@ import type { TimePointSuggestionV2 } from '../recognition/types'
 interface DraftReviewPanelProps {
   feedback: RecognitionFeedbackRecord[]
   onEventDecision: (eventId: string, decision: 'ignored' | 'restored') => void
+  onApplyDaySchedule: (yearMonth: string) => void
   onApplyReplyDeadline: (itemId: string, releasedAt: string) => void
   onEventTime: (eventId: string, endpoint: 'start' | 'end', value: string) => void
   onClearDependency: (itemId: string, dependencyId: string) => void
@@ -89,7 +92,7 @@ function EventTimeFields({ eventId, start, end, onEventTime, confirming }: {
   </details>
 }
 
-export function DraftReviewPanel({ onArchive, onApplyReplyDeadline, feedback, onEventDecision, onEventTime, onClearDependency, savedEvents, confirming, notice, onDismissNotice, draft, source, onClose, onUpdate, onConfirm, onReject, onConfirmAll, projectWillCreate, projects, onProjectChoice, onKeepExplicit, onMoveTask, onToggleRecognitionEntity, onToggleTaskSelected, onSplitTask, onMergeTask }: DraftReviewPanelProps) {
+export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDeadline, feedback, onEventDecision, onEventTime, onClearDependency, savedEvents, confirming, notice, onDismissNotice, draft, source, onClose, onUpdate, onConfirm, onReject, onConfirmAll, projectWillCreate, projects, onProjectChoice, onKeepExplicit, onMoveTask, onToggleRecognitionEntity, onToggleTaskSelected, onSplitTask, onMergeTask }: DraftReviewPanelProps) {
   const titleId = useId()
   const panelRef = useRef<HTMLElement>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -117,8 +120,12 @@ export function DraftReviewPanel({ onArchive, onApplyReplyDeadline, feedback, on
   const pendingPoints = recognition?.timePoints.filter(point =>
     pending.some(item => point.relatedTaskTempIds.includes(item.suggestion.id))
     || remainingEvents.some(event => [event.startTimePointTempId, event.endTimePointTempId].includes(point.tempId))) ?? []
-  const reasons = recognition?.quality.reviewReasons.filter(reason =>
-    recognition.modelName !== 'local-rules' || reason !== '存在模糊日期或时间' || pendingPoints.some(point => point.needsConfirmation)) ?? []
+  const reasons = recognition ? reviewTimeReasons(recognition, pendingPoints) : []
+  const datesResolved = Boolean(recognition?.modelName === 'local-rules' && recognition.quality.reviewReasons.length
+    && !reasons.length && !recognition.conflicts.length)
+  const scheduleSource = source?.rawText ?? source?.content ?? ''
+  const schedule = daySchedule(draft, scheduleSource)
+  const missingScheduleTime = schedule?.items.some(item => error?.includes('“' + item.title + '”的截止时间'))
   const taskMeta = new Map(recognition
     ? [
         ...recognition.standaloneTasks,
@@ -132,7 +139,9 @@ export function DraftReviewPanel({ onArchive, onApplyReplyDeadline, feedback, on
   const pendingEvidence = new Set([...pendingPoints, ...remainingEvents].flatMap(item => item.evidenceIds))
   const notes = recognition?.ambiguities.filter(note => note.field === '取消说明' || note.field === '办理材料' ||
     note.field === '提交渠道' && note.evidenceIds.some(id => channelEvidence.has(id)) ||
-    ['原截止时间', '原活动时间', '日程月份', '活动地点', '会前材料', '结果公布时间', '结果发布时间'].includes(note.field)
+    note.field === '日程月份' && pendingPoints.some(point => point.needsConfirmation
+      && point.evidenceIds.some(id => note.evidenceIds.includes(id))) ||
+    ['原截止时间', '原活动时间', '活动地点', '会前材料', '结果公布时间', '结果发布时间'].includes(note.field)
     && (!/^结果/u.test(note.field) || pendingPoints.some(point => point.type === 'result_announcement'
       && !point.normalizedValue && point.evidenceIds.some(id => note.evidenceIds.includes(id))))
     && note.evidenceIds.some(id => pendingEvidence.has(id))) ?? []
@@ -190,9 +199,9 @@ export function DraftReviewPanel({ onArchive, onApplyReplyDeadline, feedback, on
               <option value="uncertain">暂不归入项目</option>
             </select></label>
           </div>
-          {draft.modelName !== 'manual-entry' && <div className={recognition.quality.needsHumanReview ? 'recognition-quality warning' : 'recognition-quality'}>
-            {recognition.quality.needsHumanReview ? <AlertTriangle size={17} /> : <ShieldCheck size={17} />}
-            <span><strong>{recognition.quality.needsHumanReview ? '需要重点核对' : '结构校验通过'}</strong><small>{reasons.join('；') || (recognition.quality.reviewReasons.length ? '待定时间已补充，请核对后确认。' : `证据覆盖 ${Math.round(recognition.quality.evidenceCoverage * 100)}%`)}</small></span>
+          {draft.modelName !== 'manual-entry' && <div className={!datesResolved && recognition.quality.needsHumanReview ? 'recognition-quality warning' : 'recognition-quality'}>
+            {!datesResolved && recognition.quality.needsHumanReview ? <AlertTriangle size={17} /> : <ShieldCheck size={17} />}
+            <span><strong>{datesResolved ? '待确认日期已核对' : recognition.quality.needsHumanReview ? '需要重点核对' : '结构校验通过'}</strong><small>{reasons.join('；') || (recognition.quality.reviewReasons.length ? '待定时间已补充，请核对后确认。' : `证据覆盖 ${Math.round(recognition.quality.evidenceCoverage * 100)}%`)}</small></span>
             <button type="button" className="text-button" onClick={onKeepExplicit}>只保留原文明确</button>
           </div>}
           {recognition.conflicts.length > 0 && <div className="recognition-conflicts"><strong>发现 {recognition.conflicts.length} 项冲突</strong>{recognition.conflicts.map((conflict) => <p key={conflict.id}>{conflict.message}</p>)}</div>}
@@ -204,6 +213,10 @@ export function DraftReviewPanel({ onArchive, onApplyReplyDeadline, feedback, on
             {recognition?.evidence.filter(ref => note.evidenceIds[0] === ref.id && ref.quote).map(ref =>
               <button key={ref.id} className="text-button" type="button" onClick={() => setActiveEvidence(ref.quote)}>核对原文</button>)}
           </div>)}
+          {schedule && <DayScheduleEditor
+            key={draft.id} draft={draft} schedule={schedule} sourceText={scheduleSource}
+            confirming={confirming} onApply={onApplyDaySchedule}
+          />}
           {issues.filter(issue => issue.clearable || issue.message !== error).map(issue => <div key={issue.itemId + ':' + issue.dependencyTempId} className="recognition-conflicts">
             <p>{issue.message}</p>
             {issue.clearable && <button className="text-button" type="button" onClick={() => onClearDependency(issue.itemId, issue.dependencyTempId)}>已核对原文，解除这条无效关联</button>}
@@ -296,7 +309,9 @@ export function DraftReviewPanel({ onArchive, onApplyReplyDeadline, feedback, on
           {notice.undo && <button className="text-button" type="button" disabled={confirming} onClick={() => { notice.undo?.(); onDismissNotice() }}>撤销</button>}
           <button type="button" className="icon-button" aria-label="关闭提示" onClick={onDismissNotice}><X size={15} /></button>
         </div>}
-        {error && <span className="inline-error" role="alert">{error}</span>}
+        {error && <span className="inline-error" role="alert">
+          {missingScheduleTime ? '请先补充年月并采用日期，或逐项编辑截止时间。' : error}
+        </span>}
         {selection && (selectedPending.length > 0 || eventCount > 0) && <div className="confirmation-preview" aria-label="确认后创建预览">
           <strong>本次将创建</strong>
           <span>{projectWillCreate && selection.taskTempIds.length > 0 ? 1 : 0} 个项目</span>

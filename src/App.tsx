@@ -19,6 +19,7 @@ import { ProxyDeepSeekExtractionService } from './lib/deepseekExtraction'
 import { createReviewPersistence } from './lib/reviewPersistence'
 import { createReviewWrites } from './lib/reviewWrites'
 import { changeReviewArchive } from './recognition/reviewArchive'
+import { applyDaySchedule } from './recognition/daySchedule'
 import { applyReplyDeadline } from './recognition/replyDeadline'
 import { updateEventTime } from './recognition/reviewEventTime'
 import { clearReviewDependency } from './recognition/reviewDependencies'
@@ -877,6 +878,16 @@ function App() {
           source={selectedDraftSource}
           onArchive={() => void handleArchiveDrafts([selectedDraft.id])}
           onClose={() => { if (!submitting.current) setSelectedDraftId(null) }}
+          onApplyDaySchedule={month => {
+            const original = selectedDraftSource?.rawText ?? selectedDraftSource?.content ?? ''
+            const changed = applyDaySchedule(selectedDraft, original, month)
+            if (changed.error) return setNotice({ text: changed.error })
+            const feedback = changed.feedback
+            if (!feedback) return
+            setDrafts(current => current.map(draft => draft.id === selectedDraft.id ? changed.draft : draft))
+            setRecognitionFeedback(current => [...current, feedback])
+            setNotice({ text: '已填入这组日期。可继续编辑，确认后才会加入任务。' })
+          }}
           onApplyReplyDeadline={(id, releasedAt) => {
             const changed = applyReplyDeadline(selectedDraft, id, releasedAt)
             if (changed.error) return setNotice({ text: changed.error })

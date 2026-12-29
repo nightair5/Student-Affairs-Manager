@@ -7,6 +7,7 @@ import { createReviewPersistence } from '../lib/reviewPersistence'
 import { workspaceV8ToLegacyView } from '../domain/v2/legacyView'
 import { CanonicalWorkspaceRepository, MemoryWorkspaceRecordStore } from '../domain/v2/repository'
 import { archivedReviews, changeReviewArchive } from './reviewArchive'
+import { applyDaySchedule, daySchedule, previewDaySchedule } from './daySchedule'
 import { buildLocalRecognition } from './pipeline'
 import { buildReviewPlan, reviewDraft, reviewPlanInput, setTaskSelection } from './reviewState'
 
@@ -66,6 +67,52 @@ async function capture(rawText: string) {
   }
   return { before, repo, reopen, confirm }
 }
+
+describe('shared date editing through the stored workspace', () => {
+  const text = '31号一天三步：8:40拿审批单，11:30前找导师签字，17:20前传扫描版。'
+  it.each([false, true])('preserves clocks, feedback and sources on reload and commit (partial %s)', async partial => {
+    const { repo, reopen, confirm } = await capture(text)
+    const { data, view, draft } = await reopen()
+    const original = view.sources.find(s => s.id === draft.sourceId)?.rawText
+    expect(original).toBe(text)
+    expect(reviewPlanInput(draft, view.events).error).toBeTruthy()
+    expect(daySchedule(draft, text)?.items).toHaveLength(3)
+    expect(applyDaySchedule(draft, text, '2026-09').draft).toBe(draft)
+    const planned = previewDaySchedule(draft, text, '2026-10')
+    expect(planned.error).toEqual('')
+    const change = applyDaySchedule(draft, text, '2026-10', now)
+    expect(change.error).toEqual('')
+    expect(change.feedback).toBeDefined()
+    const savedView = { ...view, drafts: view.drafts.map(d => d.id === draft.id ? change.draft : d),
+      recognitionFeedback: [...view.recognitionFeedback, change.feedback!] }
+    const persistence = createReviewPersistence(repo, () => { throw new Error('Already initialized') })
+    persistence.loaded(view)
+    await persistence.save(savedView, savedView)
+    const reloaded = await reopen()
+    expect(reloaded.view.recognitionFeedback).toContainEqual(change.feedback)
+    expect(reloaded.draft.items.map(item => item.suggestion.deadline)).toEqual(planned.items.map(item => item.deadline))
+    expect(reloaded.draft.items.every(item => item.history?.length)).toBe(true)
+    expect(daySchedule(reloaded.draft, text)).toBeUndefined()
+    for (const key of ['tasks', 'timePoints', 'materials', 'events', 'sourceVersions'] as const) {
+      expect(reloaded.data[key]).toEqual(data[key])
+    }
+    if (partial) {
+      const first = await confirm(reloaded.draft.items[1].id)
+      expect(first.tasks.map(t => t.title)).toEqual(['找导师签字'])
+      expect(first.times.map(t => t.rawText)).toEqual(['11:30前'])
+    }
+    const { tasks, times, evidence } = await confirm()
+    expect(tasks).toHaveLength(3)
+    expect(times).toHaveLength(3)
+    for (const entry of planned.items) {
+      const task = tasks.find(t => t.title === entry.title)
+      expect(task).toBeDefined()
+      expect(times.find(p => p.taskId === task!.id)).toMatchObject({ rawText: entry.rawText, normalizedValue: entry.deadline })
+    }
+    expect(evidence.some(ref => ref.quotedText === '31号一天三步：')).toBe(true)
+    expect((await reopen()).draft.items.map(item => item.status)).toEqual(['已确认', '已确认', '已确认'])
+  })
+})
 
 it('saves one stated delivery with the time from the heading and both concrete materials', async () => {
   const raw = '实验作业的受理截止时刻为9月11日18点，请通过教学平台上传源代码和说明文档。'

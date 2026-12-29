@@ -7386,6 +7386,30 @@ details.ignored-events {
   margin: 5px 0 8px;
 }
 
+.day-schedule ul {
+  padding: 0;
+  list-style: none;
+}
+
+.day-schedule li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding-block: 6px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.day-schedule li strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.day-schedule button {
+  margin-top: 8px;
+}
+
 .review-event-time summary {
   cursor: pointer;
   font-weight: 600;
