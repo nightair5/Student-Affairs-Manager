@@ -168,3 +168,49 @@ describe('remembering explicit material selections in a review draft', () => {
     }
   })
 })
+
+describe('确认时区分已取消勾选的明确截止和需要补填的日期', () => {
+  it.each([undefined, 'single'])('选回可选任务时能定位现有日期，仍需主动确认 %s', mode => {
+    const { workspace, draft, itemId } = prepare('请于明天17点前提交研究综述，研究综述可不交。')
+    const enabled = setTaskSelection(draft, itemId, true, later)
+    const restored = read(save(workspace, enabled))
+    const entry = restored.recognitionResult!.timePoints[0]
+    const before = structuredClone(restored)
+    const check = () => reviewPlanInput(restored, [], mode ? itemId : undefined)
+    expect(check()).toMatchObject({ deadlineChoiceId: entry.tempId, error: expect.stringMatching(/勾选.*提交研究综述.*截止时间/u) })
+    expect(check().selection).toBeUndefined()
+    expect(restored).toEqual(before)
+    expect(entry.selected).toBe(false)
+    entry.selected = true
+    expect(check().error).toBe('')
+    expect(check().selection?.timePointTempIds).toEqual([entry.tempId])
+  })
+
+  it('定位到发生问题的具体任务，未选任务不阻塞其他任务', () => {
+    const { draft, result } = prepare('明天15点前提交登记表。后天17点前上传课程报告。', r => { r.timePoints[1].selected = false })
+    expect(reviewPlanInput(draft, [])).toMatchObject({
+      deadlineChoiceId: result.timePoints[1].tempId, error: expect.stringContaining('上传课程报告'),
+    })
+    expect(reviewPlanInput(draft, [], draft.items[0].id).error).toBe('')
+    const other = setTaskSelection(draft, draft.items[1].id, false)
+    expect(reviewPlanInput(other, []).error).toBe('')
+  })
+
+  it.each(['missing', 'uncertain', 'conflicting'])('不引导用户直接接受未核实的日期 %s', kind => {
+    const { draft } = prepare(notice, r => {
+      const first = r.timePoints[0]
+      first.selected = false
+      if (kind === 'missing') first.normalizedValue = null
+      if (kind === 'uncertain') first.needsConfirmation = true
+      if (kind === 'conflicting') {
+        const second = { ...first, tempId: 'other-time', normalizedValue: '2026-04-10' }
+        tasksOf(r)[0].timePointTempIds.push(second.tempId)
+        r.timePoints.push(second)
+      }
+    })
+    const check = reviewPlanInput(draft, [])
+    expect(check.error).toContain('请编辑')
+    expect(check).not.toHaveProperty('deadlineChoiceId')
+    expect(check.selection).toBeUndefined()
+  })
+})

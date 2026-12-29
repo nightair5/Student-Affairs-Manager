@@ -37,6 +37,13 @@ export function reviewPlanInput(
     }
     const dates = reviewTaskTimePoints(result, suggestion.id).filter(isDeadline)
     const active = dates.filter(point => selection.timePointTempIds.includes(point.tempId))
+    const [only] = dates
+    if (!active.length && dates.length === 1 && only.selected === false && only.normalizedValue && !only.needsConfirmation) {
+      return {
+        deadlineChoiceId: only.tempId,
+        error: '请在时间节点中勾选“' + suggestion.title + '”的截止时间，或编辑任务修改日期。',
+      }
+    }
     if (dates.length && (!active.length || active.some(point => !point.normalizedValue || point.needsConfirmation))) {
       return { error: '请编辑“' + suggestion.title + '”的截止时间，或先取消勾选该任务。' }
     }

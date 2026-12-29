@@ -103,6 +103,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
   const { onUpdate, onReject, onSplitTask, onMergeTask } = draftItemActions(draft, onEditItem, onItemNotice)
   const titleId = useId()
   const panelRef = useRef<HTMLElement>(null)
+  const deadlineChoice = useRef<HTMLInputElement>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [activeEvidence, setActiveEvidence] = useState('')
   const pending = draft.items.filter((item) => item.status === '待确认')
@@ -110,7 +111,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
   const processed = draft.items.length - pending.length
   const remainingEvents = pendingEvents(draft, savedEvents, feedback)
   const ignored = ignoredEvents(draft, savedEvents, feedback)
-  const { selection, error } = reviewPlanInput(draft, savedEvents, undefined, feedback)
+  const { selection, error, deadlineChoiceId } = reviewPlanInput(draft, savedEvents, undefined, feedback)
   const issues = reviewDependencyIssues(draft)
   const eventCount = remainingEvents.filter(event => event.selected ?? event.inferenceLevel === 'explicit').length
   const canSubmit = selectedPending.length + eventCount > 0 && !error && !confirming
@@ -131,7 +132,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
   const scheduleSource = source?.rawText ?? source?.content ?? ''
   const schedule = daySchedule(draft, scheduleSource)
   const editEventTime: EventTimeEdit = (id, endpoint, value) => onEventTime(updateEventTime(draft, savedEvents, id, endpoint, value))
-  const missingScheduleTime = schedule?.items.some(item => error?.includes('“' + item.title + '”的截止时间'))
+  const missingScheduleTime = !deadlineChoiceId && schedule?.items.some(item => error?.includes('“' + item.title + '”的截止时间'))
   const taskMeta = new Map(recognition
     ? [
         ...recognition.standaloneTasks,
@@ -307,7 +308,8 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
                 </div>
               }
               return <label key={point.tempId}>
-                <input type="checkbox" disabled={!enabled || !point.normalizedValue} checked={enabled && !!point.normalizedValue && point.selected !== false}
+                <input type="checkbox" ref={point.tempId === deadlineChoiceId ? deadlineChoice : undefined}
+                  disabled={!enabled || !point.normalizedValue} checked={enabled && !!point.normalizedValue && point.selected !== false}
                   onChange={change => onToggleRecognitionEntity('timePoint', point.tempId, change.target.checked)} />
                 <span><strong>{timeLabels[point.type]} · {owner}</strong>
                   <small>{point.normalizedValue ? deadlineLabel(point.normalizedValue, point.timezone) : '时间待定'}{point.needsConfirmation && ' · 待核对'}</small>
@@ -349,6 +351,10 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
         </div>}
         {error && <span className="inline-error" role="alert">
           {missingScheduleTime ? '请先补充年月并采用日期，或逐项编辑截止时间。' : error}
+          {deadlineChoiceId && <button className="text-button" type="button" disabled={confirming} onClick={() => {
+            deadlineChoice.current?.focus({ preventScroll: true })
+            deadlineChoice.current?.scrollIntoView({ block: 'center', inline: 'nearest' })
+          }}>定位截止时间</button>}
         </span>}
         {selection && (selectedPending.length > 0 || eventCount > 0) && <div className="confirmation-preview" aria-label="确认后创建预览">
           <strong>本次将创建</strong>
