@@ -24,3 +24,22 @@ it('reports storage failure to the caller but does not block a later retry', asy
   await expect(failed).rejects.toThrow('test storage failure')
   await expect(retry).resolves.toBe('saved')
 })
+
+it('requests a navigation warning until the last queued change settles, including a failed save', async () => {
+  const page = new EventTarget()
+  const enqueue = createReviewWrites(page)
+  const mayLeave = () => page.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+  expect(mayLeave()).toBe(true)
+  let release!: () => void
+  const pause = new Promise<void>(resolve => { release = resolve })
+  const first = enqueue(async () => 'saved')
+  const last = enqueue(async () => { await pause; throw new Error('test failure') })
+  expect(mayLeave()).toBe(false)
+  await first
+  expect(mayLeave()).toBe(false)
+  release()
+  await expect(last).rejects.toThrow('test failure')
+  expect(mayLeave()).toBe(true)
+  await enqueue(async () => 'retried')
+  expect(mayLeave()).toBe(true)
+})

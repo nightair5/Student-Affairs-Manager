@@ -4,7 +4,6 @@ import { IntakePanel } from './components/IntakePanel'
 import { OnboardingGuide } from './components/OnboardingGuide'
 import { PageLoadBoundary } from './components/PageLoadBoundary'
 import { Sidebar } from './components/Sidebar'
-import { TaskDetailPanel } from './components/TaskDetailPanel'
 import { demoSources, demoTasks } from './data/demo'
 import { DashboardPage } from './pages/DashboardPage'
 import { IndexedDbWorkspaceRepository } from './lib/repository'
@@ -18,7 +17,9 @@ import { loadWorkspace } from './lib/storage'
 import { updateTaskWithHistory } from './lib/taskUpdates'
 import { createIntakeResult, type IntakeInput } from './lib/intake'
 import { ProxyDeepSeekExtractionService } from './lib/deepseekExtraction'
+import { createReviewPersistence } from './lib/reviewPersistence'
 import { createReviewWrites } from './lib/reviewWrites'
+import { changeReviewArchive } from './recognition/reviewArchive'
 import { applyReplyDeadline } from './recognition/replyDeadline'
 import { updateEventTime } from './recognition/reviewEventTime'
 import { clearReviewDependency } from './recognition/reviewDependencies'
@@ -45,7 +46,9 @@ import {
 } from './lib/workspace'
 import type { CourseBlock, Event, ExtractionDraft, IntegrationState, KnowledgeSettings, MigrationRecord, PageId, ParsedSuggestion, Project, RecognitionFeedbackRecord, Source, Task, WorkPackage, WorkspaceData } from './types'
 
-const enqueue = createReviewWrites()
+const TaskDetailPanel = lazy(() => import('./components/TaskDetailPanel').then(module => ({ default: module.TaskDetailPanel })))
+
+const enqueue = createReviewWrites(globalThis.window)
 const canonicalWorkspaceRepository = new CanonicalWorkspaceRepository()
 const workspaceRepository = new IndexedDbWorkspaceRepository(canonicalWorkspaceRepository)
 const capturePersistenceService = new CapturePersistenceService(canonicalWorkspaceRepository)
@@ -75,6 +78,7 @@ const ServicesPage = lazy(() => import('./pages/ServicesPage').then((module) => 
 const PrivacyPage = lazy(() => import('./pages/PrivacyPage').then((module) => ({ default: module.PrivacyPage })))
 
 function App() {
+  const [persistence] = useState(() => createReviewPersistence(canonicalWorkspaceRepository, view => workspaceRepository.save(view)))
   const [initialWorkspace] = useState(() => loadWorkspace(demoTasks, demoSources))
   const [currentPage, setCurrentPage] = useState<PageId>('today')
   const [tasks, setTasks] = useState<Task[]>(initialWorkspace.tasks)
@@ -95,7 +99,7 @@ function App() {
   const [guideOpen, setGuideOpen] = useState(() => shouldShowOnboarding())
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
   const [selectedDraftId, setSelectedDraftId] = useState<string | null>(null)
-  const [notice, setNotice] = useState<{ text: string; undo?: () => void } | null>(null)
+  const [notice, setNotice] = useState<{ text: string; undo?: () => void; restore?: string[] } | null>(null)
   const [smartExtractionStatus, setSmartExtractionStatus] = useState<'checking' | 'connected' | 'unavailable'>('checking')
   const [notificationPermission, setNotificationPermission] =
     useState<BrowserNotificationPermission>(() => getBrowserNotificationPermission())
@@ -120,7 +124,11 @@ function App() {
     [courseBlocks, drafts, events, integrations, knowledgeSettings, legacyData, migrationLog, projects, recognitionFeedback, sources, tasks, workPackages],
   )
 
+  const persistEdits = useCallback(() => persistence.save(workspace, { tasks, sources, drafts, projects }),
+    [drafts, persistence, projects, sources, tasks, workspace])
+
   const applyWorkspaceView = useCallback((saved: WorkspaceData) => {
+    persistence.loaded(saved)
     setTasks(saved.tasks)
     setSources(saved.sources)
     setDrafts(saved.drafts)
@@ -133,7 +141,7 @@ function App() {
     setMigrationLog(saved.migrationLog)
     setRecognitionFeedback(saved.recognitionFeedback)
     setLegacyData(saved.legacyData)
-  }, [])
+  }, [persistence])
 
   useEffect(() => {
     let active = true
@@ -170,8 +178,8 @@ function App() {
 
   useEffect(() => {
     if (!workspaceReady || storageError) return
-    void enqueue(() => workspaceRepository.save(workspace)).catch(() => setStorageError(true))
-  }, [storageError, workspace, workspaceReady])
+    void enqueue(persistEdits).catch(() => setStorageError(true))
+  }, [persistEdits, storageError, workspaceReady])
 
   useEffect(() => {
     const openIntake = (event: KeyboardEvent) => {
@@ -567,7 +575,7 @@ function App() {
     try {
       // Flush the review once. Re-saving a stale view for each draft could overwrite
       // the previous confirmation before IndexedDB has been read back.
-      await enqueue(() => workspaceRepository.save(workspace))
+      await enqueue(persistEdits)
       for (const id of new Set(ids)) {
         const draft = drafts.find(candidate => candidate.id === id)
         if (!draft?.recognitionResult || draft.workflowStatus === 'archived') continue
@@ -615,23 +623,27 @@ function App() {
     }
   }
 
-  const handleArchiveDrafts = (draftIds: string[]) => {
-    const archivedDrafts = drafts.filter((draft) => draftIds.includes(draft.id))
-    const sourceIds = archivedDrafts.map((draft) => draft.sourceId)
-    const archivedSources = sources.filter((source) => sourceIds.includes(source.id))
-    setDrafts((current) => current.map((draft) => draftIds.includes(draft.id)
-      ? { ...draft, workflowStatus: 'archived', updatedAt: new Date().toISOString() }
-      : draft))
-    setSources((current) => current.map((source) => sourceIds.includes(source.id)
-      ? { ...source, status: 'archived', extractionStatus: '已拒绝', updatedAt: new Date().toISOString() }
-      : source))
-    setNotice({
-      text: `已归档 ${draftIds.length} 份草稿，没有删除来源。`,
-      undo: () => {
-        setDrafts((current) => current.map((draft) => archivedDrafts.find((item) => item.id === draft.id) ?? draft))
-        setSources((current) => current.map((source) => archivedSources.find((item) => item.id === source.id) ?? source))
-      },
-    })
+  const handleArchiveDrafts = async (ids: string[], archive = true) => {
+    if (submitting.current) return
+    const change = changeReviewArchive(drafts, sources, events, ids, archive, new Date().toISOString())
+    if (!change.changed.length) return
+    submitting.current = true
+    setConfirming(true)
+    setNotice({ text: archive ? '正在保存归档…' : '正在恢复草稿…' })
+    try {
+      const next = { ...workspace, drafts: change.drafts, sources: change.sources, savedAt: new Date().toISOString() }
+      await enqueue(() => persistence.save(next, { tasks, sources: change.sources, drafts: change.drafts, projects }))
+      setDrafts(change.drafts)
+      setSources(change.sources)
+      setNotice(archive
+        ? { text: '已归档 ' + change.changed.length + ' 份草稿，没有删除来源。', restore: change.changed }
+        : { text: '已恢复 ' + change.changed.length + ' 份草稿。' })
+    } catch {
+      setNotice({ text: '这次更改未保存，草稿保持原样，请重试。' })
+    } finally {
+      submitting.current = false
+      setConfirming(false)
+    }
   }
 
   const handleImportWorkspace = async (serialized: string) => {
@@ -649,6 +661,7 @@ function App() {
       setNotice({ text: '清空失败，本机数据尚未确认清除。' })
       return
     }
+    persistence.loaded()
     setTasks([])
     setSources([])
     setDrafts([])
@@ -708,7 +721,9 @@ function App() {
           onOpenDraft={setSelectedDraftId}
           onConfirmDrafts={(draftIds) => void confirmDrafts(draftIds)}
           events={events}
-          onArchiveDrafts={handleArchiveDrafts}
+          busy={confirming}
+          onArchiveDrafts={ids => void handleArchiveDrafts(ids)}
+          onRestoreDraft={id => void handleArchiveDrafts([id], false)}
           onOpenManual={() => setIntakeOpen(true)}
         />
       case 'tasks':
@@ -829,7 +844,7 @@ function App() {
 
       {!workspaceReady && <div className="workspace-status" role="status">正在恢复本机工作区…</div>}
       {storageError && <div className="workspace-status error" role="alert">本机数据库暂不可用；本次更改可能无法在刷新后保留。</div>}
-      {notice && !selectedDraft && <div className="app-toast" role="status"><span>{notice.text}</span>{notice.undo && <button type="button" onClick={() => { notice.undo?.(); setNotice(null) }}>撤销</button>}<button type="button" onClick={() => setNotice(null)} aria-label="关闭提示">×</button></div>}
+      {notice && !selectedDraft && <div className="app-toast" role="status"><span>{notice.text}</span>{notice.restore && <button type="button" onClick={() => void handleArchiveDrafts(notice.restore ?? [], false)}>撤销</button>}{notice.undo && <button type="button" onClick={() => { notice.undo?.(); setNotice(null) }}>撤销</button>}<button type="button" onClick={() => setNotice(null)} aria-label="关闭提示">×</button></div>}
 
       {intakeOpen && (
         <IntakePanel
@@ -895,16 +910,25 @@ function App() {
         />
       )}
       {selectedTask && (
-        <TaskDetailPanel
-          key={selectedTask.id}
-          task={selectedTask}
-          sources={sources}
-          onClose={() => setSelectedTaskId(null)}
-          onComplete={handleComplete}
-          onUpdate={handleUpdateTask}
-          notificationPermission={notificationPermission}
-          onRequestNotificationPermission={handleRequestNotificationPermission}
-        />
+        <PageLoadBoundary key={selectedTask.id} onRetry={() => window.location.reload()} failure={retry => (
+          <div className="app-toast" role="alert">
+            <span>任务详情未能载入，请检查网络后重新加载。</span>
+            <button type="button" onClick={retry}>重新加载</button>
+            <button type="button" onClick={() => setSelectedTaskId(null)}>关闭</button>
+          </div>
+        )}>
+          <Suspense fallback={<div className="workspace-status" role="status">正在打开任务详情…</div>}>
+            <TaskDetailPanel
+              task={selectedTask}
+              sources={sources}
+              onClose={() => setSelectedTaskId(null)}
+              onComplete={handleComplete}
+              onUpdate={handleUpdateTask}
+              notificationPermission={notificationPermission}
+              onRequestNotificationPermission={handleRequestNotificationPermission}
+            />
+          </Suspense>
+        </PageLoadBoundary>
       )}
       {guideOpen && <OnboardingGuide onClose={() => {
         markOnboardingComplete()

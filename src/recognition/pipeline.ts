@@ -1,4 +1,5 @@
 import type { ParsedSuggestion, Project, SourceType, Task, TaskCategory } from '../types'
+import { flagExistingTasks, reviewRepeats } from './repeatedActions'
 import { createLocalStages } from './localStages'
 import { localGraph } from './localGraph'
 import { createSuggestions } from '../lib/parser'
@@ -118,14 +119,15 @@ export function buildLocalRecognition(input: RecognitionInput): RecognitionResul
   const category = projectCategory(parsed)
   const title = projectTitle(input, parsed)
   const projectMatch = matchProject(input, title, category)
-  const { tasks, events, materials, timePoints, evidence, ambiguities, overflow } = localGraph(input)
+  const { tasks, events, materials, timePoints, evidence, ambiguities, overflow, repeats } = localGraph(input)
   const milestones = projectMatch.decision === 'standalone_task' ? [] : createLocalStages(tasks, timePoints)
   const complexity = assessSourceComplexity(preprocessed.normalizedText)
-  const duplicateCount = tasks.length - new Set(tasks.map((task) => `${task.actionVerb}|${task.actionObject}|${task.timePointTempIds[0]}`)).size
   const actionRequired = tasks.length + events.length > 0
   const reviewReasons = [
+    ...(repeats ? ['原文中完全重复的事项只列一次，请核对'] : []),
     ...(projectMatch.decision === 'uncertain' ? ['项目归属不确定'] : []),
     ...(timePoints.some(point => point.needsConfirmation) ? ['存在模糊日期或时间'] : []),
+    ...(ambiguities.some(item => item.field === '取消说明') ? ['请核对通知中的取消说明'] : []),
     ...(ambiguities.some(item => item.field === '活动地点') ? ['活动地点待通知'] : []),
     ...(ambiguities.some(item => item.field === '日程月份') ? ['请核对日程的月份'] : []),
     ...(ambiguities.some(item => item.field === '适用对象') ? ['请核对条件或可选事项'] : []),
@@ -153,7 +155,7 @@ export function buildLocalRecognition(input: RecognitionInput): RecognitionResul
     conflicts: [],
     ambiguities,
     ignoredContent: actionRequired ? [] : [{ text: preprocessed.normalizedText.slice(0, 240), reason: 'background' }],
-    quality: { overallConfidence: actionRequired ? 0.72 : 0.55, hierarchyConfidence: complexity.level === 'simple' ? 0.8 : 0.62, dateConfidence: timePoints.every((point) => !point.needsConfirmation) ? 0.9 : 0.5, evidenceCoverage: parsed.length ? 0.9 : 0, duplicateRisk: Math.min(1, duplicateCount / Math.max(1, tasks.length)), overFragmentationRisk: tasks.length > 20 ? 1 : tasks.length > 12 ? 0.6 : 0.1, missingActionRisk: tasks.some((task) => !task.actionVerb) ? 0.8 : 0.1, needsHumanReview: reviewReasons.length > 0, reviewReasons },
+    quality: { overallConfidence: actionRequired ? 0.72 : 0.55, hierarchyConfidence: complexity.level === 'simple' ? 0.8 : 0.62, dateConfidence: timePoints.every((point) => !point.needsConfirmation) ? 0.9 : 0.5, evidenceCoverage: parsed.length ? 0.9 : 0, duplicateRisk: repeats / Math.max(1, tasks.length + events.length + repeats), overFragmentationRisk: tasks.length > 20 ? 1 : tasks.length > 12 ? 0.6 : 0.1, missingActionRisk: tasks.some((task) => !task.actionVerb) ? 0.8 : 0.1, needsHumanReview: reviewReasons.length > 0, reviewReasons },
   }, input.content, input.tasks ?? [])
 }
 
@@ -189,8 +191,7 @@ export function postProcessRecognition(result: RecognitionResult, sourceText: st
       point.relatedMaterialTempIds = [...new Set(point.relatedMaterialTempIds.map((id) => materialReplacements.get(id) ?? id))]
     }
   }
-  const seen = new Map<string, string>()
-  const duplicateIds = new Set<string>()
+  reviewRepeats(result)
   for (const task of allTasks(result)) {
     const normalized = normalizeTitle(task.title)
     if (!task.title.trim()) task.title = normalized.title
@@ -203,30 +204,12 @@ export function postProcessRecognition(result: RecognitionResult, sourceText: st
       result.quality.needsHumanReview = true
       result.quality.reviewReasons.push(`任务“${task.title}”缺少明确动作或对象`)
     }
-    const dateKey = task.timePointTempIds.slice().sort().join(',')
-    const key = `${task.actionVerb}|${task.actionObject}|${dateKey}`.toLowerCase()
-    if (seen.has(key)) duplicateIds.add(task.tempId)
-    else seen.set(key, task.tempId)
-    const sameExisting = existingTasks.some((candidate) => normalizeTitle(candidate.title).title === task.title && candidate.status !== '已完成')
-    if (sameExisting) {
-      result.conflicts.push({ id: `duplicate-${task.tempId}`, type: 'duplicate', message: `“${task.title}”可能与已有任务重复，请决定是否合并`, entityTempIds: [task.tempId], evidenceIds: task.evidenceIds, requiresDecision: true })
-      task.selected = false
-    }
     if (task.evidenceIds.length === 0 || task.evidenceIds.some((id) => !id)) {
       task.inferenceLevel = 'optional_suggestion'
       task.selected = false
     }
   }
-  if (duplicateIds.size) {
-    result.quality.duplicateRisk = Math.max(result.quality.duplicateRisk, duplicateIds.size / Math.max(1, allTasks(result).length))
-    result.quality.needsHumanReview = true
-    result.quality.reviewReasons.push('识别结果中存在语义重复任务')
-    for (const milestone of result.milestones) {
-      milestone.tasks = milestone.tasks.filter((task) => !duplicateIds.has(task.tempId))
-      milestone.workPackages.forEach((workPackage) => { workPackage.tasks = workPackage.tasks.filter((task) => !duplicateIds.has(task.tempId)) })
-    }
-    result.standaloneTasks = result.standaloneTasks.filter((task) => !duplicateIds.has(task.tempId))
-  }
+  flagExistingTasks(result, new Set(existingTasks.filter(t => t.status !== '已完成').map(t => normalizeTitle(t.title).title)))
   const evidenceQuotes = new Map(result.evidence.map((item) => [item.id, item.quotedText ?? item.quote] as const))
   for (const task of allTasks(result)) {
     if (task.evidenceIds.some((id) => evidenceQuotes.has(id) && !sourceText.includes(evidenceQuotes.get(id)!))) {

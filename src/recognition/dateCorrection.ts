@@ -27,7 +27,8 @@ export function correctionClauses<T extends Clause>(source: string, pieces: T[],
     const next = pieces[i + 1]
     const postponed = delayed.test(first.text.trim())
     if (!adjacent(next) || isBackground(first.text)) { result.push(first); continue }
-    const change = postponed || revisionPattern.test(first.text) || revisionPattern.test(next.text)
+    const retiredTime = /^(?:原定时间|原截止时间|原时间)(?:已经|已)?作废$/u.test(next.text.trim())
+    const change = retiredTime || postponed || revisionPattern.test(first.text) || revisionPattern.test(next.text)
       || /延(?:后|迟)/u.test(next.text) || withdrawn.test(next.text.trim())
     if (!change) { result.push(first); continue }
     const firstTimes = readTimes(first.text)
@@ -38,7 +39,7 @@ export function correctionClauses<T extends Clause>(source: string, pieces: T[],
       i++
       continue
     }
-    const hasOldClause = postponed && isOldNote && adjacent(pieces[i + 2])
+    const hasOldClause = (postponed && isOldNote || retiredTime && firstTimes.length) && adjacent(pieces[i + 2])
     let end = hasOldClause ? i + 1 : i
     let cancelled = false
     if (postponed || firstTimes.length) {

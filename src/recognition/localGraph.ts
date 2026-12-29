@@ -1,3 +1,5 @@
+import type { WithdrawalNote } from './withdrawn'
+import { distinctActions } from './repeatedActions'
 import { meetingAudience } from './linkedActions'
 import type { RecognitionInput } from './pipeline'
 import type { RecognitionResult, TaskSuggestionV2 } from './types'
@@ -13,9 +15,10 @@ export function localGraph(input: RecognitionInput) {
   const events: RecognitionResult['events'] = []
   const materials: RecognitionResult['materials'] = []
   const timePoints: RecognitionResult['timePoints'] = []
+  const withdrawals: WithdrawalNote[] = []
   const evidence: RecognitionResult['evidence'] = []
   const ambiguities: RecognitionResult['ambiguities'] = []
-  const actions = scopeNotice(input.content, input.referenceTime, input.timezone)
+  const { distinct: actions, repeats } = distinctActions(scopeNotice(input.content, input.referenceTime, input.timezone, withdrawals))
   const audience = meetingAudience(input.content, actions)
   let overflow = false
   function cite(raw: string) {
@@ -32,7 +35,7 @@ export function localGraph(input: RecognitionInput) {
     const taskId = 'task-' + (tasks.length + 1)
     const isEvent = action.kind === 'event'
     const inferenceLevel = action.optional ? 'optional_suggestion' : action.inferred ? 'strong_inference' : 'explicit'
-    const selected = inferenceLevel === 'explicit' && !action.conditional && !audience
+    const selected = inferenceLevel === 'explicit' && !action.conditional && !audience && !action.reviewWithdrawal
     const evidenceIds = [cite(action.quote)]
     if (audience) {
       const audienceId = cite(audience)
@@ -109,6 +112,12 @@ export function localGraph(input: RecognitionInput) {
       confidence: selected ? 0.85 : 0.55, userConfirmationRequired: true, inferenceLevel, selected,
     })
   }
+  const uniqueWithdrawals = new Map(withdrawals.map(note => [note.quote, note]))
+  for (const note of uniqueWithdrawals.values()) {
+    if (ambiguities.length >= 30) { overflow = true; break }
+    ambiguities.push({ id: 'ambiguity-' + (ambiguities.length + 1), field: '取消说明',
+      message: note.message, options: [], evidenceIds: [cite(note.quote)] })
+  }
   const extra = addExternalTiming(input, { tasks, events, timePoints, evidence, ambiguities }, cite)
-  return { tasks, events, materials, timePoints, evidence, ambiguities: ambiguities.slice(0, 30), overflow: overflow || extra.overflow }
+  return { tasks, events, materials, timePoints, evidence, repeats, ambiguities: ambiguities.slice(0, 30), overflow: overflow || extra.overflow }
 }

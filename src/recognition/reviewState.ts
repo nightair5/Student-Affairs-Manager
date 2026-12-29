@@ -17,7 +17,7 @@ export function reviewDraft(
   draft: ExtractionDraft, persisted?: PersistedDraft, feedback: RecognitionFeedbackRecord[] = [], savedEvents?: Event[],
 ): ExtractionDraft {
   const result = draft.recognitionResult
-  if (!result || !persisted || persisted.status === 'archived') return draft
+  if (!result || !persisted) return draft
   const recorded = persisted.legacyData?.v7Record
   const previous = recorded && typeof recorded === 'object' && !Array.isArray(recorded) && Array.isArray(recorded.items)
     ? recorded.items : []
@@ -39,6 +39,9 @@ export function reviewDraft(
       suggestion: { ...item.suggestion, ...(!choices.has(item.id) && manual), evidenceRefs: refs },
     }
   })
+  // Hydrate saved choices even for older archived drafts, but never reopen
+  // them until the student requests it.
+  if (persisted.status === 'archived') return { ...draft, items }
   const pendingEvent = pendingEvents(draft, savedEvents ?? [], feedback)
     .some(event => savedEvents !== undefined || !persisted.acceptedEntityTempIds.includes(event.tempId))
   const pending = items.some(item => item.status === '待确认') || pendingEvent

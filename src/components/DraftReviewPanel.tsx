@@ -119,11 +119,12 @@ export function DraftReviewPanel({ onApplyReplyDeadline, feedback, onEventDecisi
   const reasons = recognition?.quality.reviewReasons.filter(reason =>
     recognition.modelName !== 'local-rules' || reason !== '存在模糊日期或时间' || pendingPoints.some(point => point.needsConfirmation)) ?? []
   const pendingEvidence = new Set([...pendingPoints, ...remainingEvents].flatMap(item => item.evidenceIds))
-  const notes = recognition?.ambiguities.filter(note =>
+  const notes = recognition?.ambiguities.filter(note => note.field === '取消说明' ||
     ['原截止时间', '原活动时间', '日程月份', '活动地点', '结果公布时间', '结果发布时间'].includes(note.field)
     && (!/^结果/u.test(note.field) || pendingPoints.some(point => point.type === 'result_announcement'
       && !point.normalizedValue && point.evidenceIds.some(id => note.evidenceIds.includes(id))))
     && note.evidenceIds.some(id => pendingEvidence.has(id))) ?? []
+  const onlyWithdrawn = !handled && !countLabel && notes.some(note => note.field === '取消说明')
   const taskMeta = new Map(recognition
     ? [
         ...recognition.standaloneTasks,
@@ -164,7 +165,7 @@ export function DraftReviewPanel({ onApplyReplyDeadline, feedback, onEventDecisi
   return <div className="modal-backdrop detail-backdrop" role="presentation">
     <aside ref={panelRef} className="detail-panel review-panel" role="dialog" aria-modal="true" aria-labelledby={titleId}>
       <header className="detail-header review-header">
-        <div><span className="category-label">第 2 步 · {draft.modelName === 'manual-entry' ? '手动录入' : draft.modelName?.includes('deepseek') ? 'DeepSeek 建议' : '本地规则建议'}</span><h2 id={titleId}>{handled ? '这份通知已处理' : countLabel ? '识别出 ' + countLabel : '未识别出明确行动'}</h2>
+        <div><span className="category-label">第 2 步 · {draft.modelName === 'manual-entry' ? '手动录入' : draft.modelName?.includes('deepseek') ? 'DeepSeek 建议' : '本地规则建议'}</span><h2 id={titleId}>{handled ? '这份通知已处理' : countLabel ? '识别出 ' + countLabel : onlyWithdrawn ? '原通知事项已取消' : '未识别出明确行动'}</h2>
           <p>{handled ? (ignored.length ? '已忽略的活动可在待确认页恢复。' : '没有待核对的建议。') : '核对时间和适用条件，勾选后再加入。'}</p></div>
         <button className="icon-button" type="button" disabled={confirming} onClick={onClose} aria-label="稍后处理并关闭"><X size={20} /></button>
       </header>
@@ -208,7 +209,7 @@ export function DraftReviewPanel({ onApplyReplyDeadline, feedback, onEventDecisi
             {milestone.workPackages.map((workPackage) => <section className="recognition-work-package" key={workPackage.tempId}><header><strong>{workPackage.title}</strong><small>{workPackage.objective}</small></header>{workPackage.tasks.map((task) => { const item = draft.items.find((candidate) => candidate.suggestion.id === task.tempId); return item ? renderItem(item, draft.items.indexOf(item), milestone.tempId) : null })}</section>)}
           </details>)}
           {draft.items.filter((item) => !groupedItemIds.has(item.suggestion.id)).map((item, index) => renderItem(item, index))}
-          {recognition && draft.items.length === 0 && !remainingEvents.length && !ignored.length && <div className="empty-state compact"><ShieldCheck size={28} /><h3>没有识别到明确行动</h3><p>可保存为资料、关闭稍后处理，或返回录入手动创建任务。</p></div>}
+          {recognition && draft.items.length === 0 && !remainingEvents.length && !ignored.length && <div className="empty-state compact"><ShieldCheck size={28} /><h3>{onlyWithdrawn ? '没有需要新增的事项' : '没有识别到明确行动'}</h3><p>可保存为资料、关闭稍后处理，或返回录入手动创建任务。</p></div>}
           {recognition && pendingMaterials.length ? <section className="recognition-entity-list">
             <h3>材料</h3>
             {pendingMaterials.map(material => {

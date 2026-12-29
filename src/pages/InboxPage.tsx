@@ -1,5 +1,6 @@
 import { Archive, Check, CheckCheck, FileSearch, PenLine, Pencil } from 'lucide-react'
 import { useState } from 'react'
+import { archivedReviews } from '../recognition/reviewArchive'
 import { ignoredEvents, pendingEvents } from '../recognition/reviewState'
 import type { Event, ExtractionDraft, RecognitionFeedbackRecord, Source } from '../types'
 
@@ -12,10 +13,12 @@ interface InboxPageProps {
   onOpenDraft: (draftId: string) => void
   onConfirmDrafts: (draftIds: string[]) => void
   onArchiveDrafts: (draftIds: string[]) => void
+  onRestoreDraft: (id: string) => void
+  busy: boolean
   onOpenManual: () => void
 }
 
-export function InboxPage({ drafts, feedback, onRestoreEvent, events, sources, onOpenDraft, onConfirmDrafts, onArchiveDrafts, onOpenManual }: InboxPageProps) {
+export function InboxPage({ busy, onRestoreDraft, drafts, feedback, onRestoreEvent, events, sources, onOpenDraft, onConfirmDrafts, onArchiveDrafts, onOpenManual }: InboxPageProps) {
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const pendingDrafts = drafts.filter((draft) =>
     (draft.items.some(item => item.status === '待确认') || pendingEvents(draft, events, feedback).length > 0
@@ -23,6 +26,7 @@ export function InboxPage({ drafts, feedback, onRestoreEvent, events, sources, o
       && draft.workflowStatus !== 'archived'
       && draft.workflowStatus !== 'failed'
       && draft.workflowStatus !== 'processing')
+  const archived = archivedReviews(drafts)
   const ignored = drafts.flatMap(draft => ignoredEvents(draft, events, feedback).map(event => ({ draft, event })))
   const selectableIds = pendingDrafts.map((draft) => draft.id)
   const selected = selectedIds.filter((id) => selectableIds.includes(id))
@@ -62,8 +66,8 @@ export function InboxPage({ drafts, feedback, onRestoreEvent, events, sources, o
         </label>}
         {selected.length > 0 && <div className="batch-actions" role="group" aria-label={`已选择 ${selected.length} 份草稿`}>
           <span>已选 {selected.length} 份</span>
-          <button type="button" onClick={() => runBatch(onConfirmDrafts)}><CheckCheck size={15} />批量确认</button>
-          <button type="button" onClick={() => runBatch(onArchiveDrafts)}><Archive size={15} />批量归档</button>
+          <button type="button" disabled={busy} onClick={() => runBatch(onConfirmDrafts)}><CheckCheck size={15} />批量确认</button>
+          <button type="button" disabled={busy} onClick={() => runBatch(onArchiveDrafts)}><Archive size={15} />批量归档</button>
         </div>}
       </div>
 
@@ -77,10 +81,21 @@ export function InboxPage({ drafts, feedback, onRestoreEvent, events, sources, o
             <h2>{source?.title ?? '已保存来源'}</h2>
             <p className="task-description">{source?.contentPreview ?? '来源内容不可用'}</p>
             {source?.processingError && <p className="inline-error" role="alert">{source.processingError}</p>}
-            <div className="task-card-actions"><button className="secondary-button" type="button" onClick={() => onOpenDraft(draft.id)}><Pencil size={16} />逐项检查</button><button className="text-button" type="button" onClick={() => onArchiveDrafts([draft.id])}><Archive size={15} />归档</button></div>
+            <div className="task-card-actions"><button className="secondary-button" type="button" disabled={busy} onClick={() => onOpenDraft(draft.id)}><Pencil size={16} />逐项检查</button><button className="text-button" type="button" disabled={busy} onClick={() => onArchiveDrafts([draft.id])}><Archive size={15} />归档</button></div>
           </article>
         })}
       </div> : <div className="empty-state"><Check size={34} /><h2>没有待确认的建议</h2><p>录入一份通知后，可编辑的识别建议会显示在这里。</p><button className="secondary-button" type="button" onClick={onOpenManual}><PenLine size={16} />手动创建一项任务</button></div>}
+      {archived.length > 0 && <details className="source-details ignored-events">
+        <summary>已归档的草稿（{archived.length}）</summary>
+        {archived.map(draft => {
+          const source = sources.find(item => item.id === draft.sourceId)
+          return <article key={draft.id}>
+            <div><strong>{source?.title ?? '已保存来源'}</strong><p>{source?.contentPreview ?? draft.recognitionResult?.sourceSummary.summary}</p></div>
+            <button type="button" className="secondary-button" disabled={busy}
+              onClick={() => onRestoreDraft(draft.id)}>恢复草稿</button>
+          </article>
+        })}
+      </details>}
       {ignored.length > 0 && <details className="source-details ignored-events">
         <summary>已忽略的活动（{ignored.length}）</summary>
         {ignored.map(({ draft, event }) => <article key={draft.id + ':' + event.tempId}>

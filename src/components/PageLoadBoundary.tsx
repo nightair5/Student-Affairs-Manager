@@ -3,6 +3,7 @@ import { AlertTriangle, RefreshCw } from 'lucide-react'
 
 interface PageLoadBoundaryProps {
   children: ReactNode
+  failure?: (retry: () => void) => ReactNode
   onRetry: () => void
 }
 
@@ -19,6 +20,7 @@ export class PageLoadBoundary extends Component<PageLoadBoundaryProps, PageLoadB
 
   render() {
     if (!this.state.failed) return this.props.children
+    if (this.props.failure) return this.props.failure(this.props.onRetry)
 
     return (
       <main className="page page-load-error" role="alert">

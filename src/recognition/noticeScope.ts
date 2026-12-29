@@ -1,3 +1,4 @@
+import { withdrawal, type WithdrawalNote } from './withdrawn'
 import { dailyHeadingScope, pendingVenue } from './uncertainFacts'
 import { correctionClauses, effectiveDates, implicitDeadline } from './dateCorrection'
 import { linkedClauses, readLinkedAction } from './linkedActions'
@@ -25,6 +26,7 @@ export interface ScopedAction extends LocalAction {
   times: LocalTimeMatch[]
   venueNote?: string
   previousDates?: string[]
+  reviewWithdrawal?: boolean
   materials: Attachment[]
 }
 
@@ -118,8 +120,11 @@ function withoutTimes(text: string, times: LocalTimeMatch[]) {
 
 /** Resolve local scope before allocating graph ids. A condition, a deadline or an
  * attachment can belong to a different clause, but is never a separate task by itself. */
-export function scopeNotice(source: string, referenceTime: Date, zone: string): ScopedAction[] {
+export function scopeNotice(source: string, referenceTime: Date, zone: string, notes: WithdrawalNote[] = []): ScopedAction[] {
   const items: ScopedAction[] = []
+  const removed = new Set<ScopedAction>()
+  let sentenceAt = 0
+  let sentenceStart = 0
   const sameDayClocks = laterSameDayClocks(source, referenceTime, zone)
   let priorDate: string | undefined
   let conditionStart: number | undefined
@@ -137,6 +142,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
   for (const piece of correctionClauses(source, linkedPieces, readTimes, withoutTimes)) {
     const interval = /^[，,]$/u.test(piece.breakBefore) ? pendingInterval : undefined
     pendingInterval = undefined
+    if (/[。！？!?；;\r\n]/u.test(piece.breakBefore)) { sentenceAt = items.length; sentenceStart = piece.start }
     const previous = items.at(-1)
     const hardBreak = /[。！？!?\n]/u.test(piece.breakBefore)
     const line = piece.text.trim()
@@ -165,6 +171,11 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
       rawText: time.rawText + (piece.text.slice(time.end).match(/^\s*(?:之前|前)/u)?.[0] ?? ''),
     }))
     if (isBackground(text)) {
+      if (previous && /^[，,]$/u.test(piece.breakBefore) && lastEnd === piece.start - piece.breakBefore.length) {
+        const end = piece.end + (/^[？?]$/u.test(source[piece.end]) ? 1 : 0)
+        const note = withdrawal(items.slice(sentenceAt), text, active, source.slice(sentenceStart, end).trim(), removed)
+        if (note) notes.push(note)
+      }
       conditionStart = undefined
       continue
     }
@@ -325,5 +336,5 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
     lastStart = start
     lastEnd = piece.end
   }
-  return bindEventContext(source, items, readTimes)
+  return bindEventContext(source, items.filter(item => !removed.has(item)), readTimes)
 }
