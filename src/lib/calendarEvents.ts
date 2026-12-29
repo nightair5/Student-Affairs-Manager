@@ -13,7 +13,7 @@ export type AgendaEntry =
   | { kind: 'task'; task: Task; start: CalendarPoint }
   | { kind: 'event'; event: Event; start: CalendarPoint; end: CalendarPoint | null }
 
-function calendarPoint(value: string | null, zone: string): CalendarPoint | null {
+export function calendarPoint(value: string | null, zone: string): CalendarPoint | null {
   if (!value || !isDateOnly(value.slice(0, 10))) return null
   // A date-only entry has no clock. Sort it after known times, without assigning midnight.
   if (isDateOnly(value)) return { dateKey: value, time: null, sortKey: value + '~' }

@@ -1537,13 +1537,26 @@ details.ignored-events article {
 
 .milestone-item strong {
   color: var(--ink);
-  font-size: 10px;
+  font-size: 14px;
 }
 
 .milestone-item small {
   margin-top: 3px;
   color: var(--ink-soft);
-  font-size: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.project-card,
+.project-card .milestone-item,
+.project-command-summary > span,
+.project-tree-task > p {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.milestone-item svg {
+  flex-shrink: 0;
 }
 
 .milestone-item.done strong {
@@ -7443,7 +7456,7 @@ details.ignored-events {
 
 .project-command-summary {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr));
   gap: 10px;
   margin: 14px 0;
 }

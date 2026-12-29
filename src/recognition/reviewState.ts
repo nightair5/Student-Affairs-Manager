@@ -5,6 +5,7 @@ import { setReviewMaterial } from './reviewMaterials'
 export { setTaskSelection } from './reviewMaterials'
 import { manualEntryFields } from './manualEntry'
 import { includeConfirmedPrerequisites, reviewDependencyIssues } from './reviewDependencies'
+import { reviewMilestones } from './reviewMilestones'
 import { isolatedReviewFacts } from './reviewShared'
 import { isReviewPlaceholder } from './reviewStructure'
 import type { ExtractionDraft as PersistedDraft, WorkspaceV8 } from '../domain/v2/types'
@@ -134,15 +135,18 @@ export function buildReviewPlan(canonical: WorkspaceV8, draftId: string, intent:
   const selection = includeConfirmedPrerequisites(workspace, draftId, requested)
   const draft = workspace.extractionDrafts.find(candidate => candidate.id === draftId)
   const result = draft?.result
-  const decision = result?.projectMatch.decision
-  if (!result || decision === 'existing_project') return buildDomainCommitPlan(workspace, draftId, selection)
-  const projectId = 'project:' + draftId + ':suggested'
-  const reuse = decision === 'new_project' && workspace.projects.some(project => project.id === projectId)
-  if (decision === 'new_project' && selection.taskTempIds.length && !reuse) {
-    return buildDomainCommitPlan(workspace, draftId, selection)
-  }
-  const planResult = reuse
-    ? { ...result, projectMatch: { ...result.projectMatch, decision: 'existing_project' as const, matchedProjectId: projectId } }
+  if (!result) return buildDomainCommitPlan(workspace, draftId, selection)
+  const { decision, matchedProjectId } = result.projectMatch
+  const suggested = 'project:' + draftId + ':suggested'
+  const reuse = decision === 'new_project' && workspace.projects.some(project => project.id === suggested)
+  const projectId = decision === 'existing_project' ? matchedProjectId
+    : decision === 'new_project' && (requested.taskTempIds.length || reuse) ? suggested : null
+  if (decision === 'existing_project' && !projectId) return buildDomainCommitPlan(workspace, draftId, selection)
+  const grouped = reuse
+    ? { ...result, projectMatch: { ...result.projectMatch, decision: 'existing_project' as const, matchedProjectId: suggested } }
+    : result
+  const planResult = projectId
+    ? reviewMilestones(workspace, draftId, projectId, grouped, requested, selection)
     : { ...result, projectMatch: { ...result.projectMatch, decision: 'standalone_task' as const, matchedProjectId: null },
         standaloneTasks: tasksOf(result), milestones: [] }
   return buildDomainCommitPlan({
