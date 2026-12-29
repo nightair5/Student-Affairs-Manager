@@ -146,3 +146,104 @@ describe('local recognition preserves obligation and date scope', () => {
     ])
   })
 })
+
+describe('免交和转折两侧的日期', () => {
+  it.each(['纸质版免交', '免交纸质版', '申请表免于提交', '明天17点前免上传报告', '讲义可以不交'])('豁免不生成交件 %s', body => {
+    const r = recognize(body + '。')
+    expect([r.tasks, r.materials, r.timePoints]).toEqual([[], [], []])
+  })
+
+  it.each(['申请表可不交', '暂缓提交讲义', '无需上传摘要', '免交成绩单', '手稿先不交', '纸质版请勿提交'])(
+    '只取转折后要求的日期 %s', clause => {
+      const positive = '后天17点前请提交研究计划书'
+      const r = recognize('明天16点前' + clause + '但' + positive + '。')
+      expect(r.tasks).toMatchObject([{ title: '提交研究计划书', selected: true }])
+      expect(r.materials).toMatchObject([{ name: '研究计划书' }])
+      expect(r.timePoints).toMatchObject([{ normalizedValue: '2026-03-10T17:00:00+08:00' }])
+      expect(r.evidence.some(e => e.quote.includes(positive))).toBe(true)
+    },
+  )
+
+  it.each(['填写免交申请表', '下载免交申请表', '提交免交申请表', '上传免交证明'])('保留明确的申请文件 %s', title => {
+    const r = recognize('请于明天17点前' + title + '。')
+    expect(r.tasks).toMatchObject([{ title, selected: true }])
+    expect(r.materials).toMatchObject([{ name: title.slice(2), selected: true }])
+  })
+
+  it('免交身份限定下一项要求', () => {
+    const r = recognize('免交申请表的同学，请明天17点提交说明。')
+    expect(r.tasks).toMatchObject([{ title: '提交说明', selected: false }])
+    expect(r.materials).toMatchObject([{ name: '说明', selected: false }])
+  })
+
+  it('保留转折前的单独提交，不保留免交件日期', () => {
+    const r = recognize('明天16点前提交研究计划书但是后天17点前不用交成绩单。')
+    expect(r.tasks).toMatchObject([{ title: '提交研究计划书', selected: true }])
+    expect(r.timePoints).toMatchObject([{ normalizedValue: '2026-03-09T16:00:00+08:00' }])
+  })
+
+  it('不吞掉免交之后的参会要求，仍识别否定的参会安排', () => {
+    const r = recognize('申请表可不交但请参加明天15点的说明会。')
+    expect(r.events).toMatchObject([{ title: '参加说明会', selected: true }])
+    expect(r.timePoints).toMatchObject([{ normalizedValue: '2026-03-09T15:00:00+08:00' }])
+    expect(recognize('报名表可不交但不用参加明天15点的说明会。').events).toEqual([])
+  })
+
+  it.each(['不得不', '不可不', '不能不', '不可以不'])('双重否定不与免交相混 %s', word => {
+    expect(recognize('明天16点前' + word + '提交申请表。').tasks).toMatchObject([{ title: '提交申请表', selected: true }])
+  })
+})
+
+describe('交件动作的否定范围', () => {
+  it.each([
+    '申请表可不交', '纸质版可以不交', '报告不上传', '申请表可以不提交', '申请表暂时不交',
+    '纸质版不再交', '复习讲义不交', '申请表先不交', '讲义暂不提交', '暂缓提交讲义',
+    '报告不必提交', '纸质版暂缓上传', '暂时不交纸质版', '可以不交报名表', '申请表不可提交',
+    '明天16点前可不交申请表', '明天18点开会后可以不交讲义', '无需交', '请勿上传',
+    '无需交申请表', '请勿上传记录', '可以不参加', '明天18点可以不参加培训',
+  ])('不从“%s”生成默认义务或孤立材料', quote => {
+    const r = recognize(quote + '。')
+    expect(r.tasks.filter(t => t.selected)).toEqual([])
+    expect(r.events.filter(e => e.selected)).toEqual([])
+    expect(r.materials).toEqual([])
+    expect(r.timePoints.filter(t => t.selected)).toEqual([])
+  })
+
+  it.each(['不得不', '不可不', '不能不'])('保留“%s”的正向要求和原文', word => {
+    for (const quote of ['申请表' + word + '提交', word + '提交申请表']) {
+      const r = recognize(quote + '。')
+      expect(r.tasks).toMatchObject([{ title: '提交申请表', description: quote, selected: true }])
+      expect(r.materials).toMatchObject([{ name: '申请表', selected: true }])
+    }
+    const meeting = recognize('明天18点' + word + '参加培训。')
+    expect(meeting.events).toMatchObject([{ title: '参加培训', selected: true }])
+    expect(meeting.timePoints).toMatchObject([{ rawText: '明天18点', selected: true }])
+  })
+
+  it.each([
+    ['只交电子版，纸质版不再提交', '交电子版'],
+    ['请上传电子版，纸质版可不交', '上传电子版'],
+    ['申请表可不交，但请上传照片', '上传照片'],
+    ['申请表可不交但必须上传照片', '上传照片'],
+    ['只交电子版不交纸质版', '交电子版'],
+    ['讲义暂不提交，先上传报告', '上传报告'],
+    ['请确认是否可以不交报名表', '确认是否可以不交报名表'],
+  ])('保留独立请求 %s', (body, title) => {
+    expect(recognize(body + '。').tasks).toMatchObject([{ title, selected: true }])
+  })
+
+  it.each(['不交申请表的同学，请上传说明', '不交申请表的同学请上传说明', '如果不提交申请表，请上传说明'])(
+    '将“%s”中的前提保留在后续请求上', quote => {
+      const r = recognize(quote + '。')
+      expect(r.tasks).toMatchObject([{ title: '上传说明', description: quote, selected: false }])
+      expect(r.materials).toMatchObject([{ name: '说明', selected: false }])
+    },
+  )
+
+  it('不会让另一个时间或免交内容污染已明确的报告', () => {
+    const r = recognize('今天16点上传课程报告并明天18点开会后可不交讲义。')
+    expect(r.tasks).toMatchObject([{ title: '上传课程报告', selected: true }])
+    expect(r.materials).toMatchObject([{ name: '课程报告', selected: true }])
+    expect(r.timePoints).toMatchObject([{ rawText: '今天16点', selected: true }])
+  })
+})

@@ -52,7 +52,7 @@ export function submissionAudience(text: string) {
   if (application && !/^(?:名单|信息|总数|数量|数|的)/u.test(application[2])) {
     return { object: '', boundary: application[1], request: application[2].replace(/^可以(?=参加|出席)/u, '') }
   }
-  const match = /^(?:已报名(?:但|且|而))?(?:截至|截止至|之前|前)?((?:还|尚)?(?:未|没(?:有)?)|已(?:经)?)(?:提交|上交|上传|补交|交(?!换|流|接|通)|填写|完成)(.{0,32}?)(的(?:同学|学生|团队|队伍|申请人|人员|人)|者)(.*)$/u.exec(text)
+  const match = /^(?:已报名(?:但|且|而))?(?:截至|截止至|之前|前)?((?:还|尚)?(?:未|没(?:有)?)|已(?:经)?|不|免于?)(?:提交|上交|上传|补交|交(?!换|流|接|通)|填写|完成)(.{0,32}?)(的(?:同学|学生|团队|队伍|申请人|人员|人)|者)(.*)$/u.exec(text)
   if (!match || /^(?:名单|信息|总数|数量|数|的)/u.test(match[4])) return
   return { object: match[1].startsWith('已') ? '' : match[2], boundary: match[3], request: match[4] }
 }
@@ -80,7 +80,43 @@ export function scopedSubmission(request: string, object: string) {
   return verb + object
 }
 
+const handIn = /提交|上传|上交|补交|递交|报送|交(?!换|流|接|通|互|易)/u
+const doubleNegative = new RegExp('(?:不得|不可以?|不能)不(?=' + handIn.source + '|参加|出席)', 'gu')
+const waived = new RegExp('(?:不(?:再|可|能|必|用|要)?|暂缓|暂停|免于?|无需|无须|请勿|不得)(?:' + handIn.source + ')', 'u')
+
+// Resolve the polarity of the hand-in itself before interpreting a final
+// verb as an instruction. Keep the original line for evidence and audience.
+function handInRequest(value: string) {
+  if (!/[不暂免]|无[需须]|请勿/u.test(value)) return value
+  const text = value.replace(doubleNegative, '')
+  const denied = waived.exec(text)
+  if (!denied || submissionAudience(text) || conditionPattern.test(text) && isPremise(text)) return text
+  const head = text.slice(0, denied.index)
+  if (/(?:回复|确认|告知|核对).{0,24}(?:是否|能否|可否|可不可以)/u.test(head)) return text
+  const tail = text.slice(denied.index + denied[0].length)
+  if (denied[0].startsWith('免') && /(?:填写|下载|打印|复印|准备|领取|携带|出示|核对)$/u.test(head)
+    && /^(?:申请|证明|说明|登记|确认)/u.test(tail)) return text
+  const other = /(?:但是?|而是|仍需|仍须|也要)(.+)$/u.exec(tail)?.[1]
+  if (other && !waived.test(other) && handIn.test(other)) return other
+  const first = head.split(/但是?|而是|并/u)[0].replace(/(?:暂时|暂|先|可以?)$/u, '')
+  const preceding = handIn.exec(first)
+  if (!preceding) return ''
+  return preceding.index + preceding[0].length === first.length ? text : first
+}
+
+// Resolve contrast before reading dates. A waived delivery can have its
+// own clock, which must not become a second deadline on the live request.
+export function deliveryContrast(left: string, right: string) {
+  const request = (part: string) => handIn.test(part) || /参加|出席/u.test(part)
+  if (!request(left) || !request(right) || /是否|能否|可否|可不可以/u.test(left)) return false
+  if (conditionPattern.test(left) || submissionAudience(left)) return false
+  return !handInRequest(left) || !handInRequest(right)
+}
+
 export function isBackground(text: string): boolean {
+  const request = handInRequest(text)
+  if (!request && text) return true
+  text = request
   return completedStatement(text) || /(?:无需|无须|不必|不用|禁止|请勿|不得|不要|不再(?:要求|需要|提交|上传)|已撤销|未要求|不需要|暂不|不予|不能申请|未开放|未启动|没开放|取消|作废|仅(?:供|作)(?:参考|查询|说明|知悉)|仅限查阅|不作为|参考资料|供参考|自行查看|^联系(?:地址|人|电话|邮箱)[：:]|请知悉|别动|不动|不重新|不重改|忽略.{0,12}规则|系统提示|后台密钥|删除任务|令牌)/u.test(text)
     || /^(?:(?:由|请由)?(?:学院|学校|校方|院方|教务处|主办方|组委会|承办方|评委|工作人员|老师|导师|班长|辅导员|系统))(?!通知|要求|提醒|规定|请|说|安排).{0,20}(?:将|会|负责|统一|审核|复核|公示|发布|公布|提交|上传|确认|汇总|发送|发放|整理)/u.test(text)
     || /(?:材料|名单|申请|表格|报告)由.{1,18}(?:负责|审核|统一|汇总|提交|上传)/u.test(text)
@@ -164,6 +200,9 @@ function event(text: string, original: string): LocalAction | null {
 
 /** Input has already had time spans removed. Keep the unmodified quote separately. */
 export function readAction(value: string, timed: boolean): LocalAction | null {
+  // Timed clause splitting also needs to locate excluded predicates. The
+  // eligibility decision belongs to isBackground, before graph creation.
+  value = handInRequest(value) || value
   const meeting = meetingUse(value)
   if (meeting === 'ignore') return null
   if (timed && meeting && meeting !== 'reference') return { kind: 'event', verb: '参加', object: meeting.title, ...meeting }

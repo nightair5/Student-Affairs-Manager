@@ -13,7 +13,7 @@ import { dailyHeadingScope } from './uncertainFacts'
 import { attachAttribute, holdForReview, inlineAttribute, pendingAttribute, pendingEvent, tentativeClock } from './timingNotes'
 import { changeAdjacentMeeting, correctionClauses, effectiveDates, implicitDeadline, linkedMeeting } from './dateCorrection'
 import { carriedItems, choiceSuffix, linkedClauses, readLinkedAction } from './linkedActions'
-import { courseDocumentSuffix, completedStatement, scopedSubmission, submissionAudience, candidateAudience, conditionPattern, isPremise, isBackground, readAction, type LocalAction } from './localActions'
+import { courseDocumentSuffix, deliveryContrast, completedStatement, scopedSubmission, submissionAudience, candidateAudience, conditionPattern, isPremise, isBackground, readAction, type LocalAction } from './localActions'
 import { applicationAt } from './applicationScope'
 import { detachedDeadline, extractLocalTimes, type LocalTimeMatch } from './localTime'
 import { bindFormatObjects } from './scopeObject'
@@ -57,7 +57,7 @@ const listIntro = /(?:附件材料清单|所需材料|材料清单|附件材料|
 const artifact = /表(?:单)?|单|证(?:书|明)?|报告|说明|稿|文稿|文件|文档|录音|视频|PPT|幻灯片|记录|协议|问卷|图表|流程图|设计图|海报|卡|票据|复印件|链接|提纲|问题|授权书|简历|材料|名单|论文|代码|压缩包|综述|声明|摘要|件|成片|反思|方案|数据|作品|陈述|文书|同意书|函|照片|书|扫描版|信/iu
 const courseDocument = new RegExp(courseDocumentSuffix.source + '$', 'u')
 const submission = /^(?:提交|上传|填写|打印|下载|交付|附|递交|交回|交|报送|制作|撰写|携带|出示|带|带来|带上|领取|发送|上交|补交)$/u
-const conjunction = /(?<=.)(?:并(?:且|同时)?|之后再|然后|后再|再)/gu
+const conjunction = /(?<=.)(?:并(?:且|同时)?|之后再|然后|后再|再|但是?)/gu
 const joinedLead = /^(?:另|请|于|在|按|把|将|提交|上传|交|发送|参加|回复|确认|报告|准备|携|带|签到|完成|附(?!件))/u
 
 function attachments(object: string, quote: string, conditional: boolean, explicitList = false,
@@ -141,7 +141,9 @@ function clauses(source: string, readTimes: (text: string) => LocalTimeMatch[]) 
       const next = clause.slice(after)
       const parallel = join[0].startsWith('并')
       const print = /^打印(?!机)./u.test(next) && clause[join.index - 1] !== '合' && !isBackground(clause)
-      if (!parallel || !joinedLead.test(next) && !print) {
+      if (join[0].startsWith('但')) {
+        if (!deliveryContrast(clause.slice(cursor, join.index), next)) continue
+      } else if (!parallel || !joinedLead.test(next) && !print) {
         // Split before the second clock, so a later “开会后” cannot
         // absorb both dates into the first action in orderedClauses.
         if (clause.length > 240 || /的(?:同学|学生|团队|队伍|申请人|人员)|或(?:者)?|任选|二选一|仅供|供参考/u.test(clause)) continue
