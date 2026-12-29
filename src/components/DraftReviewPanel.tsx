@@ -2,12 +2,13 @@ import { AlertTriangle, Check, CheckCheck, Clock3, FileText, FolderTree, ListChe
 import { useId, useRef, useState } from 'react'
 import { useDialogFocusTrap } from '../lib/useDialogFocusTrap'
 import type { DraftItem, Event, ExtractionDraft, InferenceLevel, ParsedSuggestion, Project, Source, TaskCategory } from '../types'
-import { isDateOnly } from '../lib/timeSemantics'
+import { instantToWallClock, isDateOnly, parseBusinessDateTime, resolveWorkspaceTimeZone } from '../lib/timeSemantics'
 import { reviewDependencyIssues } from '../recognition/reviewDependencies'
 import { materialChoices, pendingEvents, reviewPlanInput } from '../recognition/reviewState'
 import type { TimePointSuggestionV2 } from '../recognition/types'
 
 interface DraftReviewPanelProps {
+  onEventTime: (eventId: string, endpoint: 'start' | 'end', value: string) => void
   onClearDependency: (itemId: string, dependencyId: string) => void
   savedEvents: Event[]
   confirming: boolean
@@ -38,12 +39,14 @@ const timeLabels: Record<TimePointSuggestionV2['type'], string> = {
   event_start: '活动开始', event_end: '活动结束', result_announcement: '结果公布', planned_start: '计划开始',
 }
 
-function deadlineLabel(value: string): string {
+function deadlineLabel(value: string, timezone?: string): string {
   if (isDateOnly(value)) return value.slice(5).replace('-', '月') + '日 · 未指定时刻'
-  if (Number.isNaN(new Date(value).getTime())) return '日期待确认'
+  const date = timezone ? parseBusinessDateTime(value, timezone) : new Date(value)
+  if (!date || Number.isNaN(date.getTime())) return '日期待确认'
   return new Intl.DateTimeFormat('zh-CN', {
     month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit',
-  }).format(new Date(value))
+    timeZone: timezone ? resolveWorkspaceTimeZone(timezone) : undefined,
+  }).format(date)
 }
 
 const inferenceLabels: Record<InferenceLevel, string> = {
@@ -52,7 +55,31 @@ const inferenceLabels: Record<InferenceLevel, string> = {
   optional_suggestion: '可选建议',
 }
 
-export function DraftReviewPanel({ onClearDependency, savedEvents, confirming, notice, onDismissNotice, draft, source, onClose, onUpdate, onConfirm, onReject, onConfirmAll, projectWillCreate, projects, onProjectChoice, onKeepExplicit, onMoveTask, onToggleRecognitionEntity, onToggleTaskSelected, onSplitTask, onMergeTask }: DraftReviewPanelProps) {
+function EventTimeFields({ eventId, start, end, onEventTime, confirming }: {
+  eventId: string
+  start?: TimePointSuggestionV2
+  end?: TimePointSuggestionV2
+} & Pick<DraftReviewPanelProps, 'onEventTime' | 'confirming'>) {
+  const [expanded, setExpanded] = useState(!start?.normalizedValue || !!start.needsConfirmation || !!end?.needsConfirmation)
+  const zone = resolveWorkspaceTimeZone(start?.timezone ?? end?.timezone)
+  return <details className="review-event-time" open={expanded} onToggle={e => setExpanded(e.currentTarget.open)}>
+    <summary>{start?.normalizedValue ? '修改活动时间' : '补充活动时间'}</summary>
+    <small>按{zone === 'Asia/Shanghai' ? '北京时间' : zone}填写。仅在勾选活动并确认后加入日历。</small>
+    {(['start', 'end'] as const).map(endpoint => {
+      const point = endpoint === 'start' ? start : end
+      const time = point?.normalizedValue && parseBusinessDateTime(point.normalizedValue, point.timezone)
+      const value = time ? instantToWallClock(time, point?.timezone).toISOString().slice(0, 16) : ''
+      return <label key={endpoint}>
+        {endpoint === 'start' ? '活动开始时间' : '活动结束时间' + (end?.evidenceIds.length ? '' : '（选填）')}
+        <input type="datetime-local" value={value} disabled={confirming}
+          onChange={change => onEventTime(eventId, endpoint, change.target.value)} />
+        {!time && point?.normalizedValue && <small>{deadlineLabel(point.normalizedValue, point.timezone)}</small>}
+      </label>
+    })}
+  </details>
+}
+
+export function DraftReviewPanel({ onEventTime, onClearDependency, savedEvents, confirming, notice, onDismissNotice, draft, source, onClose, onUpdate, onConfirm, onReject, onConfirmAll, projectWillCreate, projects, onProjectChoice, onKeepExplicit, onMoveTask, onToggleRecognitionEntity, onToggleTaskSelected, onSplitTask, onMergeTask }: DraftReviewPanelProps) {
   const titleId = useId()
   const panelRef = useRef<HTMLElement>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -184,7 +211,7 @@ export function DraftReviewPanel({ onClearDependency, savedEvents, confirming, n
                 <input type="checkbox" disabled={!enabled || !point.normalizedValue} checked={enabled && point.selected !== false}
                   onChange={change => onToggleRecognitionEntity('timePoint', point.tempId, change.target.checked)} />
                 <span><strong>{timeLabels[point.type]} · {owner}</strong>
-                  <small>{point.normalizedValue ? deadlineLabel(point.normalizedValue) : '时间待定'}{point.needsConfirmation && ' · 待核对'}</small>
+                  <small>{point.normalizedValue ? deadlineLabel(point.normalizedValue, point.timezone) : '时间待定'}{point.needsConfirmation && ' · 待核对'}</small>
                   {point.evidenceIds.length > 1 && <small>关联依据 {recognition.evidence.filter(ref => point.evidenceIds.slice(1).includes(ref.id)).map(ref => ref.quote).join('、')}</small>}
                   {point.rawText !== point.normalizedValue && <small>{point.evidenceIds.length ? '原文写的是' + point.rawText : '手动补充'}</small>}
                 </span>
@@ -198,6 +225,9 @@ export function DraftReviewPanel({ onClearDependency, savedEvents, confirming, n
                 <strong>{event.title}</strong>
               </label>
               <span>{inferenceLabels[event.inferenceLevel]}</span><p>{event.description}</p>
+              <EventTimeFields eventId={event.tempId} onEventTime={onEventTime} confirming={confirming}
+                start={recognition?.timePoints.find(point => point.tempId === event.startTimePointTempId)}
+                end={recognition?.timePoints.find(point => point.tempId === event.endTimePointTempId)} />
             </article>)}
           </section> : null}
         </section>

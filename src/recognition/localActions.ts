@@ -8,7 +8,17 @@ export interface LocalAction {
   inferred?: boolean
 }
 
-export const conditionPattern = /^(?:(?:如若|如果|若|如|凡|仅限|仅已|只限|仅对)(?!下|期|何)|(?:已|未)?(?:进入|获|入选|入围|录用|通过|需要|使用|参加|申请|选用|涉及|符合|换过|更换|换班|有).{0,32}?(?:的同学|的学生|的团队|的队伍|的申请人|人员|者|后[需须请再]|的话)|(?:入围|入选|已录用|已报名|晋级)(?:团队|学生|同学|者|后|选手)|.{1,24}的(?:同学|学生|队伍|团队|申请人)(?:还|请|应|需|须|另|要|务必|记得))/u
+export const conditionPattern = /^(?:(?:(?:申请人|参赛者|同学们?|学生|候选人|团队|队伍)?(?:如若|如果|若|如)|凡|仅限|仅已|只限|仅对)(?!下|期|何)|(?:已|未)?(?:进入|获|入选|入围|录用|通过|需要|使用|参加|申请|选用|涉及|符合|换过|更换|换班|有).{0,32}?(?:的同学|的学生|的团队|的队伍|的申请人|人员|者|后[需须请再]|的话)|(?:入围|入选|已录用|已报名|晋级)(?:团队|学生|同学|者|后|选手)|.{1,24}的(?:同学|学生|队伍|团队|申请人)(?:还|请|应|需|须|另|要|务必|记得))/u
+// Test the body after the actor. The 请 in 申请人 is not a request, and
+// an eligibility phrase can itself contain an action ("若已提交申请表").
+export function isPremise(text: string) {
+  const body = text.replace(/^(?:申请人|参赛者|同学们?|学生|候选人|团队|队伍)(?=若|如)/u, '')
+    .replace(/^(仅限|只限).{0,24}?(?:同学|学生|团队|队伍|申请人|者)/u, '$1')
+  if (/(?:须|还要|需|请(?!人|表|书|材料)|务必|记得|可在|可于|随表附)/u.test(body)) return false
+  if (/^(?:仅限|只限)/u.test(body)) return !/(?:办理|完成|确认|提交|上传|填写|回复).+/u.test(body)
+  return /^(?:若|如)|(?:的|后|者|的话)$/u.test(body)
+}
+
 export const optionalPattern = /自愿|可选|选做|按需|任选|二选一|可自行|可自带|有意者|有需要|有就放|不作强制|非必需|非必须/u
 export const revisionPattern = /改至|改为|改到|推迟(?:至|到)|延期(?:至|到)|延长(?:至|到)|提前(?:至|到)|调整(?:为|至|到)|更正(?:为|至)|变更(?:为|至)|现在是/u
 
@@ -36,6 +46,9 @@ function tidy(text: string) {
 function task(verb: string, object: string, inferred = false): LocalAction | null {
   const clean = object.replace(/^(?:好|一下|一份|一张|一个)/u, '').trim()
   if (!clean || /^(?:前|后|了|到|至|于|为|时间|截止|要求|关了|就关|关闭|窗口|操作|如下|见附件)$/u.test(clean)) return null
+  if (/^(?:完成|办理)$/u.test(verb) && /^.{1,24}资格确认$/u.test(clean)) {
+    return task('确认', clean.slice(0, -2), inferred)
+  }
   return { kind: 'task', verb, object: clean.slice(0, 80), title: (verb + clean).slice(0, 80), inferred }
 }
 
@@ -54,6 +67,7 @@ function event(text: string): LocalAction | null {
 export function readAction(value: string, timed: boolean): LocalAction | null {
   let text = tidy(value.replace(/(?:（|\()(?:提交|上传|截止|收件|时间|备注)[^）)]*(?:）|\))/gu, '')
     .replace(/^[^：:]{1,48}(?:要求|通知|提醒|如下|事项|安排|节点|时间表|注意|步骤)[：:]/u, '')
+    .replace(/^(?:仅限|只限).{0,24}?(?:同学|学生|团队|队伍|申请人|者)(?=办理|完成|确认|提交|上传|填写|回复)/u, '')
     .replace(/^(?:.*?(?:的同学|的学生|的团队|的队伍|申请人|参会人员|入围团队|候选人|各组|入围后))(?=还要|应|须|需|请|另|要|记得|在|去)/u, '')
     .replace(/^(?:\d+[｜|、.]|[（(]\d+[）)]|[-•＊*])\s*/u, '').replace(/^[｜|：:]+/u, '').trim())
   if (/^(?:后|之后)?(?:将|就)?(?:关闭|停止)(?:上传|提交|交付|报送)(?:通道|入口|窗口)?$/u.test(text)
@@ -81,7 +95,7 @@ export function readAction(value: string, timed: boolean): LocalAction | null {
     return { kind: 'task', verb: '完成', object, title: '找' + object }
   }
   const qualify = text.match(/^(.{1,32}?)(?:资格确认|身份核验)(?:窗口|到|截止|受理|就关|关闭)/u)
-  if (qualify) return task('完成', text.split(/窗口|到|截止|受理|就关|关闭/u)[0], true)
+  if (qualify) return task('完成', text.split(/窗口|到|截止|受理|就关|关闭/u)[0].replace(/^.{1,24}?(?:者|学生|团队|队伍|申请人)的/u, ''), true)
   if (/^(?:.*?)(?:项目|入学|评奖|资助|补助|奖学金|交换|补录|入校|助学金)申请截止/u.test(text)) {
     return task('完成', text.split('截止')[0], true)
   }
@@ -121,7 +135,8 @@ export function readAction(value: string, timed: boolean): LocalAction | null {
   }
   const verb = match[0]
   const before = tidy(text.slice(0, match.index))
-  const after = tidy(text.slice(match.index + verb.length)).replace(/^(?:一下|好)/u, '')
+  const tail = text.slice(match.index + verb.length)
+  const after = (delivery.test(verb) || /^(?:携带|携|带来|带上|带|出示|打印|交回)$/u.test(verb) ? tail.trim() : tidy(tail)).replace(/^(?:一下|好)/u, '')
   if (before && /^(?:提交|上传|发送|交付)$/u.test(verb) && /^(?:到|至|给)/u.test(after)) {
     return task(verb, before.replace(/^(?:把|将)/u, ''))
   }

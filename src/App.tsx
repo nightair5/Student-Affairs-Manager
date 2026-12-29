@@ -21,6 +21,7 @@ import { updateTaskWithHistory } from './lib/taskUpdates'
 import { createIntakeResult, type IntakeInput } from './lib/intake'
 import { ProxyDeepSeekExtractionService } from './lib/deepseekExtraction'
 import { createReviewWrites } from './lib/reviewWrites'
+import { updateEventTime } from './recognition/reviewEventTime'
 import { clearReviewDependency } from './recognition/reviewDependencies'
 import { buildManualEntry } from './recognition/manualEntry'
 import { buildLocalRecognition } from './recognition/pipeline'
@@ -829,6 +830,14 @@ function App() {
           onDismissNotice={() => setNotice(null)}
           source={selectedDraftSource}
           onClose={() => { if (!submitting.current) setSelectedDraftId(null) }}
+          onEventTime={(id, endpoint, value) => {
+            const changed = updateEventTime(selectedDraft, events, id, endpoint, value)
+            if (changed.error) return setNotice({ text: changed.error })
+            const feedback = changed.feedback
+            if (!feedback) return
+            setDrafts(current => current.map(draft => draft.id === selectedDraft.id ? changed.draft : draft))
+            setRecognitionFeedback(current => [...current, feedback])
+          }}
           onClearDependency={(itemId, dependencyId) => {
             const changed = clearReviewDependency(selectedDraft, itemId, dependencyId)
             if (changed.error) return setNotice({ text: changed.error })

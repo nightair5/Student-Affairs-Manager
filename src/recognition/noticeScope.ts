@@ -1,4 +1,5 @@
-import { conditionPattern, isBackground, optionalPattern, readAction, revisionPattern, type LocalAction } from './localActions'
+import { linkedClauses, readLinkedAction } from './linkedActions'
+import { conditionPattern, isPremise, isBackground, optionalPattern, readAction, revisionPattern, type LocalAction } from './localActions'
 import { extractLocalTimes, type LocalTimeMatch } from './localTime'
 import { bindFormatObjects } from './scopeObject'
 import { laterSameDayClocks } from './scopeAnchor'
@@ -76,8 +77,14 @@ function clauses(source: string) {
 }
 
 function withoutTimes(text: string, times: LocalTimeMatch[]) {
-  for (const time of [...times].reverse()) text = text.slice(0, time.start) + text.slice(time.end)
-  return text.replace(/\s+/gu, '')
+  let remaining = ''
+  let cursor = 0
+  for (const time of times) {
+    // In a range, “到” joins two clock readings. Elsewhere it can introduce a real venue.
+    if (!time.isRangeEnd) remaining += text.slice(cursor, time.start)
+    cursor = time.end
+  }
+  return (remaining + text.slice(cursor)).replace(/\s+/gu, '')
 }
 
 function updateDates(times: LocalTimeMatch[], text: string) {
@@ -97,8 +104,12 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
   let pending: Attachment[] = []
   let procedure: { subject: string; start: number } | undefined
   let lastStart = 0
+  let pendingInterval: { times: LocalTimeMatch[]; start: number } | undefined
   const pieces = bindFormatObjects(clauses(source), value => extractLocalTimes(value, referenceTime, zone))
-  for (const piece of pieces) {
+  let lastEnd = -1
+  for (const piece of linkedClauses(pieces, text => extractLocalTimes(text, referenceTime, zone).length > 0)) {
+    const interval = /^[，,]$/u.test(piece.breakBefore) ? pendingInterval : undefined
+    pendingInterval = undefined
     const previous = items.at(-1)
     const hardBreak = /[。！？!?\n]/u.test(piece.breakBefore)
     const line = piece.text.trim()
@@ -141,13 +152,11 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
       conditionStart = piece.start
       continue
     }
-    if (conditionStart === undefined && !active.length && conditionPattern.test(text)
-      && !/(?:须|还要|需|请|务必|记得|可在|可于|随表附)/u.test(text)
-      && /^(?:若|如|仅限)|(?:的|后|者|的话)$/u.test(text)) {
+    if (conditionStart === undefined && !active.length && conditionPattern.test(text) && isPremise(text)) {
       conditionStart = piece.start
       continue
     }
-    const quoteStart = conditionStart ?? piece.start
+    const quoteStart = conditionStart ?? piece.contextStart ?? piece.start
     const quote = source.slice(quoteStart, piece.end).trim()
     if (previous && !hardBreak && /^(?:任选|二选一|任选其一|三选一)/u.test(text)) {
       previous.quote = source.slice(lastStart, piece.end).trim()
@@ -170,7 +179,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
       previous.quote = source.slice(lastStart, piece.end).trim()
       continue
     }
-    const joined = /并/u.test(piece.breakBefore)
+    const linked = !!piece.linked && lastEnd === piece.start - piece.breakBefore.length
+    const joined = linked || /并/u.test(piece.breakBefore)
     const optional = optionalPattern.test(quote.replace(/二选一|三选一|任选其一|任选一项|任选一种/gu, '')) || !!(joined && previous?.optional)
     const conditional = conditionStart !== undefined || conditionPattern.test(text) || !!(joined && previous?.conditional)
     // A final parenthesis on a joined attachment qualifies the preceding
@@ -219,11 +229,13 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
       }
       return pendingDelivery
         ? readAction(pendingDelivery[1] + pending.map(m => m.name).join('、'), true)
-        : readAction(text, !!active.length)
+        : readLinkedAction(text, !!active.length, previous?.kind === 'event' && !hardBreak, linked)
     }
     const action = resolveAction()
     if (!action) {
-      if (active.length && /^(?:[：:]*|(?:安排|时间|要求|节点|事项)(?:如下)?[：:]?)$/u.test(text)) {
+      if (active.length === 2 && active[1].isRangeEnd && /^(?:请)?(?:于|在|从)?$/u.test(text)) {
+        pendingInterval = { times: active, start: quoteStart }
+      } else if (active.length && /^(?:[：:]*|(?:安排|时间|要求|节点|事项)(?:如下)?[：:]?)$/u.test(text)) {
         header = { time: active[0], start: piece.start }
       } else if (active.length && previous && !previous.times.length && !hardBreak && /截止|期限|最晚|备注/u.test(text)) {
         previous.times = active
@@ -243,10 +255,11 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
       continue
     }
     const shared = previous?.kind === action.kind && joined && !active.length && previous.times.length === 1
+    const eventInterval = action.kind === 'event' && !active.length && !bullet ? interval : undefined
     const selectedTimes = active.length ? active : header && bullet ? [header.time] : shared ? previous.times : []
-    const start = procedureDeadline && procedure ? procedure.start : header && bullet ? header.start : shared || joined && conditional ? lastStart : quoteStart
+    const start = procedureDeadline && procedure ? procedure.start : header && bullet ? header.start : shared || linked || joined && conditional ? lastStart : eventInterval?.start ?? quoteStart
     const item: ScopedAction = {
-      ...action, quote: source.slice(start, piece.end).trim(), times: selectedTimes,
+      ...action, quote: source.slice(start, piece.end).trim(), times: eventInterval?.times ?? selectedTimes,
       optional, conditional, materials: [],
     }
     if (action.kind === 'task') {
@@ -263,6 +276,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string): 
     items.push(item)
     conditionStart = undefined
     lastStart = start
+    lastEnd = piece.end
   }
   return items
 }

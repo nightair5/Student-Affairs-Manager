@@ -1,5 +1,7 @@
+import { meetingAudience } from './linkedActions'
 import type { RecognitionInput } from './pipeline'
 import type { RecognitionResult, TaskSuggestionV2 } from './types'
+import { addExternalTiming } from './externalTiming'
 import { deadlineType } from './localActions'
 import { scopeNotice } from './noticeScope'
 
@@ -13,6 +15,7 @@ export function localGraph(input: RecognitionInput) {
   const evidence: RecognitionResult['evidence'] = []
   const ambiguities: RecognitionResult['ambiguities'] = []
   const actions = scopeNotice(input.content, input.referenceTime, input.timezone)
+  const audience = meetingAudience(input.content, actions)
   let overflow = false
   function cite(raw: string) {
     const quote = raw.slice(0, 500)
@@ -28,9 +31,14 @@ export function localGraph(input: RecognitionInput) {
     const taskId = 'task-' + (tasks.length + 1)
     const isEvent = action.kind === 'event'
     const inferenceLevel = action.optional ? 'optional_suggestion' : action.inferred ? 'strong_inference' : 'explicit'
-    const selected = inferenceLevel === 'explicit' && !action.conditional
+    const selected = inferenceLevel === 'explicit' && !action.conditional && !audience
     const evidenceIds = [cite(action.quote)]
-    if (action.conditional || action.optional) {
+    if (audience) {
+      const audienceId = cite(audience)
+      if (!evidenceIds.includes(audienceId)) evidenceIds.push(audienceId)
+      if (action === actions[0]) ambiguities.push({ id: 'ambiguity-1', field: '适用对象',
+        message: '请核对是否适用：' + audience, options: [], evidenceIds: [audienceId] })
+    } else if (action.conditional || action.optional) {
       ambiguities.push({ id: 'ambiguity-' + (ambiguities.length + 1), field: '适用对象',
         message: '请核对是否适用：' + action.quote.slice(0, 200), options: [], evidenceIds })
     }
@@ -92,5 +100,6 @@ export function localGraph(input: RecognitionInput) {
       confidence: selected ? 0.85 : 0.55, userConfirmationRequired: true, inferenceLevel, selected,
     })
   }
-  return { tasks, events, materials, timePoints, evidence, ambiguities: ambiguities.slice(0, 30), overflow }
+  const extra = addExternalTiming(input, { tasks, events, timePoints, evidence, ambiguities }, cite)
+  return { tasks, events, materials, timePoints, evidence, ambiguities: ambiguities.slice(0, 30), overflow: overflow || extra.overflow }
 }

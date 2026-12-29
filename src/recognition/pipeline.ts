@@ -1,10 +1,10 @@
 import type { ParsedSuggestion, Project, SourceType, Task, TaskCategory } from '../types'
+import { createLocalStages } from './localStages'
 import { localGraph } from './localGraph'
 import { createSuggestions } from '../lib/parser'
 import { RECOGNITION_MODEL_NAME, RECOGNITION_PROMPT_VERSION } from './prompt'
 import type {
   MaterialSuggestionV2,
-  MilestoneSuggestion,
   RecognitionResult,
   SourceComplexity,
   TaskSuggestionV2,
@@ -76,16 +76,6 @@ function normalizeTitle(value: string): { title: string; actionVerb: string; act
   return { title: title.slice(0, 60), actionVerb, actionObject: actionObject.slice(0, 80) }
 }
 
-function stageFor(title: string): string {
-  if (/报名|组队/u.test(title)) return '报名与组队'
-  if (/答辩|展示|面试|宣讲/u.test(title)) return '答辩或展示'
-  if (/提交|上传|发送|交至/u.test(title)) return '正式提交'
-  if (/修改|审核|核对/u.test(title)) return '审核修改'
-  if (/制作|撰写|完成|初稿/u.test(title)) return '内容制作'
-  if (/材料|准备|收集|盖章/u.test(title)) return '资料准备'
-  return '了解与决策'
-}
-
 function projectCategory(suggestions: ParsedSuggestion[]): TaskCategory {
   return suggestions.find((item) => item.category !== '其他')?.category ?? '其他'
 }
@@ -129,28 +119,7 @@ export function buildLocalRecognition(input: RecognitionInput): RecognitionResul
   const title = projectTitle(input, parsed)
   const projectMatch = matchProject(input, title, category)
   const { tasks, events, materials, timePoints, evidence, ambiguities, overflow } = localGraph(input)
-  const stageMap = new Map<string, TaskSuggestionV2[]>()
-  tasks.forEach((task) => stageMap.set(stageFor(task.title), [...(stageMap.get(stageFor(task.title)) ?? []), task]))
-  const milestones: MilestoneSuggestion[] = [...stageMap.entries()].map(([stage, stageTasks], index) => ({
-    tempId: `milestone-${index + 1}`,
-    title: stage,
-    objective: `完成${stage}阶段的明确行动`,
-    order: index + 1,
-    evidenceIds: [...new Set(stageTasks.flatMap((task) => task.evidenceIds))],
-    workPackages: [],
-    tasks: stageTasks,
-  }))
-  if (events.length > 0 && !milestones.some((milestone) => milestone.title === '答辩或展示')) {
-    milestones.push({
-      tempId: `milestone-${milestones.length + 1}`,
-      title: '答辩或展示',
-      objective: '按通知参加安排并完成必要准备',
-      order: milestones.length + 1,
-      evidenceIds: [...new Set(events.flatMap((event) => event.evidenceIds))],
-      workPackages: [],
-      tasks: [],
-    })
-  }
+  const milestones = projectMatch.decision === 'standalone_task' ? [] : createLocalStages(tasks, timePoints)
   const complexity = assessSourceComplexity(preprocessed.normalizedText)
   const duplicateCount = tasks.length - new Set(tasks.map((task) => `${task.actionVerb}|${task.actionObject}|${task.timePointTempIds[0]}`)).size
   const actionRequired = tasks.length + events.length > 0
@@ -173,8 +142,8 @@ export function buildLocalRecognition(input: RecognitionInput): RecognitionResul
       objective: { value: `完成${title}`, evidenceIds: ['evidence-1'], confidence: 0.5, inferenceLevel: 'optional_suggestion' },
       description: { value: preprocessed.normalizedText.slice(0, 300), evidenceIds: ['evidence-1'], confidence: 0.8, inferenceLevel: 'explicit' },
     } : null,
-    milestones: actionRequired && projectMatch.decision !== 'standalone_task' ? milestones : [],
-    standaloneTasks: actionRequired && projectMatch.decision === 'standalone_task' ? tasks : [],
+    milestones,
+    standaloneTasks: milestones.length ? [] : tasks,
     materials,
     timePoints,
     events,
