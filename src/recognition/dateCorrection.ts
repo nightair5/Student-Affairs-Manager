@@ -3,7 +3,7 @@ import { isBackground, readAction, revisionPattern, type LocalAction } from './l
 import { bindVenue } from './eventVenue'
 import { holdForReview } from './timingNotes'
 import type { ScopedAction } from './noticeScope'
-import type { LocalTimeMatch } from './localTime'
+import { shiftedDay, type LocalTimeMatch } from './localTime'
 
 interface Clause {
   start: number
@@ -62,6 +62,34 @@ function continuedMeeting(label: string, part: string, time: LocalTimeMatch) {
   const updated = tail && meetingSubject(tail)
   if (tail && (!updated || updated.name !== meetingSubject(label)?.name)) return
   return { meetingLabel: updated && updated.location ? tail : label, tentative: !!prefix }
+}
+
+const dayChange = /^(?:截止(?:日期|时间)?|提交时间)?(?:现已|已|现)?(顺延|推迟|延期|延后|延长|提前)(?:了)?([1-9]\d{0,3}|两|[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])(天|日|个?自然日|个?工作日)$/u
+
+/** Only a standalone statement attached to one deadline. Do not shift
+ * another subject, a proposed date or a prior correction. */
+export function shiftDeadline(item: ScopedAction, line: string, quote: string, zone: string) {
+  const update = dayChange.exec(line.replace(/[ \t]+/gu, ''))
+  if (!update || item.kind !== 'task' || !item.times.length || item.previousDates?.length
+    || item.after || item.reviewWithdrawal || item.conditional || item.optional || item.times.some(t => t.proposed)
+    || !/^(?:提交|上交|交|上传|递交|报送|补交|交付)$/u.test(item.verb)
+    || !quote.startsWith(item.quote) || /[，,]/u.test(item.quote)) return false
+  const [, change, count, unit] = update
+  const [before] = item.times
+  const reason = item.times.length !== 1 ? '涉及多个时点，无法确定调整范围'
+    : unit.endsWith('工作日') ? '需按学校的工作日安排计算' : undefined
+  const value = reason ? null : shiftedDay(before, count, change === '提前', zone)
+  item.quote = quote
+  if (item.times.length === 1 && before.normalizedValue) item.previousDates = [before.rawText]
+  item.times = [{
+    start: quote.length - line.length, end: quote.length, rawText: line,
+    normalizedValue: value, precision: value ? before.precision : 'vague',
+    needsConfirmation: !value, isAllDay: !!value && before.isAllDay, isRangeEnd: false,
+    hasDate: false, hasClock: false, calendarShift: true,
+    calendarEvidence: before.calendarEvidence, monthEvidence: before.monthEvidence,
+    ...(!value && { calendarIssue: reason ?? '无法可靠推算出新的当地日期和时间' }),
+  }]
+  return true
 }
 
 export function linkedMeeting(event: LocalAction, task: LocalAction, line: string, inline: boolean) {

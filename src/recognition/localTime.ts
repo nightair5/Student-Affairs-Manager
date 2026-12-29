@@ -14,6 +14,7 @@ export interface LocalTimeMatch extends Pick<TimePointSuggestionV2,
   monthEvidence?: string
   yearMissing?: boolean
   calendarIssue?: string
+  calendarShift?: boolean
 }
 
 // Keep OCR-confusable digits within the original span but never silently guess their value.
@@ -243,6 +244,32 @@ function exactTime(day: string, time: NonNullable<ReturnType<typeof clockValue>>
   if (offsetText) local = instantToWallClock(instant, zone).toISOString().slice(0, 19)
   const offset = (Date.parse(local + 'Z') - instant.getTime()) / 60_000
   return local + (offset < 0 ? '-' : '+') + pad(Math.floor(Math.abs(offset) / 60)) + ':' + pad(Math.abs(offset) % 60)
+}
+
+// Calendar days preserve the local wall clock, including across offset
+// changes. A gap or a repeated clock is unsafe without an explicit offset.
+export function shiftedDay(time: LocalTimeMatch, count: string, earlier: boolean, zone: string) {
+  const value = time.normalizedValue
+  if (!value || time.needsConfirmation || !time.hasDate || !isDateOnly(value.slice(0, 10))
+    || /(?:Z|[+-]\d{2}:?\d{2})(?:之前|前)?$/u.test(time.rawText)) return null
+  const days = numberOf(count)
+  if (!(days > 0 && days < 100)) return null
+  const target = addDateOnlyDays(value.slice(0, 10), earlier ? -days : days)
+  if (!isDateOnly(target)) return null
+  if (time.precision === 'date_only') return target
+  const raw = value.slice(11, 19)
+  const clock = clockValue(raw, '')
+  if (time.precision !== 'exact' || !clock) return null
+  const result = exactTime(target, clock, zone, raw)
+  if (!result) return null
+  const instant = Date.parse(result)
+  const local = Date.parse(target + 'T' + raw + 'Z')
+  for (const probe of [instant - 86_400_000, instant + 86_400_000]) {
+    const offset = instantToWallClock(new Date(probe), zone).getTime() - probe
+    const other = local - offset
+    if (other !== instant && instantToWallClock(new Date(other), zone).getTime() === local) return null
+  }
+  return result
 }
 
 /** Unmodified source offsets are used by the caller to assign each mention to an action or event. */

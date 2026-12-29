@@ -76,7 +76,10 @@ export function localGraph(input: RecognitionInput) {
     }
     if (action.previousDates?.length) {
       const field = isEvent ? '原活动时间' : '原截止时间'
-      const current = action.times.length === 1 && !action.times[0].needsConfirmation ? '请核对新时间“' + action.times[0].rawText + '”' : '新时间待确认'
+      const next = action.times.length === 1 && !action.times[0].needsConfirmation ? action.times[0] : undefined
+      const derived = next?.calendarShift && next.normalizedValue?.slice(0, 19).replace('T', ' ').replace(/:00$/u, '')
+      const current = !next ? '新时间待确认' : derived ? '按“' + next.rawText + '”推算为 ' + derived + '，请核对'
+        : '请核对新时间“' + next.rawText + '”'
       ambiguities.push({ id: 'ambiguity-' + (ambiguities.length + 1), field, options: [], evidenceIds,
         message: '“' + action.title + '”的时间已更正，' + field + '“' + action.previousDates.join('、').slice(0, 180) + '”不再生效，' + current + '。' })
     }

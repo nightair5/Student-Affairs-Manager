@@ -113,3 +113,87 @@ describe('corrected dates retain evidence without scheduling superseded times', 
     })
   }
 })
+
+describe('calendar shifts of a single adjacent deadline', () => {
+  function shifted(content: string, timezone = 'Asia/Shanghai') {
+    const result = buildLocalRecognition({
+      content, sourceType: 'text', sourceTitle: '匿名通知',
+      referenceTime: new Date('2027-01-08T04:30:00Z'), timezone, projects: [],
+    })
+    assert.ok(isRecognitionResult(result))
+    assert.ok(result.evidence.every(ref => content.includes(ref.quote)))
+    const tasks = [...result.standaloneTasks, ...result.milestones.flatMap(stage => stage.tasks)]
+    const changes = result.ambiguities.filter(a => a.field === '原截止时间')
+    return { ...result, tasks, changes }
+  }
+
+  for (const [before, update, after] of [
+    ['4月10日17点', '截止顺延一天', '2027-04-11T17:00:00+08:00'],
+    ['4月10日17点', '顺延一天', '2027-04-11T17:00:00+08:00'],
+    ['4月10日17点', '提前两天', '2027-04-08T17:00:00+08:00'],
+    ['4月30日下午三点半', '截止时间推迟 2 天', '2027-05-02T15:30:00+08:00'],
+    ['12月31日', '截止日期顺延一个自然日', '2028-01-01'],
+    ['2028年3月1日', '提前1天', '2028-02-29'],
+    ['4月30日', '顺延十一天', '2027-05-11'],
+  ]) it('uses the original day and clock in ' + before + ' ' + update, () => {
+    const source = '请于' + before + '前提交报告，' + update
+    const r = shifted(source + '。')
+    assert.deepEqual(r.tasks.map(t => [t.title, t.selected]), [['提交报告', true]])
+    assert.deepEqual(r.materials.map(m => m.name), ['报告'])
+    assert.deepEqual(r.timePoints.map(t => [t.rawText, t.normalizedValue, t.isAllDay]), [[update, after, after.length === 10]])
+    assert.deepEqual(r.tasks[0].timePointTempIds, [r.timePoints[0].tempId])
+    assert.equal(r.changes.length, 1)
+    assert.ok(r.changes[0].message.includes(before) && r.changes[0].message.includes(after.slice(0, 16).replace('T', ' ')))
+    const ref = r.evidence.find(e => e.quote === source)
+    assert.ok(ref && r.changes[0].evidenceIds.includes(ref.id) && r.timePoints[0].evidenceIds.includes(ref.id))
+  })
+
+  it('moves a local calendar day across an offset change without adding 24 hours', () => {
+    const r = shifted('请于3月13日17点前提交报告，顺延一天。', 'America/New_York')
+    assert.deepEqual(r.timePoints.map(t => t.normalizedValue), ['2027-03-14T17:00:00-04:00'])
+  })
+
+  for (const [before, update, zone] of [
+    ['4月10日17点', '截止顺延一个工作日'],
+    ['4月10日17点', '提前2个工作日'],
+    ['4月10日9点至17点', '顺延一天'],
+    ['4月10日或4月12日', '顺延一天'],
+    ['2月30日17点', '顺延一天'],
+    ['10日17点', '顺延一天'],
+    ['3月13日02:30', '顺延一天', 'America/New_York'],
+    ['11月6日01:30', '顺延一天', 'America/New_York'],
+  ]) it('retains the evidence but requests a date for ' + before + ' ' + update, () => {
+    const source = '请于' + before + '前提交报告，' + update
+    const r = shifted(source + '。', zone)
+    assert.deepEqual(r.tasks.map(t => t.title), ['提交报告'])
+    assert.ok(r.timePoints.length && r.timePoints.every(t => !t.normalizedValue && !t.selected && t.needsConfirmation))
+    assert.ok(r.ambiguities.some(a => a.message.includes('核对') || a.message.includes('待确认')))
+    if (update.includes('工作日')) assert.ok(r.ambiguities.some(a => a.message.includes('工作日')))
+    if (/或|至/u.test(before)) assert.ok(r.ambiguities.every(a => !a.message.includes('不再生效')))
+    assert.ok(r.evidence.some(e => e.quote === source && r.timePoints[0].evidenceIds.includes(e.id)))
+  })
+
+  for (const suffix of [
+    '，顺延0天。', '，提前两天      ？', '，拟顺延一天。', '，是否提前两天。', '，可以顺延一天吗？', '，顺延一天？', '，并未顺延一天。',
+    '，如有冲突可顺延一天。', '，答辩提前两天。', '，提前两天交申请表。', '，若已报名截止顺延一天。',
+    '。顺延一天。', '；顺延一天。', '，\n顺延一天。', '，请留意通知，顺延一天。',
+  ]) it('does not silently change a due date for ' + JSON.stringify(suffix), () => {
+    const r = shifted('请于4月10日17点前提交报告' + suffix)
+    const owner = r.tasks.find(t => t.title === '提交报告')
+    assert.ok(owner)
+    assert.deepEqual(r.timePoints.filter(t => t.relatedTaskTempIds.includes(owner.tempId)).map(t => t.normalizedValue),
+      ['2027-04-10T17:00:00+08:00'])
+    assert.deepEqual(r.changes, [])
+  })
+  it('does not promote a tentative original or retime an event as a submission', () => {
+    const proposed = shifted('暂定于4月10日17点提交报告，顺延一天。')
+    assert.deepEqual(proposed.timePoints.map(t => [t.normalizedValue, t.selected]), [[null, false]])
+    const event = shifted('4月10日17点开会，截止顺延一天。')
+    assert.deepEqual(event.timePoints.map(t => t.normalizedValue), ['2027-04-10T17:00:00+08:00'])
+  })
+  it('does not choose between two independent tasks', () => {
+    const r = shifted('请于4月10日前提交报告，4月12日前上传讲义，顺延一天。')
+    assert.deepEqual(r.timePoints.map(t => t.normalizedValue), ['2027-04-10', '2027-04-12'])
+    assert.deepEqual(r.changes, [])
+  })
+})

@@ -16,7 +16,7 @@ import { withdrawal, type WithdrawalNote } from './withdrawn'
 import { monthHeadings } from './monthHeading'
 import { dailyHeadingScope } from './uncertainFacts'
 import { attachAttribute, holdForReview, inlineAttribute, pendingAttribute, pendingEvent, tentativeClock } from './timingNotes'
-import { changeAdjacentMeeting, correctionClauses, effectiveDates, implicitDeadline, linkedMeeting } from './dateCorrection'
+import { changeAdjacentMeeting, correctionClauses, effectiveDates, implicitDeadline, linkedMeeting, shiftDeadline } from './dateCorrection'
 import { carriedItems, choiceSuffix, linkedClauses, readLinkedAction } from './linkedActions'
 import { courseDocumentSuffix, deliveryContrast, completedStatement, scopedSubmission, submissionAudience, candidateAudience, conditionPattern, isPremise, isBackground, readAction, type LocalAction } from './localActions'
 import { applicationAt } from './applicationScope'
@@ -412,6 +412,13 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const neighbor = previous && items.length === sentenceAt + 1 && !removed.has(previous)
       && lastEnd === piece.start - piece.breakBefore.length && /^[，,]$/u.test(piece.breakBefore)
       && piece.end - lastStart <= 450 && previous.stage === stage ? previous : undefined
+    if (neighbor && /[天日]$/u.test(line) && /^[ \t]*(?:[。!！；;\r\n]|$)/u.test(source.slice(piece.end))
+      && shiftDeadline(neighbor, line, source.slice(lastStart, piece.end).trim(), zone)) {
+      priorDate = undefined
+      lastEnd = piece.end
+      conditionStart = undefined
+      continue
+    }
     const emphasis = !times.length && deliveryEmphasis(line, source[piece.end])
     if (emphasis && neighbor && repeatsDelivery(neighbor, emphasis)) {
       const end = piece.end + (/[？?]/u.test(source.charAt(piece.end)) ? 1 : 0)
