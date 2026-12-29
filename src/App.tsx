@@ -846,6 +846,7 @@ function App() {
         <DraftReviewPanel
           draft={selectedDraft}
           savedEvents={events}
+          savedTasks={tasks}
           feedback={recognitionFeedback}
           onEventDecision={(eventId, decision) => handleEventDisposition(selectedDraft.id, eventId, decision)}
           confirming={confirming}

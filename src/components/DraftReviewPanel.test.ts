@@ -54,6 +54,35 @@ function view(content: string, selected: boolean[], timeSelection?: boolean,
   return { boxes, html, plan: reviewPlanInput(draft, [], undefined, feedback) }
 }
 
+describe('提前交件时核对前置事项的日期', () => {
+  const content = '请于4月7日前填写报名表，4月12日10点前交到院办并上传至教学平台。'
+  function change(index: number, deadline: string) {
+    return view(content, [], undefined, [], false, draft => {
+      Object.assign(draft, updateReviewItem(draft, draft.items[index].id, { deadline }))
+    })
+  }
+  it('只在改早的上传项提示，保留用户手改时间并允许确认', () => {
+    const { html, plan } = change(2, '2026-04-06T09:00')
+    expect(plan.error).toBe('')
+    expect(plan.selection?.taskTempIds).toHaveLength(3)
+    expect(html.match(/请核对截止时间/gu)).toHaveLength(1)
+    expect(html).toContain('“填写报名表”的截止时间')
+    expect(html).toContain('晚于“上传报名表”')
+    expect(html).not.toContain('晚于“交报名表”')
+    expect(html).toContain('09:00')
+  })
+  it('前置事项被推迟时关联的两项同时提示', () => {
+    const { html } = change(0, '2026-04-12T11:00')
+    expect(html.match(/请核对截止时间/gu)).toHaveLength(2)
+    expect(html).toContain('晚于“交报名表”')
+    expect(html).toContain('晚于“上传报名表”')
+  })
+  it('恢复顺序或只知道同一天时不提示', () => {
+    expect(change(2, '2026-04-07T08:00').html).not.toContain('请核对截止时间')
+    expect(change(2, '2026-04-13T10:00').html).not.toContain('请核对截止时间')
+  })
+})
+
 describe('确认条件材料的原文', () => {
   const attachment = '使用校外数据的同学还要随报名表附授权书'
   const content = '请于4月7日前提交报名表，提交渠道：学院办公室。请于4月9日前上传调研报告。' + attachment + '。'

@@ -10,9 +10,10 @@ import { previewTentativeTime } from '../recognition/tentativeTime'
 import { applyReplyDeadline } from '../recognition/replyDeadline'
 import { ReplyDeadlineEditor } from './ReplyDeadlineEditor'
 import { useDialogFocusTrap } from '../lib/useDialogFocusTrap'
-import type { DraftItem, Event, ExtractionDraft, InferenceLevel, ParsedSuggestion, Project, RecognitionFeedbackRecord, Source, TaskCategory } from '../types'
+import type { DraftItem, Event, ExtractionDraft, InferenceLevel, ParsedSuggestion, Project, RecognitionFeedbackRecord, Source, Task, TaskCategory } from '../types'
 import { instantToWallClock, isDateOnly, parseBusinessDateTime, resolveWorkspaceTimeZone } from '../lib/timeSemantics'
 import { updateEventTime } from '../recognition/reviewEventTime'
+import { reviewDeadlineOrder, type DeadlineOrderNote } from '../recognition/reviewDeadlineOrder'
 import { reviewDependencyIssues } from '../recognition/reviewDependencies'
 import { ignoredEvents, materialChoices, pendingEvents, reviewPlanInput } from '../recognition/reviewState'
 import type { TimePointSuggestionV2 } from '../recognition/types'
@@ -32,6 +33,7 @@ interface DraftReviewPanelProps extends DraftItemBindings {
   onEventTime: (changed: ReturnType<typeof updateEventTime>) => void
   onClearDependency: (itemId: string, dependencyId: string) => void
   savedEvents: Event[]
+  savedTasks?: Task[]
   confirming: boolean
   notice: { text: string; undo?: () => void } | null
   onDismissNotice: () => void
@@ -106,7 +108,7 @@ function EventTimeFields({ eventId, start, end, onEventTime, confirming }: {
   </details>
 }
 
-export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDeadline, feedback, onEventDecision, onEventTime, onClearDependency, savedEvents, confirming, notice, onDismissNotice, draft, source, onClose, onEditItem, onConfirm, onItemNotice, onConfirmAll, projectWillCreate, projects, onProjectChoice, onKeepExplicit, onMoveTask, onToggleRecognitionEntity, onToggleTaskSelected }: DraftReviewPanelProps) {
+export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDeadline, feedback, onEventDecision, onEventTime, onClearDependency, savedEvents, savedTasks, confirming, notice, onDismissNotice, draft, source, onClose, onEditItem, onConfirm, onItemNotice, onConfirmAll, projectWillCreate, projects, onProjectChoice, onKeepExplicit, onMoveTask, onToggleRecognitionEntity, onToggleTaskSelected }: DraftReviewPanelProps) {
   const { onUpdate, onMaterialDecision, onReject, onSplitTask, onMergeTask } = draftItemActions(draft, onEditItem, onItemNotice)
   const titleId = useId()
   const panelRef = useRef<HTMLElement>(null)
@@ -151,6 +153,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
   const ignored = ignoredEvents(draft, savedEvents, feedback)
   const { selection, error, deadlineChoiceId } = reviewPlanInput(draft, savedEvents, undefined, feedback)
   const issues = reviewDependencyIssues(draft)
+  const deadlineNotes = reviewDeadlineOrder(draft, savedTasks)
   const eventCount = remainingEvents.filter(event => event.selected ?? event.inferenceLevel === 'explicit').length
   const canSubmit = selectedPending.length + eventCount > 0 && !error && !materialError && !confirming
   const pendingCount = pending.length + remainingEvents.length
@@ -231,6 +234,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
       editing={editingId === item.id}
       confirming={confirming || Boolean(materialError)}
       inferenceLevel={metadata?.inferenceLevel}
+      deadlineNotes={deadlineNotes.filter(({ before, after }) => (before.itemId === editingId ? before : after).itemId === item.id)}
       prerequisites={metadata?.dependencyTempIds.map(id => draft.items.find(d => d.suggestion.id === id)?.suggestion.title)
         .filter(Boolean).join('、')}
       condition={reviewAudience(recognition, metadata?.evidenceIds)}
@@ -465,6 +469,7 @@ interface DraftItemReviewProps extends Omit<ReturnType<typeof draftItemActions>,
   channel?: string
   delivery?: ReturnType<typeof reviewDelivery>
   prerequisites?: string
+  deadlineNotes: DeadlineOrderNote[]
   inferenceLevel?: InferenceLevel
   milestones: Array<{ id: string; title: string }>
   milestoneTempId?: string
@@ -472,7 +477,7 @@ interface DraftItemReviewProps extends Omit<ReturnType<typeof draftItemActions>,
   mergeTargets: Array<{ id: string; title: string }>
 }
 
-function DraftItemReview({ index, item, editing, materialField, confirming, onToggleEdit, onUpdate, onConfirm, onReject, onToggleSelected, onFocusEvidence, condition, channel, delivery, prerequisites, inferenceLevel, milestones, milestoneTempId, onMoveTask, mergeTargets, onSplitTask, onMergeTask }: DraftItemReviewProps) {
+function DraftItemReview({ index, item, editing, materialField, confirming, onToggleEdit, onUpdate, onConfirm, onReject, onToggleSelected, onFocusEvidence, condition, channel, delivery, prerequisites, deadlineNotes, inferenceLevel, milestones, milestoneTempId, onMoveTask, mergeTargets, onSplitTask, onMergeTask }: DraftItemReviewProps) {
   const suggestion = item.suggestion
   const descriptionId = useId()
   const channelId = channel ? descriptionId : undefined
@@ -496,6 +501,9 @@ function DraftItemReview({ index, item, editing, materialField, confirming, onTo
       {deliveryQuote && <button type="button" className="text-button" onClick={() => onFocusEvidence(deliveryQuote)}>核对提交原文</button>}
     </p>}
     {prerequisites && <p className="review-next"><span>先完成</span>{prerequisites}</p>}
+    {deadlineNotes.map(({ before, after, zone }) => <p role="status" key={before.itemId + ':' + after.itemId} className="review-next review-deadline-order">
+      <strong>请核对截止时间。</strong>“{before.title}”的截止时间（{deadlineLabel(before.value, zone)}）晚于“{after.title}”（{deadlineLabel(after.value, zone)}）。如果会提前完成，可以直接确认。
+    </p>)}
     <p className="review-next"><span>下一步</span>{suggestion.nextAction}</p>
     {editing && <fieldset className="review-edit-form"><legend>修改这件事</legend><div className="form-grid">
       <label className="field span-2"><span>任务名称</span><input required maxLength={160} value={suggestion.title} onChange={(event) => onUpdate(item.id, { title: event.target.value })} /></label>

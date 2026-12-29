@@ -258,6 +258,13 @@
   overflow-wrap: anywhere;
 }
 
+.review-next.review-deadline-order {
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.review-deadline-order strong { color: #983d21; }
+
 .review-next.review-channel {
   font-size: 14px;
   font-weight: 600;
