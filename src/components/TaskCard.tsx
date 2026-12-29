@@ -19,6 +19,7 @@ import {
 
 interface TaskCardProps {
   task: Task
+  now?: Date
   allTasks?: Task[]
   projectTitle?: string
   stageTitle?: string
@@ -32,6 +33,7 @@ interface TaskCardProps {
 
 export function TaskCard({
   task,
+  now = new Date(),
   allTasks = [task],
   projectTitle,
   stageTitle,
@@ -43,8 +45,8 @@ export function TaskCard({
   onTogglePin,
 }: TaskCardProps) {
   const materials = getMaterialProgress(task)
-  const deadline = deadlineParts(task.deadline)
-  const priority = calculateTaskPriority(task, allTasks)
+  const deadline = deadlineParts(task.deadline, now)
+  const priority = calculateTaskPriority(task, allTasks, now)
 
   return (
     <article
@@ -62,10 +64,10 @@ export function TaskCard({
 
       <div className="task-timing-panel">
         <div className="task-deadline-block">
-          <span><Clock3 size={15} />截止时间</span>
+          <span><Clock3 size={15} />截止时间{deadline?.year && ' · ' + deadline.year}</span>
           <strong>{deadline?.date ?? '时间待确认'}</strong>
           {deadline && <em>{deadline.weekday} · {deadline.time}</em>}
-          {deadline && task.status !== '已完成' && <small>{formatDeadlineDistance(task.deadline)}</small>}
+          {deadline && task.status !== '已完成' && <small>{formatDeadlineDistance(task.deadline, now)}</small>}
         </div>
         <div className="task-duration-block">
           <span>预计用时</span>

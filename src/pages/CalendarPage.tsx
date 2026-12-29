@@ -1,3 +1,4 @@
+import { useTaskClock } from '../lib/useTaskClock'
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Clock3, Lightbulb, Plus, Trash2 } from 'lucide-react'
 import { useMemo, useState, type FormEvent } from 'react'
 import { buildMonthCells, localDateKey } from '../lib/calendar'
@@ -57,7 +58,7 @@ function EventAgendaItem({ item, date }: { item: Extract<AgendaEntry, { kind: 'e
 }
 
 export function CalendarPage({ tasks, events, courseBlocks, onOpenTask, onAddCourseBlock, onRemoveCourseBlock }: CalendarPageProps) {
-  const today = new Date()
+  const today = useTaskClock()
   const [viewDate, setViewDate] = useState(() => new Date(today.getFullYear(), today.getMonth(), 1))
   const [selectedDateKey, setSelectedDateKey] = useState(() => localDateKey(today))
   const [courseTitle, setCourseTitle] = useState('')

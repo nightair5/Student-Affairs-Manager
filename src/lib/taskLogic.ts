@@ -31,21 +31,34 @@ function readDeadline(value: string) {
   return Number.isFinite(date.getTime()) ? { date, dateOnly: value.length === 10 } : null
 }
 
+function civilDay(date: Date) {
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate())
+}
+
+function countdown(delta: number, days: number, dateOnly: boolean) {
+  const elapsed = Math.abs(delta)
+  const past = delta < 0
+  if (dateOnly || elapsed >= 24 * hour && days > 0) {
+    if (past) return `已逾期 ${days} 天`
+    return days === 0 ? '今天截止' : days === 1 ? '明天截止' : `${days} 天后截止`
+  }
+  if (!elapsed) return '现在截止'
+  const minutes = Math.floor(elapsed / 60000)
+  const hours = Math.floor(minutes / 60)
+  const parts = [hours && hours + ' 小时', minutes % 60 && minutes % 60 + ' 分钟']
+  const duration = parts.filter(Boolean).join(' ') || '不足 1 分钟'
+  return past ? '已逾期 ' + duration : duration + '后截止'
+}
+
 function deadlineDistance(value: string, now: Date) {
   const deadline = readDeadline(value)
   if (!deadline) return null
   const { date, dateOnly } = deadline
-  // Compare civil days on a common scale, including across daylight-saving changes.
-  const origin = dateOnly ? Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) : now.getTime()
-  const hoursLeft = (date.getTime() - origin) / hour
-  const hours = Math.ceil(Math.abs(hoursLeft))
-  const days = Math.ceil(hours / 24)
-  let label: string
-  if (hoursLeft < 0) label = hours < 24 ? `已逾期 ${hours} 小时` : `已逾期 ${days} 天`
-  else if (dateOnly) label = days === 0 ? '今天截止' : days === 1 ? '明天截止' : `${days} 天后截止`
-  else if (hours <= 1) label = '不到 1 小时截止'
-  else label = hours < 24 ? `${hours} 小时后截止` : `${days} 天后截止`
-  return { dateOnly, hoursLeft, label }
+  // Calendar labels compare local days. Risk thresholds use elapsed hours for timed tasks.
+  const dayDelta = (dateOnly ? date.getTime() : civilDay(date)) - civilDay(now)
+  const delta = dateOnly ? dayDelta : date.getTime() - now.getTime()
+  const label = countdown(delta, Math.abs(dayDelta) / (24 * hour), dateOnly)
+  return { dateOnly, hoursLeft: delta / hour, label }
 }
 
 export function calculateTaskPriority(
@@ -129,7 +142,7 @@ export function calculateTaskPriority(
   }
   if (isSnoozed && !isPinned) {
     score -= 500
-    reasons.unshift(`已稍后到 ${formatDeadline(task.snoozedUntil!)}`)
+    reasons.unshift(`已稍后到 ${formatDeadline(task.snoozedUntil!, now)}`)
   }
 
   return {
@@ -184,12 +197,14 @@ export function formatDuration(minutes: number): string {
   return rest ? `${hours} 小时 ${rest} 分钟` : `${hours} 小时`
 }
 
-export function deadlineParts(value: string) {
+export function deadlineParts(value: string, now = new Date()) {
   const deadline = readDeadline(value)
   if (!deadline) return null
   const { date, dateOnly } = deadline
   const timeZone = dateOnly ? 'UTC' : undefined
+  const year = dateOnly ? date.getUTCFullYear() : date.getFullYear()
   return {
+    year: year === now.getFullYear() ? '' : year + '年',
     date: new Intl.DateTimeFormat('zh-CN', { timeZone, month: 'long', day: 'numeric' }).format(date),
     weekday: new Intl.DateTimeFormat('zh-CN', { timeZone, weekday: 'short' }).format(date),
     time: dateOnly ? '未注明时刻'
@@ -197,9 +212,9 @@ export function deadlineParts(value: string) {
   }
 }
 
-export function formatDeadline(deadline: string): string {
-  const parts = deadlineParts(deadline)
-  return parts ? `${parts.date}${parts.weekday} ${parts.time}` : '时间待确认'
+export function formatDeadline(deadline: string, now = new Date()): string {
+  const parts = deadlineParts(deadline, now)
+  return parts ? `${parts.year}${parts.date}${parts.weekday} ${parts.time}` : '时间待确认'
 }
 
 export function formatDeadlineDistance(deadline: string, now = new Date()): string {

@@ -1,3 +1,4 @@
+import { useTaskClock } from '../lib/useTaskClock'
 import { CheckCircle2, Filter, ListTodo, Search } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { TaskCard } from '../components/TaskCard'
@@ -18,6 +19,7 @@ export function TasksPage({
   onOpenTask,
   onCompleteTask,
 }: TasksPageProps) {
+  const now = useTaskClock()
   const [filter, setFilter] = useState<FilterValue>('全部')
   const [query, setQuery] = useState('')
 
@@ -84,6 +86,7 @@ export function TasksPage({
         <div className="task-list-grid">
           {filteredTasks.map((task) => (
             <TaskCard
+              now={now}
               key={task.id}
               task={task}
               allTasks={tasks}

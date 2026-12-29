@@ -1,3 +1,4 @@
+import { useTaskClock } from '../lib/useTaskClock'
 import { ArrowRight, ClipboardPaste, Inbox, Plus, Upload } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { TaskCard } from '../components/TaskCard'
@@ -20,10 +21,10 @@ interface DashboardPageProps {
   smartExtractionStatus: 'checking' | 'connected' | 'unavailable'
 }
 
-function todayLabel(): string {
+function todayLabel(now: Date): string {
   return new Intl.DateTimeFormat('zh-CN', {
     month: 'long', day: 'numeric', weekday: 'long',
-  }).format(new Date())
+  }).format(now)
 }
 
 export function DashboardPage({
@@ -43,7 +44,8 @@ export function DashboardPage({
 }: DashboardPageProps) {
   const [quickText, setQuickText] = useState('')
   const [isParsing, setIsParsing] = useState(false)
-  const focusTasks = getFocusTasks(tasks)
+  const now = useTaskClock()
+  const focusTasks = getFocusTasks(tasks, now)
   const activeCount = tasks.filter((task) => task.status !== '已完成').length
 
   const submitQuickCapture = async (event: FormEvent) => {
@@ -63,7 +65,7 @@ export function DashboardPage({
     <main className="page dashboard-page">
       <header className="simple-dashboard-header">
         <div>
-          <span className="date-line">{todayLabel()}</span>
+          <span className="date-line">{todayLabel(now)}</span>
           <h1>{focusTasks.length ? <>今天只看最重要的 <em>{focusTasks.length}</em> 件事</> : '先把新通知变成清楚的下一步'}</h1>
           <p>不用管理所有事情。先处理首页，再去任务中心查看其余内容。</p>
         </div>
@@ -99,7 +101,7 @@ export function DashboardPage({
           <button className="text-button" type="button" onClick={onShowTasks}>全部 {activeCount} 项<ArrowRight size={16} /></button>
         </div>
         {focusTasks.length
-          ? <div className="focus-grid">{focusTasks.map((task, index) => { const project = projects.find((candidate) => candidate.id === task.projectId); return <TaskCard key={task.id} task={task} allTasks={tasks} projectTitle={project?.title} stageTitle={project?.milestones.find((milestone) => milestone.id === task.milestoneId)?.title} featured={index === 0} onOpen={onOpenTask} onComplete={onCompleteTask} onStart={onStartTask} onSnooze={onSnoozeTask} onTogglePin={onTogglePinTask} /> })}</div>
+          ? <div className="focus-grid">{focusTasks.map((task, index) => { const project = projects.find((candidate) => candidate.id === task.projectId); return <TaskCard key={task.id} now={now} task={task} allTasks={tasks} projectTitle={project?.title} stageTitle={project?.milestones.find((milestone) => milestone.id === task.milestoneId)?.title} featured={index === 0} onOpen={onOpenTask} onComplete={onCompleteTask} onStart={onStartTask} onSnooze={onSnoozeTask} onTogglePin={onTogglePinTask} /> })}</div>
           : <div className="home-empty-state"><strong>今天还没有任务</strong><p>把一段通知粘贴到上方，确认后就会出现在这里。</p></div>}
       </section>
     </main>
