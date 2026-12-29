@@ -224,3 +224,107 @@ describe('任务对象和实际需准备的材料', () => {
     expect(r.owned('确认论文题目').map(m => m.name)).toEqual(['研究计划书'])
   })
 })
+
+describe('明确交件的计划、心得、总结和笔记', () => {
+  it('保留改期后的研究计划、唯一有效截止和各自依据', () => {
+    const source = '请于2027年2月10日17点前提交研究计划，顺延一天，改到2027年2月15日'
+    const r = read(source + '。')
+    expect(r.titles).toEqual(['提交研究计划'])
+    expect(r.owned('提交研究计划')).toMatchObject([{ name: '研究计划', required: true, selected: true }])
+    const [file] = r.materials
+    expect(r.timePoints.map(t => [t.normalizedValue, t.relatedMaterialTempIds])).toEqual([['2027-02-15', [file.tempId]]])
+    expect(r.evidence.some(e => file.evidenceIds.includes(e.id) && e.quote.includes('提交研究计划'))).toBe(true)
+    expect(r.evidence.some(e => r.timePoints[0].evidenceIds.includes(e.id) && e.quote === source)).toBe(true)
+  })
+
+  it.each([
+    ['交', '课程心得'], ['提交', '读书笔记'], ['上传', '项目总结'], ['上交', '课堂笔记'],
+    ['提交', '参与计划'], ['打印', '复习计划'], ['提交', '实习心得体会'],
+  ])('保留明确交件 %s%s', (verb, name) => {
+    const r = read('请于明天17点前' + verb + name + '。')
+    expect(r.owned(verb + name)).toMatchObject([{ name, selected: true }])
+    expect(r.timePoints.map(t => t.normalizedValue)).toEqual(['2026-03-09T17:00:00+08:00'])
+  })
+
+  it('同名材料的格式、命名和渠道按原文绑定', () => {
+    const r = read('研究计划格式为PDF。请上传研究计划到课程平台。请提交课程心得。课程心得命名：学号姓名。')
+    expect(r.owned('上传研究计划')).toMatchObject([
+      { name: '研究计划', formatRequirements: ['PDF'], namingRequirements: [], submissionChannel: '课程平台' },
+    ])
+    expect(r.owned('提交课程心得')).toMatchObject([
+      { name: '课程心得', formatRequirements: [], namingRequirements: ['学号姓名'], submissionChannel: null },
+    ])
+  })
+
+  it.each(['研究计划（PDF）', 'PDF格式的研究计划', 'PDF研究计划'])('对照文件本名和截止，不把格式当成名字 %s', part => {
+    const r = read('请提交' + part + '，研究计划截止4月10日。')
+    expect(r.titles).toHaveLength(1)
+    expect(r.owned(r.titles[0])).toMatchObject([{ name: '研究计划', formatRequirements: ['PDF'] }])
+    expect(r.timePoints.map(t => t.normalizedValue)).toEqual(['2026-04-10'])
+  })
+
+  it.each(['PDF或DOCX格式的研究计划', '研究计划（PDF或DOCX）', '研究计划(PDF或者DOCX格式)', '（PDF或DOCX）研究计划'])('文件格式任选不应丢失唯一的必交材料 %s', part => {
+    const source = '请提交' + part + '，研究计划截止4月10日'
+    const r = read(source + '。')
+    expect(r.titles).toHaveLength(1)
+    expect(r.owned(r.titles[0])).toMatchObject([
+      { name: '研究计划', selected: true, required: true, formatRequirements: ['PDF', 'DOCX'] },
+    ])
+    expect(r.timePoints.map(t => t.normalizedValue)).toEqual(['2026-04-10'])
+    expect(r.timePoints[0].relatedMaterialTempIds).toEqual([r.materials[0].tempId])
+    expect(r.evidence.every(e => source.includes(e.quote))).toBe(true)
+  })
+
+  it('通用格式和不同交件二选一不能相互替代', () => {
+    const r = read('请于4月10日前提交课程心得或读书笔记（二选一）。')
+    expect(r.materials.map(m => [m.name, m.selected, m.required]))
+      .toEqual([['课程心得', false, false], ['读书笔记', false, false]])
+  })
+
+  it('培训日期在材料名内，不能抢走交件截止', () => {
+    const r = read('请于4月20日前提交4月1日培训心得。')
+    expect(r.materials.map(m => m.name)).toEqual(['4月1日培训心得'])
+    expect(r.timePoints.map(t => t.normalizedValue)).toEqual(['2026-04-20'])
+  })
+  it.each(['复习计划', '培训心得'])('同名截止中的动作或活动词不另建事项 %s', name => {
+    const r = read('请提交' + name + '，' + name + '截止4月10日。')
+    expect(r.titles).toEqual(['提交' + name])
+    expect(r.timePoints.map(t => [t.normalizedValue, t.relatedMaterialTempIds]))
+      .toEqual([['2026-04-10', [r.owned(r.titles[0])[0].tempId]]])
+    expect(r.events).toEqual([])
+  })
+  it('两个文件各自有明确截止才拆分', () => {
+    const r = read('请提交研究计划和项目总结，研究计划4月10日前，项目总结4月15日前。')
+    expect(r.titles).toEqual(['提交研究计划', '提交项目总结'])
+    expect(r.timePoints.map(t => [t.normalizedValue, t.relatedMaterialTempIds])).toEqual([
+      ['2026-04-10', [r.owned('提交研究计划')[0].tempId]], ['2026-04-15', [r.owned('提交项目总结')[0].tempId]],
+    ])
+  })
+  it('不同名称的截止不能生成第二个未要求提交的文件', () => {
+    const r = read('请提交研究计划，项目总结截止4月10日。')
+    expect(r.titles).toEqual(['提交研究计划'])
+    expect(r.materials.map(m => m.name)).toEqual(['研究计划'])
+    expect(r.timePoints).toEqual([])
+    expect(r.ambiguities.some(a => a.field === '提交要求')).toBe(true)
+  })
+
+  it('选交和材料二选一均不强制勾选', () => {
+    expect(read('请选交课程心得。').materials).toMatchObject([{ name: '课程心得', selected: false }])
+    expect(read('请提交研究计划或项目总结（二选一）。').materials.map(m => [m.name, m.selected, m.required]))
+      .toEqual([['研究计划', false, false], ['项目总结', false, false]])
+  })
+
+  it.each(['确定研究计划', '确认论文研究计划', '确定读书笔记'])('保留决定事项，不生成文件 %s', title => {
+    const r = read('请于明天17点前' + title + '。')
+    expect(r.titles).toEqual([title])
+    expect(r.materials).toEqual([])
+    expect(r.timePoints.map(t => t.normalizedValue)).toEqual(['2026-03-09T17:00:00+08:00'])
+  })
+  it.each([
+    '计划参加说明会', '请谈谈课程心得', '请口头分享读书心得', '确定计划参加的日期',
+    '提交是否愿意参加的计划', '回复是否收到研究计划', '请确认是否需要提交课程心得',
+    '请回复你的读书心得', '请提交读书笔记或参加例会', '无需提交研究计划', '计划仅供参考', '提交研究计划申请', '提交个人信息', '研究计划格式为PDF',
+  ])('通知背景、询问和流程不成为交件 %s', line => {
+    expect(read(line + '。').materials).toEqual([])
+  })
+})

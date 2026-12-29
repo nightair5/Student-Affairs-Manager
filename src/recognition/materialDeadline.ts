@@ -1,5 +1,5 @@
 import { singleDelivery } from './deliveryEmphasis'
-import { conditionPattern, eventNoun, readAction, type LocalAction } from './localActions'
+import { conditionPattern, eventNoun, readAction, writtenTitle, type LocalAction } from './localActions'
 import type { ScopedAction } from './noticeScope'
 
 // An explicit time label can precede or follow the date. A bare date before
@@ -23,13 +23,25 @@ export function deadlineSubject(text: string) {
   return labeled.exec(text)?.[1] ?? after.exec(text)?.[1]
 }
 
+function dateLabel(body: string, time: ScopedAction['times'][number]) {
+  return (body.slice(0, time.start) + '@' + body.slice(time.end)).replace(/\s+/gu, '')
+}
+
+// The verb in 复习计划 is part of the name of the requested document.
+export function writingDeadline(previous: ScopedAction, body: string, times: ScopedAction['times']) {
+  const name = times.length === 1 && deadlineSubject(dateLabel(body, times[0]))
+  return !!name && !!writtenTitle(name) && previous.materials.some(m => m.name === name)
+}
+
 export function materialDeadline(
   previous: ScopedAction, body: string, active: ScopedAction['times'],
   adjacent: boolean, documentName: RegExp,
 ): 'same' | 'review' | LocalAction | undefined {
   if (previous.inferred && !previous.reviewWithdrawal || !handoff.test(previous.verb) && previous.verb !== '填写' || !previous.materials.length || !active.length || body.length > 100) return
+  const writing = writtenTitle(previous.object)
+  if (writing && writing !== previous.object && previous.materials[0].name === writing) previous = { ...previous, object: writing }
   const [time] = active
-  const text = (body.slice(0, time.start) + '@' + body.slice(time.end)).replace(/\s+/gu, '')
+  const text = dateLabel(body, time)
   const header = before.exec(text)
   const name = deadlineSubject(text)
     ?? (text === previous.object + '@' ? previous.object : undefined)
@@ -48,11 +60,12 @@ export function materialDeadline(
     || previous.materials[0].choice || active.length !== 1 || !time.hasDate
     || !time.normalizedValue || time.needsConfirmation || time.proposed || time.isRangeEnd
     || !/^[\p{Script=Han}A-Za-z0-9]{2,30}$/u.test(object) || /[和及与或]|是否|可选|自愿|仅供|参考|模板|示例|格式|命名|^(?:附件|文件|材料|问题|说明)$/u.test(object)
-    || conditionPattern.test(object) || eventNoun.test(object) || readAction(object, false)) return 'review'
+    || conditionPattern.test(object) || (writing !== object && (eventNoun.test(object) || readAction(object, false)))) return 'review'
   if (previous.object === object) {
     return previous.times.length && previous.times[0].normalizedValue !== time.normalizedValue ? 'review' : 'same'
   }
-  if (previous.channel) return 'review'
+  // A plan or reflection mentioned only as a date label is not a request to submit it.
+  if (previous.channel || writing || writtenTitle(object)) return 'review'
   // A longer prefix may be a separate predicate (e.g. 发布成绩单).
   // Without a deadline marker require matching forms like 论文初稿 / 论文终稿.
   const parallel = object.length === previous.object.length

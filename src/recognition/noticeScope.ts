@@ -5,7 +5,7 @@ import { allMustAttend, roleHeading, selectionSchedule } from './noticeActor'
 import { materialFields } from './materialFields'
 import { deliveryWording } from './deliveryWording'
 import { groupedDeadlines } from './groupedDeadlines'
-import { materialDeadline, unrelatedDeadline } from './materialDeadline'
+import { materialDeadline, unrelatedDeadline, writingDeadline } from './materialDeadline'
 import { adjacentOptions, materialParts, noticeClause, voluntaryMaterial } from './materialGroups'
 import { deadlineBlocks } from './deadlineBlocks'
 import { actorContext, audienceText } from './actorContext'
@@ -18,7 +18,7 @@ import { dailyHeadingScope } from './uncertainFacts'
 import { attachAttribute, holdForReview, inlineAttribute, pendingAttribute, pendingEvent, tentativeClock } from './timingNotes'
 import { changeAdjacentMeeting, correctionClauses, effectiveDates, implicitDeadline, linkedMeeting, reviseShift, shiftBoundary, shiftDeadline } from './dateCorrection'
 import { carriedItems, choiceSuffix, linkedClauses, readLinkedAction } from './linkedActions'
-import { courseDocumentSuffix, deliveryContrast, completedStatement, scopedSubmission, submissionAudience, candidateAudience, conditionPattern, isPremise, isBackground, readAction, type LocalAction } from './localActions'
+import { courseDocumentSuffix, writtenTitle, deliveryContrast, completedStatement, scopedSubmission, submissionAudience, candidateAudience, conditionPattern, isPremise, isBackground, readAction, type LocalAction } from './localActions'
 import { applicationAt } from './applicationScope'
 import { detachedDeadline, extractLocalTimes, type LocalTimeMatch } from './localTime'
 import { bindFormatObjects } from './scopeObject'
@@ -81,6 +81,9 @@ function attachments(object: string, quote: string, conditional: boolean, explic
   // turn a neighbouring action or a request for information into a file.
   const recognized = (name: string) => {
     if (context === 'carry') return true
+    if (name.includes('或') && name.split(/或者?/u).some(writtenTitle)) return false
+    if (writtenTitle(name) && (!explicitList && context !== 'submission' && context !== 'preparation'
+      || /是否|能否|可否|口头|^(?:谈谈|确认|确定|核对|回复)/u.test(name))) return false
     // “确定论文题目” names a decision. “提交论文题目确认表” names a form.
     if (context === 'decision' && /(?:问题|题目|选题|主题|标题|时间|日期|方向|对象|方法)$/u.test(name)) return false
     if (context === 'preparation' && name.endsWith('问题')) {
@@ -102,11 +105,11 @@ function attachmentList(object: string, quote: string, conditional: boolean, exp
   const cleaned = object.replace(choiceSuffix, '')
   const alternatives = cleaned.split(/或者|或/u)
   const differentMaterials = alternatives.length > 1 && alternatives.every(recognized)
-  const parts = differentMaterials ? alternatives : cleaned.split(/[、和及与]/u)
+  const parts = differentMaterials ? alternatives : cleaned.split(/[、和及]|(?<!参)与/u)
   const choose = differentMaterials || cleaned !== object && parts.length > 1
   return parts.flatMap(part => {
     const format = part.match(/\b(?:PDF|DOCX?|PPTX?|ZIP|JPE?G|PNG)\b|PDF|A[0-5]|竖版|横版/giu) ?? []
-    const name = part.replace(/^(?:PDF|DOCX?|PPTX?|ZIP|JPE?G|PNG)(?:或(?:PDF|DOCX?|PPTX?|ZIP|JPE?G|PNG))+(?:格式)?的?/iu, '')
+    const name = (writtenTitle(part) ?? part).replace(/^(?:PDF|DOCX?|PPTX?|ZIP|JPE?G|PNG)(?:或(?:PDF|DOCX?|PPTX?|ZIP|JPE?G|PNG))+(?:格式)?的?/iu, '')
       .replace(/^(?:[各每]?(?:一份|一张|一个)|盖章后的|签字后的|签字的|好)+/u, '')
       .replace(/(?:各一份|均须提供|都要一份|缺一不可|都要有|为可选材料|可选|不作强制要求|由申请人自愿附上|有就放|是办理所需|一式\d+份|格式|等材料)$/u, '')
       .replace(/(?:PDF|DOCX?|A[0-5]|竖版|横版)/giu, '').replace(/(?:交至|发至|上传至|到系统|至平台|至邮箱|至指定).*/u, '')
@@ -608,7 +611,8 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const candidate = (active.length === 1 || previousDates.length ? implicitDeadline(text, !!piece.subjectText || !!previousDates.length) : null) ?? resolveAction()
     const asksDeadline = /[？?]/u.test(source.charAt(piece.end)) || /(?:是否|能否|吗$)/u.test(text)
     let field: ReturnType<typeof materialDeadline>
-    if (previous && active.length && !hardBreak && !routed && !bound && (!candidate || candidate.inferred)
+    if (previous && active.length && !hardBreak && !routed && !bound
+      && (!candidate || candidate.inferred || writingDeadline(previous, body, active))
       && !previousDates.length && !piece.subjectText) {
       const adjacent = !!neighbor && !conditional && !optional && !channel && !inline && !asksDeadline
       field = materialDeadline(previous, body, active, adjacent, documentName)
