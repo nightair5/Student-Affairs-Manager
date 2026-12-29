@@ -55,7 +55,8 @@ const adjunct = /(?:随(?:表|文|件|申请|材料|报名表)?(?:一并)?附(?:
 const listIntro = /(?:附件材料清单|所需材料|材料清单|附件材料|附件说明|交付物|交付内容|交付件|补录材料|材料|包括|须交|要用|含)(?:列明|包括|含|是|为|有|如下)?[：:]?(.*)$/u
 const artifact = /表(?:单)?|单|证(?:书|明)?|报告|说明|稿|文稿|文件|文档|录音|视频|PPT|幻灯片|记录|协议|问卷|图表|流程图|设计图|海报|卡|票据|复印件|链接|提纲|问题|授权书|简历|材料|名单|论文|代码|压缩包|综述|声明|摘要|件|成片|反思|方案|数据|作品|陈述|文书|同意书|函|照片|书|扫描版|信/iu
 const submission = /^(?:提交|上传|填写|打印|下载|交付|附|递交|交|报送|制作|撰写|携带|出示|带|带来|带上|领取|发送|上交|补交)$/u
-const conjunction = /(?<=.)并(?:且|同时)?(?=(?:另|请|于|在|按|把|将|提交|上传|交|发送|参加|回复|确认|报告|准备|携|带|签到|完成|附(?!件)))/gu
+const conjunction = /(?<=.)(?:并(?:且|同时)?|之后再|然后|后再|再)/gu
+const joinedLead = /^(?:另|请|于|在|按|把|将|提交|上传|交|发送|参加|回复|确认|报告|准备|携|带|签到|完成|附(?!件))/u
 
 function attachments(object: string, quote: string, conditional: boolean, explicitList = false, carry = false): Attachment[] {
   const cleaned = object.replace(choiceSuffix, '')
@@ -116,7 +117,29 @@ function clauses(source: string, readTimes: (text: string) => LocalTimeMatch[]) 
     const clause = match[0]
     let cursor = 0
     const done = clause.includes('已') && clause.includes('并') && completedStatement(withoutTimes(clause, readTimes(clause)))
+    let clocks: LocalTimeMatch[] | undefined
     for (const join of clause.matchAll(conjunction)) {
+      const after = join.index + join[0].length
+      const next = clause.slice(after)
+      const parallel = join[0].startsWith('并')
+      if (!parallel || !joinedLead.test(next)) {
+        // Split before the second clock, so a later “开会后” cannot
+        // absorb both dates into the first action in orderedClauses.
+        if (clause.length > 240 || /的(?:同学|学生|团队|队伍|申请人|人员)|或(?:者)?|任选|二选一|仅供|供参考/u.test(clause)) continue
+        clocks ??= readTimes(clause)
+        const offset = after + next.length - next.trimStart().length
+        if (!clocks.some(t => t.start === offset && (t.hasClock || t.hasDate))
+          || !clocks.some(t => t.start >= cursor && t.end <= join.index)) continue
+        const first = clause.slice(cursor, join.index)
+        const leftText = withoutTimes(first, readTimes(first))
+        if (isBackground(leftText) || /(?:合|归|兼)$|^(?:如|若|当|凡)|是否|能否|要不要/u.test(leftText)) continue
+        const left = readAction(leftText, true)
+        if (!left || left.inferred || (!parallel && left.kind !== 'task')) continue
+        const stamps = readTimes(next)
+        const right = readAction(withoutTimes(next, stamps), true)
+        if ((!right || right.inferred || !parallel && right.kind !== 'event')
+          && !meetingTiming(next, stamps, withoutTimes)) continue
+      }
       if (done && !/^(?:于|在|另)/u.test(clause.slice(join.index + join[0].length))) continue
       if (/^(?:如|若|当)/u.test(clause) && /(?:的同学|的学生)/u.test(clause.slice(join.index))) continue
       const end = start + join.index
@@ -506,7 +529,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       }
       continue
     }
-    const shared = previous?.kind === action.kind && joined && !active.length && previous.times.length === 1
+    const shared = !meeting && previous?.kind === action.kind && joined && !active.length && previous.times.length === 1
     const eventInterval = action.kind === 'event' && !active.length && !bullet ? interval : undefined
     const selectedTimes = active.length || previousDates.length ? active : header && bullet ? [header.time] : shared ? previous.times : []
     const start = procedureDeadline && procedure ? procedure.start : header && bullet ? header.start : shared || linked || joined && conditional ? lastStart : eventInterval?.start ?? quoteStart

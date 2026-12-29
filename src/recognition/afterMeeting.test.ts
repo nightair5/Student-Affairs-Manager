@@ -162,3 +162,80 @@ describe('meeting time used as context for a separate task', () => {
     expect(recognize(content).tasks).toEqual([])
   })
 })
+
+describe('separate dated actions and meeting-relative deadlines', () => {
+  const first = '今天16点提交报告'
+  const firstAt = '2026-03-08T16:00:00+08:00'
+
+  it.each(['并', '并于', '并且', '并同时', '并 '])('does not pass the report deadline through %s to a post-meeting task', join => {
+    const next = '明天18点开会后提交讲义'
+    const r = recognize(first + join + next + '。')
+    expect(r.events).toEqual([])
+    expect(r.tasks).toMatchObject([
+      { title: '提交报告', description: first, timePointTempIds: [r.timePoints[0]?.tempId], selected: true },
+      { title: '提交讲义', dependencyTempIds: [], timePointTempIds: [], selected: true },
+    ])
+    expect(r.tasks[1].description).toContain(next)
+    expect(r.timePoints).toMatchObject([{ normalizedValue: firstAt, selected: true }])
+    expect(r.input.selection?.timePointTempIds).toEqual([r.timePoints[0].tempId])
+    expect(r.draft.items[1].suggestion.deadline).toBe('')
+  })
+
+  it.each([
+    ['明天18点开会之前提交讲义', '2026-03-09T18:00:00+08:00'],
+    ['明天18点至19点开会结束前提交讲义', '2026-03-09T19:00:00+08:00'],
+    ['明天18点开会后后天12点前提交讲义', '2026-03-10T12:00:00+08:00'],
+    ['明天18点前提交讲义', '2026-03-09T18:00:00+08:00'],
+  ])('binds only the second deadline in %s', (body, due) => {
+    const r = recognize(first + '并' + body)
+    expect(r.tasks.map(t => t.title)).toEqual(['提交报告', '提交讲义'])
+    expect(r.timePoints).toMatchObject([{ normalizedValue: firstAt, selected: true }, { normalizedValue: due, selected: true }])
+    expect(r.tasks.map(t => t.timePointTempIds)).toEqual(r.timePoints.map(t => [t.tempId]))
+  })
+
+  it.each(['然后', '后再', '再'])('keeps an explicit dependency across %s without borrowing a clock', join => {
+    const r = recognize(first + join + '明天18点开会后上传笔记')
+    expect(r.tasks).toMatchObject([
+      { title: '提交报告' },
+      { title: '上传笔记', dependencyTempIds: [r.tasks[0]?.tempId], timePointTempIds: [] },
+    ])
+    expect(r.timePoints).toMatchObject([{ normalizedValue: firstAt }])
+  })
+
+  it('keeps explicit attendance separate from the work on either side', () => {
+    const r = recognize(first + '并明天18点参加讲座后上传笔记')
+    expect(r.events).toMatchObject([{ title: '参加讲座', selected: true }])
+    expect(r.tasks).toMatchObject([{ title: '提交报告' }, { title: '上传笔记', timePointTempIds: [] }])
+    expect(r.timePoints).toMatchObject([
+      { type: 'submission_deadline', normalizedValue: firstAt },
+      { type: 'event_start', normalizedValue: '2026-03-09T18:00:00+08:00' },
+    ])
+  })
+
+  it('keeps a lead time pending instead of treating the meeting as the deadline', () => {
+    const r = recognize(first + '并明天18点开会前两小时提交讲义')
+    expect(r.tasks.map(t => t.title)).toEqual(['提交报告', '提交讲义'])
+    expect(r.timePoints).toMatchObject([
+      { normalizedValue: firstAt, selected: true },
+      { rawText: '开会前两小时', normalizedValue: null, selected: false, needsConfirmation: true },
+    ])
+  })
+
+  it.each(['无需提交讲义', '老师提交讲义', '提交的讲义'])('keeps the first task without assigning %s', tail => {
+    const r = recognize(first + '并明天18点开会后' + tail)
+    expect(r.tasks).toMatchObject([{ title: '提交报告', selected: true }])
+    expect(r.timePoints).toMatchObject([{ normalizedValue: firstAt, selected: true }])
+  })
+
+  it('does not split an eligibility condition or invent a requirement from a prohibition', () => {
+    const phrase = first + '并明天18点开会后提交讲义'
+    expect(recognize(phrase + '的同学请上传照片').tasks).toMatchObject([{ title: '上传照片', selected: false }])
+    expect(recognize('无需' + phrase).tasks).toEqual([])
+  })
+
+  it('keeps a genuinely shared time on two joined tasks', () => {
+    const r = recognize(first + '并上传附件')
+    expect(r.tasks.map(t => t.title)).toEqual(['提交报告', '上传附件'])
+    expect(r.timePoints.map(t => t.normalizedValue)).toEqual([firstAt, firstAt])
+  })
+})
