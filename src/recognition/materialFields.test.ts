@@ -189,3 +189,38 @@ it('不把否定或背景中的并列打印拆成义务，保留并行课程名�
   expect(read('通知仅供查询：提交报名并打印讲义。').titles).toEqual([])
   expect(read('请打印并行计算讲义。').materials).toMatchObject([{ name: '并行计算讲义' }])
 })
+
+describe('任务对象和实际需准备的材料', () => {
+  it.each([
+    '确定研究问题', '定研究问题', '确认研究问题', '确定论文题目', '确认论文选题', '确定论文主题',
+    '确定论文标题', '确认报告时间', '确定论文初稿的提交时间', '确定论文提交日期', '核对答辩报告时间',
+    '准备两个问题', '准备讲座问题', '准备两个口头问题', '准备三项现场口头问题', '确定调查对象', '确认选题',
+  ])('保留“%s”任务和截止，不另建同名文件', title => {
+    const r = read('请于明天17点前' + title + '。')
+    expect(tasksOf(r)).toMatchObject([{ title, selected: true, materialTempIds: [] }])
+    expect(r.timePoints).toMatchObject([{ normalizedValue: '2026-03-09T17:00:00+08:00', relatedMaterialTempIds: [] }])
+    expect(r.materials).toEqual([])
+  })
+
+  it.each([
+    ['提交', '问题清单'], ['携带', '研究计划书'], ['上传', '研究问题表'], ['完成', '访谈提纲'],
+    ['确认', '选题报告'], ['确定', '问题清单'], ['准备', '访谈提纲'], ['准备', '问题清单'],
+    ['上传', '问题截图'], ['提交', '研究问题'], ['填写', '论文题目确认表'], ['核对', '报告时间表'],
+  ])('保留文件或明确交件 %s%s', (verb, name) => {
+    const r = read('请' + verb + name + '。')
+    expect(r.owned(verb + name)).toMatchObject([{ name, selected: true, required: true }])
+  })
+
+  it.each(['三条讨论问题', '两组访谈问题', '5个面试问题', '四个研讨问题', '书面问题', '纸质版问题'])(
+    '有明确用途和数量，或已指明载体时保留“%s”', name => {
+      const r = read('请于明天17点前准备' + name + '。')
+      expect(r.owned('准备' + name)).toMatchObject([{ name, selected: true }])
+    },
+  )
+
+  it('并列对象与另附要求按各自语义处理', () => {
+    const r = read('请确定研究问题和访谈提纲。请确认论文题目，另附研究计划书。')
+    expect(r.owned('确定研究问题和访谈提纲').map(m => m.name)).toEqual(['访谈提纲'])
+    expect(r.owned('确认论文题目').map(m => m.name)).toEqual(['研究计划书'])
+  })
+})

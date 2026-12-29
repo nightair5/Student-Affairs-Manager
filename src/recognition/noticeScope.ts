@@ -60,12 +60,28 @@ const submission = /^(?:提交|上传|填写|打印|下载|交付|附|递交|交
 const conjunction = /(?<=.)(?:并(?:且|同时)?|之后再|然后|后再|再|但是?)/gu
 const joinedLead = /^(?:另|请|于|在|按|把|将|提交|上传|交|发送|参加|回复|确认|报告|准备|携|带|签到|完成|附(?!件))/u
 
+type MaterialContext = 'carry' | 'submission' | 'decision' | 'preparation'
+
+function materialContext(action: LocalAction, carry: boolean, handoff: boolean): MaterialContext | undefined {
+  if (carry) return 'carry'
+  if (handoff && !action.inferred) return 'submission'
+  if (/^(?:确定|定|确认|核对)$/u.test(action.verb)) return 'decision'
+  if (action.verb === '准备') return 'preparation'
+}
+
 function attachments(object: string, quote: string, conditional: boolean, explicitList = false,
-  context?: 'carry' | 'submission'): Attachment[] {
+  context?: MaterialContext): Attachment[] {
   // Check each object independently. A concrete course document does not
   // turn a neighbouring action or a request for information into a file.
   const recognized = (name: string) => {
     if (context === 'carry') return true
+    // “确定论文题目” names a decision. “提交论文题目确认表” names a form.
+    if (context === 'decision' && /(?:问题|题目|选题|主题|标题|时间|日期|方向|对象|方法)$/u.test(name)) return false
+    if (context === 'preparation' && name.endsWith('问题')) {
+      // A specified set or a written list can be checked off independently.
+      if (name.includes('口头')) return false
+      return /(?:书面|纸质|电子版)|[\d一二两三四五六七八九十百]+[个条组份道项][\p{Script=Han}A-Za-z]{2,20}问题$/u.test(name)
+    }
     if (name.endsWith('信息')) return false
     if (artifact.test(name.replace(/信息/gu, '')) || /(?:奖状|护照)$/u.test(name)) return true
     if (!explicitList && context !== 'submission' || name.includes('或') || !courseDocument.test(name)) return false
@@ -598,7 +614,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
       const question = /^(?:回复|确认|告知)$/u.test(action.verb) && /是否|能否|可否|要不要/u.test(action.object)
       if (!piece.reply && !question && !application && !bound && !listWithDeadline.length && !pendingDelivery && (handoff || artifact.test(action.object))) {
         const carry = (inMeeting || !!piece.checkAttendance) && carriedItems(action)
-        const context = carry ? 'carry' : !action.inferred && handoff ? 'submission' : undefined
+        const context = materialContext(action, carry, handoff)
         item.materials.push(...attachments(action.object, quote, false, false, context))
       }
     }
