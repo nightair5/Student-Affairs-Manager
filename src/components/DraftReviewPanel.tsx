@@ -117,6 +117,7 @@ export function DraftReviewPanel({ onArchive, onApplyDaySchedule, onApplyReplyDe
   const materialRef = useRef<HTMLInputElement>(null)
   const [materialInput, setMaterialInput] = useState<MaterialInput | null>(null)
   const [editor] = useState(() => createMaterialEditor(setMaterialInput, inspectMaterialRename))
+  useEffect(() => editor.watch(window), [editor])
   const materialError = Boolean(materialInput?.error || materialInput?.pending)
   const proceed = useCallback((intent: MaterialIntent) => {
     if (intent === 'close') onClose()

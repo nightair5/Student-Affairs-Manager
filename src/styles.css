@@ -4139,6 +4139,11 @@ select:focus-visible {
   font-weight: 700;
 }
 
+.review-material-field > small {
+  color: var(--ink);
+  line-height: 1.5;
+}
+
 .review-material-field input[aria-invalid="true"] {
   border-color: var(--red);
 }

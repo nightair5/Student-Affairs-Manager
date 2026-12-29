@@ -16,6 +16,9 @@ export function ReviewMaterialField({ item, input, inputRef, editor, apply, deci
   const errorId = id + '-error'
   const pending = input?.pending
   const promptId = id + '-prompt'
+  const hintId = id + '-hint'
+  const editing = input && !input.error && !pending && !input.submitted
+    && (input.composing || input.text !== item.suggestion.materials.join('、'))
   const requirements = pending && [
     pending.submissionChannel && '提交至' + pending.submissionChannel,
     ...pending.formatRequirements,
@@ -26,7 +29,7 @@ export function ReviewMaterialField({ item, input, inputRef, editor, apply, deci
     <label htmlFor={id}>材料（用逗号或顿号分隔）</label>
     <input id={id} ref={inputRef}
       value={input?.text ?? item.suggestion.materials.join('、')}
-      aria-invalid={!!input?.error} aria-describedby={input?.error ? errorId : pending ? promptId : undefined}
+      aria-invalid={!!input?.error} aria-describedby={input?.error ? errorId : pending ? promptId : editing ? hintId : undefined}
       onChange={event => editor.change(item.id, event.currentTarget.value)}
       onCompositionStart={event => editor.change(item.id, event.currentTarget.value, true)}
       onCompositionEnd={event => {
@@ -42,6 +45,7 @@ export function ReviewMaterialField({ item, input, inputRef, editor, apply, deci
           apply()
         }
       }} />
+    {editing && <small id={hintId} role="status">材料修改尚未保存。输入完成后按回车或移出输入框。</small>}
     {pending && <fieldset className="material-decision">
       <legend>“{pending.oldName}”改为“{pending.newName}”</legend>
       <div id={promptId} role="status">

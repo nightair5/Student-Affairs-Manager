@@ -32,11 +32,26 @@ function namesFrom(text: string) {
 
 export function createMaterialEditor(render: (value: MaterialInput | null) => void, inspect?: typeof inspectMaterialRename) {
   let input: MaterialInput | null = null
+  // This guard covers the interval before a material edit becomes a draft
+  // write, including composition and the rename/replace decision. The write
+  // queue owns a different listener and outlives this panel.
+  let page: EventTarget | undefined
+  const warn = (event: Event) => event.preventDefault()
   function show(next: MaterialInput | null) {
+    if (next && !input) page?.addEventListener('beforeunload', warn)
+    if (!next && input) page?.removeEventListener('beforeunload', warn)
     input = next
     render(next)
   }
   return {
+    watch(target: EventTarget) {
+      page = target
+      if (input) target.addEventListener('beforeunload', warn)
+      return () => {
+        target.removeEventListener('beforeunload', warn)
+        if (page === target) page = undefined
+      }
+    },
     change(itemId: string, text: string, composing = input?.composing ?? false) {
       show({ itemId, text, composing, error: '' })
     },

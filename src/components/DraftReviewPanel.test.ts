@@ -1,3 +1,4 @@
+import { createReviewWrites } from '../lib/reviewWrites'
 import { createElement, type ComponentProps } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
@@ -327,6 +328,62 @@ describe('材料编辑在确认或关闭前校验并等待新草稿', () => {
     }
   }
 
+  it.each(['编辑中', '中文输入', '名称未填完整', '父级未保存'])('%s 时请求浏览器提醒，放弃后解除', state => {
+    const { editor, id, apply, resume, draft, saved } = edit()
+    const page = new EventTarget()
+    const stop = editor.watch(page)
+    const mayLeave = () => page.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    expect(mayLeave()).toBe(true)
+    editor.change(id, state === '名称未填完整' ? '报名表，' : '报名表、授权书', state === '中文输入')
+    if (state === '名称未填完整' || state === '中文输入') expect(apply('close')).toBe(false)
+    if (state === '父级未保存') {
+      editor.apply(draft(), () => true)
+      resume()
+    }
+    expect(mayLeave()).toBe(false)
+    expect(saved).not.toHaveBeenCalled()
+    editor.discard()
+    expect(mayLeave()).toBe(true)
+    stop()
+  })
+
+  it('材料回显和队列完成分别解除保护，先结束的一方不应影响另一方', async () => {
+    const { editor, id, apply, resume } = edit()
+    const page = new EventTarget()
+    const mayLeave = () => page.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    const stop = editor.watch(page)
+    const enqueue = createReviewWrites(page)
+    editor.change(id, '报名表、授权书')
+    await enqueue(async () => '旧保存')
+    expect(mayLeave()).toBe(false)
+    expect(apply('close')).toBe(false)
+    expect(mayLeave()).toBe(false)
+    const write = enqueue(async () => '新保存')
+    expect(resume()).toBe('close')
+    expect(mayLeave()).toBe(false)
+    await write
+    expect(mayLeave()).toBe(true)
+    stop()
+  })
+
+  it('同值不保存，重复挂载与卸载不会遗留提示', () => {
+    const { editor, id, saved, apply } = edit()
+    const page = new EventTarget()
+    const mayLeave = () => page.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    const stop = editor.watch(page)
+    editor.change(id, ' 报名表 ')
+    expect(apply()).toBe(true)
+    expect(mayLeave()).toBe(true)
+    editor.change(id, '报名表、照片')
+    stop()
+    expect(mayLeave()).toBe(true)
+    const again = editor.watch(page)
+    expect(mayLeave()).toBe(false)
+    again()
+    expect(mayLeave()).toBe(true)
+    expect(saved).not.toHaveBeenCalled()
+  })
+
   it.each(['报名表、、证明', '、授权书', '报名表， ', '报名表,  ,授权书', '表'.repeat(101),
     Array.from({ length: 21 }, (_, i) => '附件' + i).join('、')])('无效输入不能携带旧值确认或关闭，放弃后可以恢复 %s', text => {
     const { editor, id, saved, apply, resume, draft, input } = edit()
@@ -442,6 +499,22 @@ describe('材料改名与更换原件需明确选择', () => {
       resume: () => editor.resume(input, draft),
     }
   }
+
+  it('等待改名或更换时请求离开提醒，决定回显后解除', () => {
+    const { editor, apply, decide, resume, saved } = session()
+    const page = new EventTarget()
+    const stop = editor.watch(page)
+    const mayLeave = () => page.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    expect(apply('close')).toBe(false)
+    expect(mayLeave()).toBe(false)
+    expect(saved).not.toHaveBeenCalled()
+    decide('rename')
+    expect(mayLeave()).toBe(false)
+    resume()
+    expect(mayLeave()).toBe(true)
+    expect(saved).toHaveBeenCalledTimes(1)
+    stop()
+  })
 
   it.each(['rename', 'replace'] as const)('先拦住单项、批量与关闭，仅执行一次选择并等待重新确认 %s', choice => {
     const { editor, id, apply, decide, resume, saved, draft, input } = session()
