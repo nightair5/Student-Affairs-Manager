@@ -158,7 +158,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   const readTimes = (text: string) => extractLocalTimes(text, referenceTime, zone)
   const fields = materialFields(attachments, unresolved)
   const deadlines = deadlineBlocks(source, readTimes)
-  const staged = stageClauses(clauses(source, readTimes))
+  const staged = stageClauses(clauses(source, readTimes), readTimes)
   const steps = orderedClauses(staged.pieces, s => withoutTimes(s, readTimes(s)))
   const formatted = bindFormatObjects(steps, readTimes)
   const pieces = bindShiftResponses(source, formatted, readTimes, withoutTimes)
@@ -515,6 +515,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   }
   const kept = items.filter(item => !removed.has(item))
   deadlines?.bind(kept)
+  staged.bind(kept)
   fields.bind(kept)
   return bindEventContext(source, kept, readTimes)
 }

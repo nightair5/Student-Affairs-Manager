@@ -16,6 +16,7 @@ const now = '2026-03-08T00:00:00.000Z'
 const days = ['2026-04-08', '2026-04-12']
 const first = { title: '提交报名表', stage: '初赛', day: days[0], clock: '17:00', phrase: '4月8日17点' }
 const next = { title: '提交报名表', stage: '复赛', day: days[1], clock: '18:00', phrase: '4月12日18点' }
+const later = { ...next, day: '2026-04-15', phrase: '4月15日18点' }
 const cases = [
   {
     label: '截止时间跟随阶段动作', title: '校园比赛',
@@ -36,6 +37,16 @@ const cases = [
     label: '普通分句各自跟随日期', title: '手动粘贴消息',
     rawText: '请提交报名表。\n截止日期为4月8日17点。\n请上传论文。\n截止日期为4月12日12点。',
     expected: [{ ...first, stage: '' }, { ...next, title: '上传论文', stage: '', clock: '12:00', phrase: '4月12日12点' }],
+  },
+  {
+    label: '编号阶段标题括号内的截止只管本阶段', title: '校园比赛',
+    rawText: '一、报名阶段（4月8日17点截止）\n提交报名表。\n二、作品提交阶段（4月15日18点截止）\n上传设计稿。',
+    expected: [{ ...first, stage: '报名阶段' }, { ...later, stage: '作品提交阶段', title: '上传设计稿' }],
+  },
+  {
+    label: '方括号阶段后的截止指向各自清单和同名任务', title: '校园比赛',
+    rawText: '【初赛】（截止时间：4月8日17点）\n1. 提交报名表。\n2. 上传介绍视频。\n【复赛】（截止时间：4月15日18点）\n1. 提交报名表。\n2. 上传展示视频。',
+    expected: [first, { ...first, title: '上传介绍视频' }, later, { ...later, title: '上传展示视频' }],
   },
 ]
 
@@ -111,7 +122,8 @@ async function replay(sample: typeof cases[number], reverse: boolean) {
     check(back.timePoints.every(p => p.relatedTaskIds.length > 0 && p.relatedTaskIds.every(id => back.tasks.some(t => t.id === id))), '孤立截止时间')
     const restored = workspaceV8ToLegacyView(back)
     const { stageLabels } = confirmedContext(back)
-    const agenda = buildCalendarAgenda(restored.tasks, restored.events, days, zone)
+    const visible = [...new Set(expected.map(target => target.day))]
+    const agenda = buildCalendarAgenda(restored.tasks, restored.events, visible, zone)
     check(agenda.entries.length === accepted.size, '日历事项数量错误')
     const quotes = (ids: unknown) => back.evidenceRefs.filter(e => Array.isArray(ids)
       && ids.includes(e.legacyData?.recognitionEvidenceId) && e.sourceVersionId === handle.sourceVersionId
