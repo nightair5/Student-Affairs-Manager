@@ -2,6 +2,7 @@ import { suppliesDeliveryTime, windowSubject, windowTitle } from './deliveryWind
 import { canRoute, deliveryAction, deliveryRoute, labeledRoute, type DeliveryChannel } from './deliveryChannel'
 import { stageClauses, type NoticeStage } from './stageClauses'
 import { allMustAttend, roleHeading, selectionSchedule } from './noticeActor'
+import { materialFields } from './materialFields'
 import { deadlineBlocks } from './deadlineBlocks'
 import { actorContext } from './actorContext'
 import { orderedAfter, orderedClauses, prerequisite } from './orderedActions'
@@ -26,6 +27,8 @@ interface Attachment {
   format: string[]
   naming?: string[]
   choice?: boolean
+  fieldQuotes?: string[]
+  channel?: DeliveryChannel | null
 }
 
 export interface ScopedAction extends LocalAction {
@@ -138,7 +141,7 @@ function withoutTimes(text: string, times: LocalTimeMatch[]) {
 
 /** Resolve local scope before allocating graph ids. A condition, a deadline or an
  * attachment can belong to a different clause, but is never a separate task by itself. */
-export function scopeNotice(source: string, referenceTime: Date, zone: string, notes: WithdrawalNote[] = []): ScopedAction[] {
+export function scopeNotice(source: string, referenceTime: Date, zone: string, notes: WithdrawalNote[] = [], unresolved: string[] = []): ScopedAction[] {
   const items: ScopedAction[] = []
   const removed = new Set<ScopedAction>()
   let sentenceAt = 0
@@ -153,12 +156,14 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   let lastStart = 0
   let pendingInterval: { times: LocalTimeMatch[]; start: number } | undefined
   const readTimes = (text: string) => extractLocalTimes(text, referenceTime, zone)
+  const fields = materialFields(attachments, unresolved)
   const deadlines = deadlineBlocks(source, readTimes)
   const staged = stageClauses(clauses(source, readTimes))
   const steps = orderedClauses(staged.pieces, s => withoutTimes(s, readTimes(s)))
   const formatted = bindFormatObjects(steps, readTimes)
   const pieces = bindShiftResponses(source, formatted, readTimes, withoutTimes)
   let lastEnd = -1
+  let previousEnd = 0
   const applyHeading = dailyHeadingScope()
   let resolveActor = actorContext()
   let previousStage: NoticeStage | undefined
@@ -168,6 +173,10 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const stage = staged.at(piece.start)
     const newSection = stage !== previousStage
     previousStage = stage
+    const paragraph = /\n\s*\n/u.test(source.slice(previousEnd, piece.start))
+      || /^\s*(?:另一个通知|另有通知|其他事项|另一条通知|另行通知|注意事项|补充说明)/u.test(piece.text)
+    if (newSection || paragraph) fields.split()
+    previousEnd = piece.end
     if (newSection) {
       resolveActor = actorContext()
       pendingInterval = undefined
@@ -188,7 +197,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     const sameDayAcrossLines = /[\r\n]/u.test(piece.breakBefore) && /同日|当日/u.test(line)
     if (sameDayAcrossLines || (hardBreak && !/同日|当日|次日|第二天/u.test(line))) priorDate = undefined
     if (hardBreak) conditionStart = undefined
-    if (/[\r\n]/u.test(piece.breakBefore) && !bullet || /^(?:另一个通知|另有通知|其他事项|另行通知)/u.test(line)) {
+    if (paragraph || /[\r\n]/u.test(piece.breakBefore) && !bullet) {
       pending = []
       procedure = undefined
     }
@@ -298,6 +307,15 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
         if (note) notes.push(note)
       }
       conditionStart = undefined
+      continue
+    }
+    if (!active.length && !piece.delivery && fields.collect(line, piece.start, piece.end, source, conditionStart)) {
+      conditionStart = undefined
+      continue
+    }
+    if (!active.length && previous && !fields.nearby(previous)
+      && /^(?:另附|须附|需附|附上|(?:格式|命名格式|文件名|命名)[：:])/u.test(line)) {
+      unresolved.push(line)
       continue
     }
     const application = applicationAt(source, piece, text, active, materialList, artifact)
@@ -489,6 +507,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     } else {
       lastStart = start
     }
+    fields.add(item)
     deadlines?.add(piece.start, item)
     items.push(item)
     conditionStart = undefined
@@ -496,5 +515,6 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
   }
   const kept = items.filter(item => !removed.has(item))
   deadlines?.bind(kept)
+  fields.bind(kept)
   return bindEventContext(source, kept, readTimes)
 }

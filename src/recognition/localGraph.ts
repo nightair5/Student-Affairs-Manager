@@ -20,7 +20,8 @@ export function localGraph(input: RecognitionInput) {
   const withdrawals: WithdrawalNote[] = []
   const evidence: RecognitionResult['evidence'] = []
   const ambiguities: RecognitionResult['ambiguities'] = []
-  const { distinct: actions, repeats } = distinctActions(scopeNotice(input.content, input.referenceTime, input.timezone, withdrawals))
+  const unresolved: string[] = []
+  const { distinct: actions, repeats } = distinctActions(scopeNotice(input.content, input.referenceTime, input.timezone, withdrawals, unresolved))
   if (!actions.length && !withdrawals.length) {
     const implicit = implicitRequirements(input.content, input.referenceTime, input.timezone)
     if (implicit) {
@@ -80,11 +81,17 @@ export function localGraph(input: RecognitionInput) {
       message: '“' + action.title + '”的提交渠道有多个选项或尚未明确，请核对原文。', evidenceIds: [...new Set([cite(action.channelReview), ...evidenceIds])],
     })
     const channel = action.channel && action.channel.quote.slice(0, 500).includes(action.channel.name) ? action.channel : undefined
-    const itemMaterials = action.materials.slice(0, Math.min(20, 60 - materials.length)).map((item, index) => ({
-      tempId: 'material-' + (materials.length + index + 1), name: item.name, required: !item.conditional,
-      formatRequirements: [...new Set(item.format)].slice(0, 10), namingRequirements: item.naming ?? [], quantity: null, submissionChannel: channel?.name ?? null,
-      relatedTaskTempIds: [taskId], evidenceIds: [...new Set([cite(item.quote), ...(channel ? [cite(channel.quote)] : [])])], confidence: 0.8, selected: selected && !item.conditional,
-    }))
+    const itemMaterials = action.materials.slice(0, Math.min(20, 60 - materials.length)).map((item, index) => {
+      const destination = item.channel === undefined ? channel : item.channel
+      return {
+        tempId: 'material-' + (materials.length + index + 1), name: item.name, required: !item.conditional,
+        formatRequirements: [...new Set(item.format)].slice(0, 10), namingRequirements: item.naming ?? [],
+        quantity: null, submissionChannel: destination?.name ?? null, relatedTaskTempIds: [taskId],
+        evidenceIds: [...new Set([cite(item.quote), ...(item.fieldQuotes ?? []).map(q => cite(q)),
+          ...(destination ? [cite(destination.quote)] : [])])],
+        confidence: 0.8, selected: selected && !item.conditional,
+      }
+    })
     if (itemMaterials.length < action.materials.length) overflow = true
     materials.push(...itemMaterials)
     const choices = new Set(action.materials.filter(item => item.choice).map(item => item.quote))
@@ -160,6 +167,11 @@ export function localGraph(input: RecognitionInput) {
     if (ambiguities.length >= 30) { overflow = true; break }
     ambiguities.push({ id: 'ambiguity-' + (ambiguities.length + 1), field: '取消说明',
       message: note.message, options: [], evidenceIds: [cite(note.quote)] })
+  }
+  for (const quote of new Set(unresolved)) {
+    if (ambiguities.length >= 30) { overflow = true; break }
+    ambiguities.push({ id: 'ambiguity-' + (ambiguities.length + 1), field: '材料归属',
+      message: '请核对“' + quote.slice(0, 160) + '”对应哪项任务。', options: [], evidenceIds: [cite(quote)] })
   }
   const extra = addExternalTiming(input, { tasks, events, timePoints, evidence, ambiguities }, cite)
   for (const event of events) {

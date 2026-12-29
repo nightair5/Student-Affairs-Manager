@@ -134,6 +134,7 @@ export function buildLocalRecognition(input: RecognitionInput): RecognitionResul
     ...(projectMatch.decision === 'uncertain' ? ['项目归属不确定'] : []),
     ...(timePoints.some(point => point.needsConfirmation) ? ['存在模糊日期或时间'] : []),
     ...(ambiguities.some(item => item.field === '取消说明') ? ['请核对通知中的取消说明'] : []),
+    ...(ambiguities.some(item => item.field === '材料归属') ? ['请核对材料归属'] : []),
     ...venueReasons(ambiguities),
     ...(ambiguities.some(item => item.field === '日程月份') ? ['请核对日程的月份'] : []),
     ...(ambiguities.some(item => item.field === '适用对象') ? ['请核对条件或可选事项'] : []),

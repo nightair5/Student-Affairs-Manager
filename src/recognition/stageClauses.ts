@@ -1,3 +1,4 @@
+import { materialField } from './materialFields'
 import { roleHeading } from './noticeActor'
 
 interface Piece {
@@ -46,7 +47,7 @@ export function stageClauses(source: Piece[]) {
     } else if (current) {
       const blank = /\n\s*\n/u.test(piece.breakBefore)
       const boundary = /[。！？!?\r\n；;]/u.test(piece.breakBefore)
-      const continued = separate && (listItem.test(piece.text)
+      const continued = separate && (listItem.test(piece.text) || materialField(piece.text.trim())
         || /[\r\n]/u.test(piece.breakBefore) && directive.test(piece.text) && !/[：:](?!\d)/u.test(piece.text))
       if (blank || boundary && !first && !continued
         || /^\s*(?:另行通知|其他事项|另一(?:条|个)通知|注意事项|补充说明)[：:]/u.test(piece.text)) current = undefined
