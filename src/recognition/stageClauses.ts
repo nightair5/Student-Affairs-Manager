@@ -23,6 +23,8 @@ function readStage(text: string, hasDeadline = false) {
   if (suffix && !audience && (!name.startsWith('第') || /[年月日点\d]|时间|待定/u.test(detail))) return
   const title = suffix && !audience ? name + suffix : name
   const body = text.slice(match[0].length)
+  // A list number alone must not turn a registrant or prerequisite into a heading.
+  if (ordinal && !bracket && !suffix && !colon && name === '报名' && /^(?:者|(?:成功)?(?:之)?后)/u.test(body)) return
   const marked = ordinal || bracket || colon || /阶段|环节/u.test(name)
   if (!body && !marked && !(hasDeadline && /赛$/u.test(name))) return
   // A date-only “报名：4月5日截止” is a real registration deadline.

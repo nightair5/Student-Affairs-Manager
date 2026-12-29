@@ -7,14 +7,26 @@ interface Scope extends NoticeActor {
 }
 
 type Origin = { role: NoticeActor['role']; quote: string }
-const marker = /^(?:[-*•]|\d+[、.]|[（(]\d+[）)])\s*/u
+const marker = /^(?:[-*•●▪◦①-⑳]|[一二三四五六七八九十\d０-９]{1,3}[、.．）)]|[（(][一二三四五六七八九十\d０-９]{1,3}[）)])/u
+// Distinguish the level of a marked heading from its own numbered children.
+function level(line: string) {
+  const token = marker.exec(line)?.[0]
+  return token?.normalize('NFKC').replace(/[一二三四五六七八九十]+/u, '中').replace(/\d+/u, '#').replace(/[、.]/u, '.')
+}
 const boundary = /[。！？!?；;\r\n]/u
+
+// Only inspect a prefix present in both the original clause and parser input.
+// Never rewrite the source, remove an interior number or strip a second prefix.
+export function audienceText(text: string, line = text) {
+  const prefix = marker.exec(line)?.[0]
+  return prefix && text.startsWith(prefix) ? text.slice(prefix.length).trimStart() : text
+}
 
 // A bare second staff action needs a conjunction or a clear administrative
 // handoff. A new directive to the reader should never be swallowed.
 function staffContinuation(separator: string, text: string) {
   if (/^(?:并)?(?:请|务必|记得|麻烦|大家|各位|同学)/u.test(text)) return false
-  return /并/u.test(separator) || /^(?:并|随后|统一|再)/u.test(text)
+  return /并/u.test(separator) || /^(?:并|随后|统一|再|负责)/u.test(text)
     || /^(?:于|在|之前|前)*(?:提交|上传|发送|公布|公示|汇总|整理).{0,14}(?:汇总表|名单|评审记录|通知|评语表)$/u.test(text)
 }
 
@@ -22,28 +34,38 @@ function staffContinuation(separator: string, text: string) {
  * only within a sentence. Preserve its own quote instead of joining previous
  * tasks, materials and dates to every new item in the same list. */
 export function actorContext() {
-  let heading: Origin | undefined
+  let heading: (Origin & { level?: string; plain?: boolean }) | undefined
   let prior: Origin | undefined
   return (text: string, line: string, separator: string, bullet: boolean): Scope => {
     const newline = /[\r\n]/u.test(separator)
-    const role = roleHeading(line)
+    const headingText = audienceText(line)
+    const entry = bullet || headingText !== line
+    const newTopic = /^(?:另一(?:条|个)通知|其他事项|另有通知)/u.test(headingText)
+    const markerLevel = entry ? level(line) : undefined
+    const plainLine = !entry && !!heading?.plain && newline
+    if (newTopic || markerLevel && markerLevel === heading?.level
+      || newline && (!entry && !plainLine || /\n\s*\n/u.test(separator))) heading = undefined
+    if (heading && !plainLine) heading.plain = false
+    const role = roleHeading(headingText)
     if (role) {
-      heading = { role, quote: line }
-      prior = heading
+      prior = { role, quote: line }
+      // "1. 入围团队，..." introduces this item, not the next numbered one.
+      if (/[：:]$/u.test(line)) heading = { ...prior, level: markerLevel, plain: true }
+      else if (!entry) heading = prior
       return { role, text, heading: true, reset: true }
     }
-    const split = boundary.test(separator)
+    const split = entry || boundary.test(separator)
     if (split) prior = undefined
-    if (newline && (!bullet || /\n\s*\n/u.test(separator))) heading = undefined
-    const base = bullet && newline ? heading : prior
-    const actor = noticeActor(bullet ? text.replace(marker, '') : text)
+    const base = (entry || plainLine) && newline ? heading : prior
+    const actor = noticeActor(audienceText(text, line))
     if (actor.role !== 'unspecified') {
+      if (plainLine) heading = undefined
       prior = { role: actor.role, quote: actor.mention && line.includes(actor.mention) ? actor.mention : line }
       return { ...actor, reset: split || actor.role === 'students' || !!base }
     }
-    const listed = !!heading && bullet && newline
+    const listed = !!heading && (entry || plainLine) && newline
     const adjacent = /^[，,]\s*$/u.test(separator) || /并/u.test(separator)
-    if (base && (listed || adjacent) && !/^(?:另一(?:条|个)通知|其他事项|另有通知)/u.test(text)
+    if (base && (listed || adjacent) && !newTopic
       && (listed || base.role !== 'staff' || staffContinuation(separator, text))) {
       prior = base
       return { role: base.role, roleQuote: base.quote, text, reset: split }

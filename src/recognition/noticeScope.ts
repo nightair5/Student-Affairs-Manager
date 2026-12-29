@@ -4,7 +4,7 @@ import { stageClauses, type NoticeStage } from './stageClauses'
 import { allMustAttend, roleHeading, selectionSchedule } from './noticeActor'
 import { materialFields } from './materialFields'
 import { deadlineBlocks } from './deadlineBlocks'
-import { actorContext } from './actorContext'
+import { actorContext, audienceText } from './actorContext'
 import { orderedAfter, orderedClauses, prerequisite } from './orderedActions'
 import { withdrawal, type WithdrawalNote } from './withdrawn'
 import { dailyHeadingScope } from './uncertainFacts'
@@ -256,7 +256,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     text = text.replace(/^(?:报名|提交|申请|答辩)(?:之)?前(?=请|须|应|需|先|务必)/u, '')
     const availability = /^(?:提交|填写|上传).{1,40}后(?:即|就)?可(?:以)?(?:查看|查询).{0,16}(?:进度|结果|状态)$/u.test(text)
     if (availability) text = text.slice(0, text.lastIndexOf('后'))
-    const gate = prerequisite(text)
+    const gate = prerequisite(audienceText(text, line))
     if (gate !== undefined) {
       conditionStart = piece.start
       if (!gate) { priorDate = undefined; continue }
@@ -266,7 +266,7 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     if (actor.reset && conditionStart !== piece.start) conditionStart = undefined
     text = actor.text
     const status = submissionAudience(text)
-    const inherited = /^[，,]\s*$/u.test(piece.breakBefore) ? pendingStatus : undefined
+    const inherited = !actor.reset && /^[，,]\s*$/u.test(piece.breakBefore) ? pendingStatus : undefined
     pendingStatus = undefined
     if (actor.heading || actor.role === 'staff' || completedStatement(text)) {
       // A reported date cannot anchor a later, otherwise undated clock.
