@@ -597,11 +597,12 @@ export function scopeNotice(source: string, referenceTime: Date, zone: string, n
     // Identify the omitted object from the original step. Only the corrected
     // date is active. Check its order against the prerequisite after binding.
     const revised = previousDates.length && piece.subjectText && allTimes[0]?.hasDate && !provisional
+    const handoff = route.review && text === route.text && active.length === 1 ? route.handoff : undefined
     const form = previous && (printed || endingFill.test(previous.verb)) && !conditional && !optional
-      && !actor.reset && !inline && !route.review && (!previousDates.length || revised)
+      && !actor.reset && !inline && (!route.review || handoff) && (!previousDates.length || revised)
       && !/[？?]/u.test(source.charAt(piece.end)) && lastEnd === piece.start - piece.breakBefore.length
       && (neighbor || printed || ((joined && !linked) || ordered) && !removed.has(previous)) && piece.end - lastStart <= 450
-      && formHandoff(previous, text, piece.breakBefore, revised ? [allTimes[0]] : active, body, printed, channel?.name)
+      && formHandoff(previous, handoff || text, piece.breakBefore, revised ? [allTimes[0]] : active, body, printed, channel?.name)
     if (form && form.shared && previous) {
       Object.assign(previous, completedForm(form.action.verb, form.action.object, previous.verb))
       if (channel) previous.channel = channel

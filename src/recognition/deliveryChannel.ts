@@ -12,7 +12,7 @@ const alternative = new RegExp('^(?:在|通过)?(.{2,36}?)' + routeVerb.source, 
 const beforeVerb = new RegExp(/(?:通过|在|登录)((?:(?!通过|在|登录|\d{1,2}月|\d{1,2}日).){2,48}?)(?:中|上|里|内)??/.source
   + '(?=\\s*' + routeVerb.source + ')', 'u')
 const requestedReply = /(?:回复|确认(?!表|书|单)|核对|告知|说明是否|答复)/u
-const routeEnd = /(?:系统|网站|平台|邮箱|小程序|网盘|客户端|办公室|教务处|服务中心|窗口|前台|(?:楼|中心|处|办公室|大厅|馆|室)[A-Za-z]?\d{1,4}(?:室|号|窗口)?)$/u
+const routeEnd = /(?:系统|网站|平台|邮箱|小程序|网盘|客户端|办公室|教务处|服务中心|窗口|前台|院办|系办|学工办|教务办|[校院系]团委|^[A-Za-z]\d{2,4}(?:室)?|(?:楼|中心|处|办公室|大厅|馆|室)[A-Za-z]?\d{1,4}(?:室|号|窗口)?)$/u
 const compact = (s: string) => s.replace(/\s+/gu, '')
 
 export interface DeliveryChannel {
@@ -56,13 +56,30 @@ export function deliveryRoute(line: string, text: string) {
       const body = /^(?:通过|在)/u.test(a[0]) && b
         ? base + compact(right).replace(/^(?:在|通过)?/u, '').slice(compact(b[1]).length)
         : followingObject.test(base) ? base : first
-      return { text: body, review: true }
+      // “交到甲或乙” still gives a definite action even when neither
+      // destination should be selected. A different verb after 或 may not.
+      const handoff = !b && /^(?:到|至)/u.test(a[0]) ? base : undefined
+      return { text: body, review: true, handoff }
     }
   }
   const prefix = beforeVerb.exec(line)
   const before = prefix && destination(prefix[1])
   const suffix = /(?:至|到)\s*([^至到，,。；;]{2,48})$/u.exec(line)
   const after = suffix && destination(suffix[1])
+  if (!before && !suffix) {
+    // In “把表交回院办” the place follows the verb without 到/至.
+    // Only strip a complete known route, never a document before a route.
+    const returned = /交回\s*([^至到，,。；;]{2,48})$/u.exec(line)
+    const place = returned && destination(returned[1])
+    if (place && text.endsWith('交回' + compact(place))) {
+      return { text: text.slice(0, -compact(place).length), name: place }
+    }
+  }
+  if (!before && suffix && /^(?:指定地点|指定地址|指定位置)$/u.test(compact(suffix[1]))
+    && text.endsWith(compact(suffix[0]))) {
+    const handoff = text.slice(0, -compact(suffix[0]).length)
+    if (/(?:交|提交|交回|递交|报送|上交)$/u.test(handoff)) return { text, review: true, handoff }
+  }
   if (before && after || !before && !after) return { text }
   if (before && prefix) return { text: text.replace(compact(prefix[0]), ''), name: before }
   if (!after || !suffix || !/(?:交|上传|发送|报送|递交|发|传)/u.test(line.slice(0, suffix.index))) return { text }

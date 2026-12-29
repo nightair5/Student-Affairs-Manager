@@ -31,7 +31,7 @@ function handoffClock(first: LocalTimeMatch | undefined, later: LocalTimeMatch |
 
 // A destination can make an actor look like the document in “由班长交到…”.
 export function delegatedHandIn(text: string) {
-  const match = /^(?:请|于|在|之?前)*由(.{2,12}?)(?:负责|统一|请|于|在|之?前)*(?:提交|上交|递交|交|上传|报送)(?:至|到)/u.exec(text)
+  const match = /^(?:请|于|在|之?前)*由(.{2,12}?)(?:负责|统一|请|于|在|之?前)*(?:(?:提交|上交|递交|交|上传|报送)(?:至|到)|交回)/u.exec(text)
   return !!match && (match[1] === '班长' || roleHeading(match[1]) === 'staff')
 }
 
@@ -139,9 +139,10 @@ export function formHandoff(first: ScopedAction, text: string, join: string, tim
   const predicate = tail.replace(/^并(?:且|同时)?/u, '').replace(stepPrefix, '')
   const statement = clock?.rawText.startsWith('当天') ? predicate.replace(/^当天(?:之?前)?/u, '') : predicate
   const print = !channel && !printed && (statement === '打印' || statement === '打印' + first.object)
-  const match = startingDelivery.exec(statement)
-  if (!print && (!match || match[2] && match[2] !== first.object)) return
-  const verb = match?.[1] ?? '打印'
+  const moved = /^[把将]/u.test(statement) && statement.slice(1).startsWith(first.object)
+  const match = startingDelivery.exec(moved ? statement.slice(first.object.length + 1) : statement)
+  if (!print && (!match || match[2] && (moved || match[2] !== first.object))) return
+  const verb = moved && channel && match?.[1] === '交' ? '提交' : match?.[1] ?? '打印'
   // Printing cannot share a delivery predicate or a guessed time. Its
   // deadline must be later than filling and earlier than the hand-in.
   if (!pendingYear && (print || printed) && (!a?.normalizedValue || !b?.normalizedValue || a.normalizedValue >= b.normalizedValue
