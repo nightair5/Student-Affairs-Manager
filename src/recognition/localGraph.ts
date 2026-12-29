@@ -55,6 +55,7 @@ export function localGraph(input: RecognitionInput) {
     const optionalDelivery = action.optional && (canRoute(action) || action.verb === '填写')
     const deliveryReview = typeof action.reviewWithdrawal === 'object' && action.reviewWithdrawal
     const evidenceIds = [cite(action.quote)]
+    if (action.contextQuote) evidenceIds.push(cite(action.contextQuote))
     if (deliveryReview && deliveryReview.deliveryQuote !== action.quote) evidenceIds.push(cite(deliveryReview.deliveryQuote))
     if (action.stage) {
       evidenceIds.push(cite(action.stage.title, 'milestone'))

@@ -1,4 +1,5 @@
 import { deliveryRoute } from './deliveryChannel'
+import { bindMediumRoutes } from './mediumRoutes'
 import { materialName, splitMaterials } from './materialGroups'
 import { materialField } from './materialFields'
 import { formattedDeadline, formattedFile, materialDeadline } from './materialDeadline'
@@ -105,7 +106,8 @@ export function groupedDeadlines(source: string, documentName: RegExp, notes: Wi
       owner.materials.forEach((file, i) => { file.channel = matched[i] })
       routes.forEach(route => details.add(route))
     }
-    return items.filter(item => !details.has(item))
+    return bindMediumRoutes(source, items.filter(item => !details.has(item)), notes,
+      item => plainDelivery(item) && requestedFiles(item))
   }
 
   let expanded = 0

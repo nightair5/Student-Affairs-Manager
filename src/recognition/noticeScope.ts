@@ -47,6 +47,7 @@ export interface ScopedAction extends LocalAction {
   quote: string
   conditional: boolean
   roleQuote?: string
+  contextQuote?: string
   stage?: NoticeStage
   optional: boolean
   times: (LocalTimeMatch & { proposed?: boolean })[]
