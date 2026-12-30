@@ -10,7 +10,7 @@
 
 ```powershell
 $o='http://127.0.0.1:18943'
-node scripts/run-recognition-e2.mjs --provider=deepseek-production --dataset=generalization --label=example-new-batch --origin=$o --endpoint=$o/api/deepseek --expected-prompt=recognition-2.6.0 --transport=fetch --limit=3 --resume=true
+node scripts/run-recognition-e2.mjs --provider=deepseek-production --dataset=generalization --label=example-new-batch --origin=$o --endpoint=$o/api/deepseek --expected-prompt=recognition-2.6.1 --transport=fetch --limit=3 --resume=true
 ```
 
 小批次仅验证连通与开发问题。完整候选使用新标签，先评估 108 条开发集，再依次评估 110 条 Golden 与已暴露的 40 条 Holdout。每组必须通过 gates.ts 中的全部 13 项门槛，开发额外要求任务精确率和召回率各至少 85%、时间至少 80%、事件至少 88%、重大修改率至多 30%。历史已暴露集仅作回归，禁止反向调参。任何未通过都须记录并停止依赖它的后续环节。
@@ -32,3 +32,7 @@ node scripts/run-recognition-e2.mjs --provider=deepseek-production --dataset=gen
 本次迭代只使用已公开的 Development，不读新盲测、不按暴露集调参。新增运行模块 cloudflare/action-predicate.mjs 也必须随发行包一起校验并部署。动作规范化只对已引用的局部原句生效，原题目、条件与原文保留。两个不同动作有各自独立宾语且无依赖和时间冲突时才能拆开。涉及范围不明或由程序拆出的建议不默认选择。对“出示并交件”和“同一动作提交多个文件”做分别测试。举办方评审的时间不能当成学生的交付截止。遇到同一任务的明确改期保留旧时间以供对照，不让用户默认带入已作废时间。
 
 校验器 2.2.0 将每个独立的未决时间与对应引文和提问匹配，地点或渠道问题不能代替日期问题。本机同一无月份标题下的多条时刻仍只问一次月份。修复器 1.2.0 拒绝无依据的新增内容，修复仅限已被标出的问题，最多一次。提示词更清楚地区分活动、核验、申请和材料，提醒单独标注未确定基准和依赖它的期限。开发运行结束前不修改该批的候选。同一版本的离线回放只用于检查规则，不计入真实 API 成绩。第三方标注及盲测资料在候选通过后才能接入。
+
+## 2.6.1 格式回归
+
+2.6.0 在开发集的第 9、10 条连续两次触发 OUTPUT_JSON，两次都有上游回执。该批次已停止，不能用前八条代替整体成绩。版本 2.6.1 保留 2.0 数据结构，增加无业务真值的合法多阶段 JSON 层级示意，并区分相对期限与另行举办的活动。禁止替换旧批次记录、猜测填补损坏的 JSON 或重试刷新分数。先用四条同类开发用例独立检查格式，再决定是否运行完整开发集。定向结果一律不作放行依据。

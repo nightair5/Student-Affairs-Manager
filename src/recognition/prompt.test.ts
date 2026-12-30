@@ -11,7 +11,7 @@ describe('Recognition 2.6 modular prompt contract', () => {
   it('keeps schema and model fixed while advancing only the prompt version', () => {
     expect(RECOGNITION_SCHEMA_VERSION).toBe('2.0')
     expect(RECOGNITION_MODEL_NAME).toBe('deepseek-v4-flash')
-    expect(RECOGNITION_PROMPT_VERSION).toBe('recognition-2.6.0')
+    expect(RECOGNITION_PROMPT_VERSION).toBe('recognition-2.6.1')
   })
 
   it('composes eight unique, auditable prompt modules', () => {
@@ -41,6 +41,16 @@ describe('Recognition 2.6 modular prompt contract', () => {
     expect(recognitionSystemPrompt).toContain('不能合写为一个问题')
     expect(recognitionSystemPrompt).toContain('旧新两个时间 ID')
     expect(recognitionSystemPrompt).toContain('不能仅因没有提及')
+  })
+
+  it('embeds a valid two-stage JSON outline without treating events as tasks', () => {
+    const example = recognitionSystemPrompt.match(/禁止照抄示意内容）：(.+?)。优先使用扁平列表/u)?.[1]
+    expect(example).toBeTruthy()
+    expect(JSON.parse(example!)).toMatchObject({
+      milestones: [{ tasks: [{ tempId: 'task-a' }], workPackages: [] }, { tasks: [], workPackages: [] }],
+      standaloneTasks: [],
+    })
+    expect(recognitionSystemPrompt).toContain('只给动作建立相对截止')
   })
 
   it('requires honest ambiguity instead of false time precision', () => {
