@@ -5,7 +5,7 @@ import path from 'node:path'
 import test, { after, before } from 'node:test'
 import { createServer } from 'vite'
 import { createWorker } from '../cloudflare/worker.mjs'
-import { checkExecution, checkPreview, openBatch, parsePreviewArgs, qualityDecision, runPreviewCase, versions } from './swas-eval.mjs'
+import { checkExecution, checkPreview, openBatch, parsePreviewArgs, qualityDecision, runPreviewCase, stopReason, versions } from './swas-eval.mjs'
 
 // No server listener, model access, authenticated environment, or benchmark cases.
 const revision = 'a'.repeat(40)
@@ -15,7 +15,9 @@ const args = [
   '--origin=' + origin, '--endpoint=' + origin + '/api/deepseek', '--expected-prompt=' + versions.promptVersion,
 ]
 const config = parsePreviewArgs(args, {})
-const preview = { ...versions, configured: true, preview: true, revision }
+const budget = { calls: 1, settledCalls: 1, inputTokens: 10, outputTokens: 3, settledMicroCny: 44, reservedMicroCny: 0, paused: false, canDispatch: true }
+const settledBudget = { ...budget, calls: 2, settledCalls: 2, inputTokens: 27, outputTokens: 11, settledMicroCny: 142 }
+const preview = { ...versions, configured: true, preview: true, extractionOnly: true, revision, budget }
 const fixture = {
   id: 'synthetic-only', group: 'information_only', sourceType: 'text', sourceTitle: '测试',
   rawText: '展厅照明维护已完成，无需操作。', referenceTime: '2026-12-30T09:00:00+08:00', timezone: 'Asia/Shanghai',
@@ -64,7 +66,8 @@ test('requires a bounded explicit loopback run, rejects unsafe defaults, redirec
 
 test('checks isolation, configuration and exact revision before dispatch', async () => {
   for (const delta of [{ preview: false }, { configured: false }, { revision: 'changed' }, { model: 'other' },
-    { promptVersion: 'older' }, { pipelineVersion: 'older' }]) {
+    { promptVersion: 'older' }, { pipelineVersion: 'older' }, { extractionOnly: false }, { budget: null },
+    { budget: { ...budget, paused: true } }, { budget: { ...budget, settledCalls: 0 } }]) {
     await assert.rejects(checkPreview(config, revision, async () => Response.json({ ...preview, ...delta })))
   }
   await checkPreview(config, revision, async (url, opts) => {
@@ -117,6 +120,65 @@ test('reports transport and semantic failure independently and never retries a r
   }
 })
 
+async function invalidCase({ options = config, status = 502, error = 'INVALID_AI_RESPONSE', diagnostic = 'OUTPUT_JSON',
+  state = { ...preview, budget: settledBudget }, audit = { revision, before: budget }, sample = fixture } = {}) {
+  const requests = []
+  const item = await runPreviewCase(options, sample, scoring, async (url, opts) => {
+    requests.push([opts.method, url])
+    if (opts.method === 'GET') return Response.json(state)
+    return Response.json({ error, diagnostic, requestId: 'test-123', message: 'do not retain this' }, { status })
+  }, audit)
+  return { item, requests }
+}
+
+test('one settled development 502 is retained as a severe failure with no extract retry', async () => {
+  const { item, requests } = await invalidCase()
+  assert.deepEqual(requests, [['POST', config.endpoint + '/extract'], ['GET', config.endpoint + '/status']])
+  assert.equal(item.status, 'invalid_output')
+  assert.equal(item.invalidResponse.diagnostic, 'OUTPUT_JSON')
+  assert.equal(item.invalidResponse.requestId, 'test-123')
+  assert.equal(JSON.stringify(item).includes('do not retain this'), false)
+  assert.deepEqual(item.invalidResponse.delta, { calls: 1, input: 17, output: 8, upperBoundMicroCny: 98 })
+  assert.equal(item.execution, null)
+  assert.equal(item.tokenUsage, null)
+  const metrics = scoring.aggregateRecognitionMetrics(config.provider, [item])
+  assert.equal(metrics.sampleCount, 1)
+  assert.equal(metrics.completedCount, 0)
+  assert.equal(metrics.invalidOutputRate, 1)
+  assert.equal(metrics.requestFailureRate, 0)
+  assert.equal(metrics.severeErrorRate, 1)
+  assert.equal(metrics.majorCorrectionRate, 1)
+  assert.equal(metrics.tokenUsage, null)
+  assert.equal(stopReason(config.dataset, [item], revision), null)
+  assert.equal(stopReason(config.dataset, [item, { status: 'ok' }, item], revision), null)
+  assert.equal(stopReason(config.dataset, [item, item], revision), 'CONSECUTIVE_INVALID_OUTPUT')
+  assert.ok(stopReason(config.dataset, [item], 'b'.repeat(40)))
+  assert.ok(stopReason('golden', [item], revision))
+  assert.ok(stopReason('holdout', [item], revision))
+  item.invalidResponse.delta.input++
+  assert.ok(stopReason(config.dataset, [item], revision))
+})
+
+test('unsettled, ambiguous, conflicting and non-development failures remain terminal', async () => {
+  for (const change of [{ paused: true }, { canDispatch: false }, { reservedMicroCny: 1 }, { settledCalls: 1 },
+    { calls: 3, settledCalls: 3 }, { inputTokens: 10, settledMicroCny: 108 }, { outputTokens: 3, settledMicroCny: 78 },
+    { settledMicroCny: 141 }, { calls: 1, settledCalls: 1 }]) {
+    const { item } = await invalidCase({ state: { ...preview, budget: { ...settledBudget, ...change } } })
+    assert.ok(stopReason(config.dataset, [item], revision))
+  }
+  for (const change of [{ status: 503 }, { error: 'INVALID_AI_OUTPUT' }, { error: 'RATE_LIMITED' },
+    { options: { ...config, dataset: 'golden' } }, { options: { ...config, dataset: 'holdout' } }]) {
+    const { item, requests } = await invalidCase(change)
+    assert.equal(requests.length, 1)
+    assert.ok(stopReason(config.dataset, [item], revision))
+  }
+  for (const change of [{ revision: 'old' }, { pipelineVersion: 'old' }, { promptVersion: 'old' }, { model: 'other' }]) {
+    const { item } = await invalidCase({ state: { ...preview, ...change, budget: settledBudget } })
+    assert.ok(stopReason(config.dataset, [item], revision))
+  }
+  assert.equal((await invalidCase({ diagnostic: 'do not record' })).item.invalidResponse.diagnostic, null)
+})
+
 test('full E2 and G8 are conjunctive, smoke tests, interrupted runs and fallback cannot yield approval', () => {
   const metrics = Object.fromEntries(Object.entries(thresholds).map(([key, { direction }]) => [key, direction === 'min' ? 1 : 0]))
   Object.assign(metrics, { provider: config.provider, sampleCount: 108 })
@@ -134,7 +196,7 @@ test('full E2 and G8 are conjunctive, smoke tests, interrupted runs and fallback
   assert.equal(gate({}, true, true).passed, false)
 })
 
-test('per-request claims prevent accidental replays and resume rejects changed candidates or damaged checkpoints', async t => {
+async function tempRoot(t) {
   const parent = await realpath(tmpdir())
   const root = await mkdtemp(path.join(parent, 'swas-eval-test-'))
   t.after(async () => {
@@ -142,6 +204,34 @@ test('per-request claims prevent accidental replays and resume rejects changed c
     assert.ok(path.basename(root).startsWith('swas-eval-test-'))
     await rm(root, { recursive: true })
   })
+  return root
+}
+
+test('resume preserves the start interval, skips the recorded failure and blocks two consecutive failures', async t => {
+  const root = await tempRoot(t)
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-30T00:00:00Z') })
+  const cases = [fixture, { ...fixture, id: 'second' }, { ...fixture, id: 'third' }]
+  const resume = () => openBatch({ ...config, resume: true, limit: 3 }, { revision }, { version: 'test' }, cases, root)
+  const state = await resume()
+  const audit = await state.claim(0, async () => budget)
+  await assert.rejects(state.claim(0, async () => budget), /Blocked/)
+  t.mock.timers.tick(7999)
+  await state.save((await invalidCase({ audit })).item)
+  const next = await resume()
+  assert.equal(next.results[0].status, 'invalid_output')
+  await assert.rejects(next.claim(0, async () => budget), /Blocked/)
+  t.mock.timers.tick(1)
+  const nextAudit = await next.claim(1, async () => settledBudget)
+  const stateAfter = { ...preview, budget: { ...budget, calls: 3, settledCalls: 3, inputTokens: 44, outputTokens: 19, settledMicroCny: 240 } }
+  await next.save((await invalidCase({ audit: nextAudit, sample: cases[1], state: stateAfter })).item)
+  assert.equal(Date.parse(next.results[1].dispatchedAt) - Date.parse(next.results[0].dispatchedAt), 8000)
+  const stopped = await resume()
+  assert.equal(stopReason(config.dataset, stopped.results, revision), 'CONSECUTIVE_INVALID_OUTPUT')
+  await assert.rejects(stopped.claim(2, async () => stateAfter.budget), /Blocked/)
+})
+
+test('per-request claims prevent accidental replays and resume rejects changed candidates or damaged checkpoints', async t => {
+  const root = await tempRoot(t)
   const resume = (options = {}, sha = revision, sample = fixture) =>
     openBatch({ ...config, resume: true, ...options }, { revision: sha }, { version: 'test' }, [sample], root)
   const state = await resume()

@@ -10,7 +10,7 @@ export const recognitionPromptModules: readonly RecognitionPromptModule[] = Obje
   },
   {
     id: 'output-contract',
-    content: `只输出一个符合 RecognitionResult 2.0 的严格 JSON 对象，不得输出 Markdown、前言、注释或未声明字段。schemaVersion 固定为 "2.0"，promptVersion 固定为 "recognition-2.5.0"，modelName 固定为 "deepseek-v4-flash"。顶层字段必须且只能是 schemaVersion,promptVersion,modelName,createdAt,sourceSummary,projectMatch,projectSuggestion,milestones,standaloneTasks,materials,timePoints,events,evidence,conflicts,ambiguities,ignoredContent,quality，所有数组即使为空也必须输出。
+    content: `只输出一个符合 RecognitionResult 2.0 的严格 JSON 对象，不得输出 Markdown、前言、注释或未声明字段。用紧凑 JSON，首字段必须是字符串 "schemaVersion":"2.0"，不得输出数值版本或包裹外层。字符串内的引号用中文引号或正确转义。重复引用同一证据 ID，勿重复长段正文。schemaVersion 固定为 "2.0"，promptVersion 固定为 "recognition-2.5.1"，modelName 固定为 "deepseek-v4-flash"。顶层字段必须且只能是 schemaVersion,promptVersion,modelName,createdAt,sourceSummary,projectMatch,projectSuggestion,milestones,standaloneTasks,materials,timePoints,events,evidence,conflicts,ambiguities,ignoredContent,quality，所有数组即使为空也必须输出。
 字段形状必须严格使用以下名字，禁止自创别名：sourceSummary={title,sourceType,notificationType,summary,requiresAction,actionReason}；projectMatch={decision,matchedProjectId,suggestedProjectTitle,confidence,reasons}；projectSuggestion 为 null 或 {title,category,objective,description}，其中每个字段都是 {value,evidenceIds,confidence,inferenceLevel}，不能直接写字符串。
 Milestone={tempId,title,objective,order,evidenceIds,workPackages,tasks}；WorkPackage={tempId,title,objective,order,evidenceIds,tasks}；Task={tempId,parentTempId,hierarchyType,title,actionVerb,actionObject,description,completionCriteria,estimatedMinutes,statusSuggestion,prioritySuggestion,dependencyTempIds,materialTempIds,timePointTempIds,evidenceIds,confidence,inferenceLevel,userConfirmationRequired}。所有明确动作必须恰好进入一次 standaloneTasks、Milestone.tasks 或 WorkPackage.tasks；禁止用顶层 tasks 替代 standaloneTasks，禁止只输出 Material/TimePoint 而遗漏对应明确动作。
 Material={tempId,name,required,formatRequirements,namingRequirements,quantity,submissionChannel,relatedTaskTempIds,evidenceIds,confidence}；TimePoint={tempId,type,rawText,normalizedValue,timezone,isAllDay,precision,needsConfirmation,relatedTaskTempIds,relatedMaterialTempIds,evidenceIds,confidence}；Event={tempId,title,description,startTimePointTempId,endTimePointTempId,location,evidenceIds,confidence,inferenceLevel}。
@@ -19,7 +19,7 @@ Evidence={id,sourceId,quotedText,field,extractionMethod,confidence}；Conflict={
   },
   {
     id: 'facts-first',
-    content: `先在内部完成事实清单，再做结构规划；不要输出中间清单，也不要因为先决定了任务层级而遗漏事实。事实清单逐段覆盖：涉及主体；明确或被动表达的义务/动作及对象；需准备、获取、填写、制作、携带、提交或核验的对象及其用途；每个时间表达及其业务角色；发生型事件；条件、适用范围、渠道、格式与约束；冲突、模糊和逐字证据。完成后执行一次完整性核对：每个事实只进入合适的 Task、Material、TimePoint、Event、Ambiguity 或 IgnoredContent，不重复、不凭常识补齐。最后才组织 Project、Milestone、WorkPackage 和关联关系。按能否分别完成区分动作。读完文献并写问题、携带实物并现场说明、签到与实际值班等如果分别明确要求，应逐一保留。被动收件、表格省略谓语时，从列名和重复结构恢复动作。保持原文动词和完整具体对象，不用宽泛的“完成事项”。正文要求随身带、出示、填写或产出的东西都列为材料，单纯阅读的书目不是交付物。不新增自行推测的前置步骤。Simple/Medium 仍在单次调用内完成此流程。`,
+    content: `先在内部完成事实清单，再做结构规划；不要输出中间清单，也不要因为先决定了任务层级而遗漏事实。事实清单逐段覆盖：涉及主体；明确或被动表达的义务/动作及对象；需准备、获取、填写、制作、携带、提交或核验的对象及其用途；每个时间表达及其业务角色；发生型事件；条件、适用范围、渠道、格式与约束；冲突、模糊和逐字证据。完成后执行一次完整性核对：每个事实只进入合适的 Task、Material、TimePoint、Event、Ambiguity 或 IgnoredContent，不重复、不凭常识补齐。最后才组织 Project、Milestone、WorkPackage 和关联关系。按能否分别完成区分动作。读完文献并写问题、携带实物并现场说明、签到与实际值班等如果分别明确要求，应逐一保留。被动收件、表格省略谓语时，从列名和重复结构恢复动作。“完成某项动作”用具体动作作 actionVerb，将作用对象写入 actionObject，保留原有限定。保持原文动词和完整具体对象，不用宽泛的“完成事项”。正文要求随身带、出示、填写或产出的东西都列为材料，单纯阅读的书目不是交付物。不新增自行推测的前置步骤。Simple/Medium 仍在单次调用内完成此流程。`,
   },
   {
     id: 'time',
@@ -35,7 +35,7 @@ Evidence={id,sourceId,quotedText,field,extractionMethod,confidence}；Conflict={
   },
   {
     id: 'evidence-ambiguity',
-    content: `证据与不确定性规则：每个 Project 字段、Milestone、Task/Subtask、Material、TimePoint、Event 和 Ambiguity 都必须引用 evidenceIds。每条 evidence 的 quotedText/quote 必须是来源正文中连续、逐字存在的片段，sourceId 固定 pending-source，extractionMethod 固定 ai；禁止用改写摘要冒充证据。原文没有直接证据的建议必须 inferenceLevel=optional_suggestion、userConfirmationRequired=true，且不得默认选择。对条件适用、主体不明、时间模糊、OCR 疑似错误、新旧时间冲突、项目归属不确定等情况必须建立 ambiguity/conflict，不得静默猜测或覆盖。每个未决事实单独占一项 ambiguity，field 写具体问题，如适用对象、参加意愿、提交方式、地点或原截止时间。message 保留原文限定短语并说明要核对的内容。条件是“仅……”“通过后”“如有意愿”等，即使读懂条件，也不能视为用户已经满足。活动参加意愿、资格和附带动作分别判断。对调整与取消保留原始依据，旧事项不得默认勾选。证据要逐字覆盖整个关键分句，包含限定、动作、完整对象和时间。`,
+    content: `证据与不确定性规则：每个 Project 字段、Milestone、Task/Subtask、Material、TimePoint、Event 和 Ambiguity 都必须引用 evidenceIds。每条 evidence 的 quotedText/quote 必须是来源正文中连续、逐字存在的片段，sourceId 固定 pending-source，extractionMethod 固定 ai；禁止用改写摘要冒充证据。原文没有直接证据的建议必须 inferenceLevel=optional_suggestion、userConfirmationRequired=true，且不得默认选择。对条件适用、主体不明、时间模糊、OCR 疑似错误、新旧时间冲突、项目归属不确定等情况必须建立 ambiguity/conflict，不得静默猜测或覆盖。每个未决事实单独占一项 ambiguity，field 写具体问题，如适用对象、参加意愿、提交方式、地点或原截止时间。message 保留原文限定短语并说明要核对的内容。条件是“仅……”“通过后”“如有意愿”等，即使读懂条件，也不能视为用户已经满足。活动参加意愿、资格和附带动作分别判断。对调整与取消保留原始依据，旧事项不得默认勾选。若同一事项的主题与后面的要求分开出现，分别逐字引用主题和要求，不能只引用时间或代词。证据要逐字覆盖整个关键分句，包含限定、动作、完整对象和时间。`,
   },
   {
     id: 'quality',

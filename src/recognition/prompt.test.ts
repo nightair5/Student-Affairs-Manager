@@ -11,7 +11,7 @@ describe('Recognition 2.5 modular prompt contract', () => {
   it('keeps schema and model fixed while advancing only the prompt version', () => {
     expect(RECOGNITION_SCHEMA_VERSION).toBe('2.0')
     expect(RECOGNITION_MODEL_NAME).toBe('deepseek-v4-flash')
-    expect(RECOGNITION_PROMPT_VERSION).toBe('recognition-2.5.0')
+    expect(RECOGNITION_PROMPT_VERSION).toBe('recognition-2.5.1')
   })
 
   it('composes eight unique, auditable prompt modules', () => {

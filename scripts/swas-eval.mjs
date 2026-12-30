@@ -116,10 +116,44 @@ export async function previewRequest(config, route, body, fetcher = globalThis.f
 
 export async function checkPreview(config, revision, fetcher) {
   const { ok, json } = await previewRequest(config, 'status', undefined, fetcher)
-  if (!ok || json?.configured !== true || json.preview !== true || json.revision !== revision
+  if (!ok || json?.configured !== true || json.preview !== true || json.extractionOnly !== true || json.revision !== revision
       || json.pipelineVersion !== versions.pipelineVersion || json.promptVersion !== versions.promptVersion || json.model !== versions.model) {
-    throw new Error('SWAS preview not configured or candidate mismatch. No recognition sent.')
+    throw new Error('SWAS preview not configured or candidate mismatch')
   }
+  const { calls, settledCalls, inputTokens, outputTokens, settledMicroCny, reservedMicroCny, paused, canDispatch } = json.budget ?? {}
+  const snapshot = { calls, settledCalls, inputTokens, outputTokens, settledMicroCny, reservedMicroCny, paused, canDispatch }
+  if (!settled(snapshot)) throw new Error('SWAS preview ledger unconfirmed')
+  return snapshot
+}
+
+function settled(state) {
+  return state?.paused === false && state.canDispatch === true && state.reservedMicroCny === 0
+    && [state.calls, state.settledCalls, state.inputTokens, state.outputTokens, state.settledMicroCny].every(n => Number.isSafeInteger(n) && n >= 0)
+    && state.settledCalls === state.calls && state.calls < 1200 && state.settledMicroCny < 30_000_000
+    && state.settledMicroCny === state.inputTokens * 2 + state.outputTokens * 8
+}
+
+function oneSettlement(before, after) {
+  if (!settled(before) || !settled(after) || after.calls !== before.calls + 1 || after.settledCalls !== before.settledCalls + 1) return null
+  const input = after.inputTokens - before.inputTokens
+  const output = after.outputTokens - before.outputTokens
+  if (input <= 0 || output <= 0 || input > 1_048_576 || output > 6000) return null
+  return { calls: 1, input, output, upperBoundMicroCny: after.settledMicroCny - before.settledMicroCny }
+}
+
+// Keep every error in the original sequence. Only an isolated, fully settled development
+// response can be followed by the next unseen input. No attempt is ever repeated.
+export function stopReason(dataset, results, revision) {
+  for (const [index, item] of results.entries()) {
+    if (item.status === 'ok') continue
+    const receipt = item.invalidResponse
+    const delta = oneSettlement(receipt?.before, receipt?.after)
+    if (dataset !== 'generalization' || item.status !== 'invalid_output' || receipt?.http !== 502
+        || receipt.code !== 'INVALID_AI_RESPONSE' || receipt.revision !== revision
+        || !delta || Object.entries(delta).some(([key, value]) => receipt.delta?.[key] !== value)) return 'UNCONFIRMED_OR_TERMINAL_FAILURE'
+    if (results[index - 1]?.status === 'invalid_output') return 'CONSECUTIVE_INVALID_OUTPUT'
+  }
+  return null
 }
 
 export function checkExecution(payload) {
@@ -136,7 +170,7 @@ export function checkExecution(payload) {
       || execution.attempts !== operations.reduce((n, op) => n + op.attempts, 0)) throw new Error('UNEXPECTED_EXECUTION')
 }
 
-export async function runPreviewCase(config, fixture, { scoreRecognitionCase, parseRecognitionResult }, fetcher) {
+export async function runPreviewCase(config, fixture, { scoreRecognitionCase, parseRecognitionResult }, fetcher, audit) {
   const { provider } = config
   const started = Date.now()
   const fail = (status, failureReason) => scoreRecognitionCase(fixture, provider, null, Date.now() - started, { status, failureReason })
@@ -152,9 +186,20 @@ export async function runPreviewCase(config, fixture, { scoreRecognitionCase, pa
   const payload = response.json
   if (!response.ok) {
     const reason = payload?.code ?? payload?.error
-    const code = /^[A-Z0-9_]{1,60}$/u.test(reason ?? '') ? reason : 'REQUEST_FAILED'
+    const code = typeof reason === 'string' && /^[A-Z0-9_]{1,60}$/u.test(reason) ? reason : 'REQUEST_FAILED'
     const invalid = ['INVALID_AI_RESPONSE', 'INVALID_RECOGNITION_RESULT', 'INVALID_AI_OUTPUT'].includes(code)
-    return fail(invalid ? 'invalid_output' : 'request_failure', response.status + ' ' + code)
+    const item = fail(invalid ? 'invalid_output' : 'request_failure', response.status + ' ' + code)
+    if (config.dataset === 'generalization' && response.status === 502 && code === 'INVALID_AI_RESPONSE'
+        && (payload.error === undefined || payload.error === code) && audit?.revision && settled(audit.before)) {
+      const { revision, before } = audit
+      const diagnostic = ['OUTPUT_LENGTH', 'OUTPUT_JSON', 'OUTPUT_SCHEMA'].includes(payload.diagnostic) ? payload.diagnostic : null
+      const requestId = typeof payload.requestId === 'string' && /^[a-zA-Z0-9_-]{1,80}$/u.test(payload.requestId) ? payload.requestId : null
+      const after = await checkPreview(config, revision, fetcher).catch(() => null)
+      const delta = oneSettlement(before, after)
+      // Separate upper bound from charges and reported operation usage, which are unavailable here.
+      item.invalidResponse = { http: response.status, code, requestId, diagnostic, revision, before, after, delta }
+    }
+    return item
   }
   try {
     checkExecution(payload)
@@ -195,7 +240,7 @@ export async function openBatch(config, candidate, freeze, cases, root = process
     await mkdir(base, { recursive: true })
     if (await realpath(base) !== base) throw new Error('Evaluation cache path is redirected')
   }
-  const identity = { format: 1, candidate, label, provider, origin, endpoint, transport, delayMs }
+  const identity = { format: 2, candidate, label, provider, origin, endpoint, transport, delayMs, interval: 'start-to-start' }
   const identityHash = hash(JSON.stringify(identity))
   const prerequisites = []
   for (const name of Object.keys(datasets)) {
@@ -224,20 +269,29 @@ export async function openBatch(config, candidate, freeze, cases, root = process
   }
   const results = existing?.results ?? []
   const startedAt = existing?.startedAt ?? new Date().toISOString()
-  let lastCompletedAt = existing?.lastCompletedAt
+  let lastStartedAt = existing?.lastStartedAt
+  if (results.length && (!Number.isFinite(Date.parse(lastStartedAt)) || lastStartedAt !== results.at(-1).dispatchedAt)) throw new Error('Invalid previous dispatch time')
+  let activeIndex = null
   return {
     directory, identityHash, manifestHash, results, startedAt,
     async claim(index, preflight) {
-      if (index !== results.length || index >= limit || results.some(item => item.status !== 'ok')) throw new Error('Blocked or incomplete prior execution')
-      if (lastCompletedAt) await sleep(Math.max(0, Date.parse(lastCompletedAt) + delayMs - Date.now()))
-      await preflight()
-      await writeFile(path.join(directory, 'request-' + index + '.json'), JSON.stringify({ manifestHash, index, dispatchedAt: new Date().toISOString() }), { flag: 'wx', mode: 0o600 })
+      if (activeIndex !== null || index !== results.length || index >= limit || stopReason(dataset, results, candidate.revision)) throw new Error('Blocked or incomplete prior execution')
+      if (lastStartedAt) {
+        const earliest = Date.parse(lastStartedAt) + delayMs
+        while (Date.now() < earliest) await sleep(earliest - Date.now())
+      }
+      const before = await preflight()
+      await writeFile(path.join(directory, 'request-' + index + '.json'), JSON.stringify({ manifestHash, index, claimedAt: new Date().toISOString(), before }), { flag: 'wx', mode: 0o600 })
+      activeIndex = index
+      lastStartedAt = new Date().toISOString()
+      return { revision: candidate.revision, before }
     },
     async save(item) {
-      if (cases[results.length]?.id !== item.caseId || item.provider !== provider) throw new Error('Unexpected evaluation record')
-      results.push(item)
-      lastCompletedAt = new Date().toISOString()
-      await writeJson(stateFile, { manifestHash, startedAt, lastCompletedAt, results, resultsSha256: hash(JSON.stringify(results)) })
+      if (activeIndex !== results.length || cases[results.length]?.id !== item.caseId || item.provider !== provider) throw new Error('Unexpected evaluation record')
+      const lastCompletedAt = new Date().toISOString()
+      results.push({ ...item, dispatchedAt: lastStartedAt, completedAt: lastCompletedAt })
+      await writeJson(stateFile, { manifestHash, startedAt, lastStartedAt, lastCompletedAt, results, resultsSha256: hash(JSON.stringify(results)) })
+      activeIndex = null
     },
   }
 }

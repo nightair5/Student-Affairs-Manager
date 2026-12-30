@@ -653,19 +653,20 @@ async function extractTasks(request, env, fetcher, isRateLimited, acquireConcurr
         context.requestId,
       )
     }
+    const rejectOutput = (diagnostic) => {
+      context.errorType = 'INVALID_AI_RESPONSE'
+      return json({ error: context.errorType, diagnostic, message: '智能整理未返回完整有效的任务结构，请核对本机建议。', requestId: context.requestId }, 502, context.requestId)
+    }
+    if (recognitionCall.truncated || recognitionCall.content.length > 30_000) return rejectOutput('OUTPUT_LENGTH')
     const content = safeText(recognitionCall.content, 30_000)
     let parsed
     try {
       parsed = JSON.parse(content)
     } catch {
-      context.errorType = 'INVALID_AI_RESPONSE'
-      return failure('INVALID_AI_RESPONSE', 'DeepSeek 未返回有效的任务结构。', 502, context.requestId)
+      return rejectOutput('OUTPUT_JSON')
     }
     const normalizedResult = normalizeRecognitionResult(parsed, sourceContent, referenceTime)
-    if (!normalizedResult) {
-      context.errorType = 'INVALID_AI_RESPONSE'
-      return failure('INVALID_AI_RESPONSE', 'DeepSeek 没有返回有效的 RecognitionResult 2.0。', 502, context.requestId)
-    }
+    if (!normalizedResult) return rejectOutput('OUTPUT_SCHEMA')
     let validation = validateRecognitionQuality(normalizedResult, sourceContent)
     let result = normalizedResult
     const repair = {

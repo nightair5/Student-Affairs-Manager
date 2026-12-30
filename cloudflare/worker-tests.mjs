@@ -122,7 +122,7 @@ test('structured extraction uses V4 Flash JSON mode and returns bounded suggesti
   const payload = await response.json()
   assert.equal(payload.model, 'deepseek-v4-flash')
   assert.equal(payload.result.schemaVersion, '2.0')
-  assert.equal(payload.result.promptVersion, 'recognition-2.5.0')
+  assert.equal(payload.result.promptVersion, 'recognition-2.5.1')
   assert.equal(payload.result.milestones[0].tasks[0].title, '提交报名表')
   assert.equal(payload.result.evidence[0].quotedText, '8月10日18:00提交报名表')
   assert.equal(payload.validation.validatorVersion, 'recognition-quality-2.1.0')
@@ -130,7 +130,7 @@ test('structured extraction uses V4 Flash JSON mode and returns bounded suggesti
   assert.equal(payload.route.routerVersion, 'recognition-router-1.1.0')
   assert.equal(payload.route.selectedStrategy, 'single_pass')
   assert.equal(payload.execution.gatewayVersion, 'model-gateway-1.0.0')
-  assert.equal(payload.execution.pipelineVersion, 'recognition-pipeline-2.2.2')
+  assert.equal(payload.execution.pipelineVersion, 'recognition-pipeline-2.2.3')
   assert.equal(payload.execution.provider, 'deepseek')
   assert.equal(payload.execution.model, 'deepseek-v4-flash')
   assert.equal(payload.execution.attempts >= 1, true)
@@ -596,4 +596,54 @@ test('invalid AI schema and impossible dates never create suggestions', async ()
   }), environment({ DEEPSEEK_API_KEY: 'server-only-test-key-with-length' }))
   assert.equal(response.status, 502)
   assert.equal((await response.json()).error, 'INVALID_AI_RESPONSE')
+})
+
+test('invalid model output has a bounded diagnostic without echoing fragments or dispatching a repair', async () => {
+  for (const [content, finish, diagnostic] of [
+    ['{"private":"not-for-logs"', 'length', 'OUTPUT_LENGTH'],
+    ['{"private":"not-for-logs"', 'stop', 'OUTPUT_JSON'],
+    ['{"private":"not-for-logs"}', 'stop', 'OUTPUT_SCHEMA'],
+  ]) {
+    let calls = 0
+    const worker = createWorker({ fetcher: async () => {
+      calls++
+      return Response.json({ choices: [{ finish_reason: finish, message: { content } }] })
+    } })
+    const response = await worker.fetch(request('/api/deepseek/extract', {
+      body: JSON.stringify({ sourceType: 'text', sourceTitle: '教学', content: '请完成指定章节阅读。',
+        referenceTime: '2026-03-04T10:00:00+08:00', timezone: 'Asia/Shanghai' }),
+    }), environment({ DEEPSEEK_API_KEY: 'server-only-test-key-with-length' }))
+    const result = await response.json()
+    assert.equal(response.status, 502)
+    assert.equal(result.error, 'INVALID_AI_RESPONSE')
+    assert.equal(result.diagnostic, diagnostic)
+    assert.equal(JSON.stringify(result).includes('not-for-logs'), false)
+    assert.equal(calls, 1)
+  }
+})
+
+test('normalizes an evidenced reading predicate and keeps the original title and constraints', () => {
+  const make = (object) => normalizeRecognitionResult({ schemaVersion: '2.0',
+    evidence: [{ id: 'ref', quote: '完成指定篇章的阅读' }],
+    standaloneTasks: [{ title: '课前完成' + object, actionVerb: '完成', actionObject: object, evidenceIds: ['ref'] }],
+  }, '务必课前完成指定篇章的阅读。', '2026-01-01').standaloneTasks[0]
+  assert.equal(make('指定篇章的阅读').actionVerb, '阅读')
+  assert.equal(make('指定篇章的阅读').actionObject, '指定篇章')
+  assert.equal(make('指定篇章的阅读').title, '课前完成指定篇章的阅读')
+  assert.equal(make('其他篇章的阅读').actionVerb, '完成')
+  assert.equal(make('指定篇章的阅读报告').actionVerb, '完成')
+})
+
+test('links the subject to its uniquely cited requirement, never across sentences or to an unrelated object', () => {
+  const make = (content, actionObject) => normalizeRecognitionResult({ schemaVersion: '2.0',
+    evidence: [{ id: 'a', quote: '下周交' }],
+    standaloneTasks: [{ title: '提交' + actionObject, actionVerb: '提交', actionObject, evidenceIds: ['a'], inferenceLevel: 'optional_suggestion' }],
+  }, content, '2026-01-01')
+  const good = make('物理实验报告通知：下周交。', '物理实验报告初稿')
+  assert.deepEqual(good.evidence.map(item => item.quote), ['下周交', '物理实验报告'])
+  assert.deepEqual(good.standaloneTasks[0].evidenceIds, ['a', 'source-subject'])
+  assert.equal(good.standaloneTasks[0].selected, false)
+  assert.equal(make('物理实验报告通知：下周交。', '其他报告').evidence.length, 1)
+  assert.equal(make('物理实验报告通知：已取消。其他报告下周交。', '物理实验报告').evidence.length, 1)
+  assert.equal(make('物理实验报告通知：下周交。笔记下周交。', '物理实验报告').evidence.length, 1)
 })

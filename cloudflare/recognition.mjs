@@ -207,6 +207,13 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso) {
   const informationOnly = sourceSummaryRaw.notificationType === 'information_only' || (sourceSummaryRaw.requiresAction === false && !explicitActionInSource)
   const evidenceById = new Map(evidence.map((item) => [item.id, item]))
   for (const task of allTasks()) {
+    // Refine a generic predicate only when the cited clause carries the full action.
+    const reading = task.actionVerb === '完成' && /^(.{2,70}?)(?:的)?阅读$/u.exec(task.actionObject)
+    if (reading && !/[、，,；;或与及和并]/u.test(reading[1]) && task.evidenceIds.some((id) =>
+      evidenceById.get(id)?.quote.includes('完成' + task.actionObject))) {
+      task.actionVerb = '阅读'
+      task.actionObject = reading[1]
+    }
     if (task.materialTempIds.length > 0 || !DELIVERABLE_CREATION_VERBS.has(task.actionVerb) || !DELIVERABLE_NOUN.test(task.actionObject)) continue
     const tempId = `material-from-${task.tempId}`
     materials.push({
@@ -297,6 +304,27 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso) {
       milestone.tasks = milestone.tasks.map(normalizeTaskReferences)
       milestone.workPackages.forEach((workPackage) => { workPackage.tasks = workPackage.tasks.map(normalizeTaskReferences) })
     })
+  }
+  // A short heading can carry the only mention of the object in a notice.
+  // Keep the original excerpt too. Require a unique heading, a cited action in
+  // that same sentence, and an exact object match. Never promote selection.
+  const heading = /^([^。！？；：:\n]{2,36})[：:]([^。！？；\n]{1,260})/u.exec(trustedActionContent)
+  if (heading && !PROMPT_INJECTION_SIGNAL.test(heading[0]) && evidence.length < 120) {
+    const subject = heading[1].trim().replace(/(?:别错过|提醒|通知|要求|安排)$/u, '').trim()
+    const anchor = 'source-subject'
+    if (subject.length >= 3 && !evidenceIds.has(anchor) && trustedActionContent.split(subject).length === 2) {
+      const tasks = allTasks().filter((task) => task.evidenceIds.length < 20 && task.actionObject.includes(subject)
+        && !task.evidenceIds.some(id => evidenceById.get(id)?.quote.includes(subject))
+        && task.evidenceIds.some(id => {
+          const quote = evidenceById.get(id)?.quote
+          return quote && heading[2].includes(quote) && trustedActionContent.split(quote).length === 2
+        }))
+      if (tasks.length) {
+        evidence.push({ id: anchor, sourceId: 'pending-source', quote: subject, quotedText: subject,
+          field: 'title', extractionMethod: 'ai', confidence: 0.8 })
+        for (const task of tasks) task.evidenceIds = [...task.evidenceIds, anchor]
+      }
+    }
   }
   const taskCount = allTasks().filter((task) => task.hierarchyType === 'task').length
   const subtaskCount = allTasks().filter((task) => task.hierarchyType === 'subtask').length

@@ -6,7 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { createServer } from 'vite'
 import {
   candidateInfo, checkExecution, checkPreview, datasets, frozenSet, openBatch,
-  parsePreviewArgs, qualityDecision, runPreviewCase, versions, writeJson,
+  parsePreviewArgs, qualityDecision, runPreviewCase, stopReason, versions, writeJson,
 } from './swas-eval.mjs'
 
 const ROOT = process.cwd()
@@ -105,9 +105,15 @@ function localOptions() {
 }
 
 function aggregate(items, provider, aggregateRecognitionMetrics) {
-  const metrics = aggregateRecognitionMetrics(provider, items)
+  const summarize = (rows) => ({
+    ...aggregateRecognitionMetrics(provider, rows),
+    statusCounts: Object.fromEntries(['ok', 'invalid_output', 'request_failure'].map(status => [
+      status, rows.filter(item => item.status === status).length,
+    ])),
+  })
+  const metrics = summarize(items)
   const groupMetrics = Object.fromEntries([...new Set(items.map(item => item.group))].map(group => [
-    group, aggregateRecognitionMetrics(provider, items.filter(item => item.group === group)),
+    group, summarize(items.filter(item => item.group === group)),
   ]))
   return { metrics, groupMetrics }
 }
@@ -148,19 +154,19 @@ async function main() {
     const results = batch?.results ?? []
     const startedAt = batch?.startedAt ?? new Date().toISOString()
     await mkdir(cacheDir, { recursive: true })
-    let stopped = results.some(item => item.status !== 'ok')
-    for (let index = results.length; !stopped && index < dataset.length; index++) {
+    let reason = paid ? stopReason(datasetName, results, candidate.revision) : null
+    for (let index = results.length; !reason && index < dataset.length; index++) {
       const fixture = dataset[index]
       let scored
       if (paid) {
-        await batch.claim(index, () => checkPreview(config, candidate.revision))
-        scored = await runPreviewCase(config, fixture, { ...scoring, ...schema })
+        const audit = await batch.claim(index, () => checkPreview(config, candidate.revision))
+        scored = await runPreviewCase(config, fixture, { ...scoring, ...schema }, undefined, audit)
         await batch.save(scored)
-        stopped = scored.status !== 'ok'
+        reason = stopReason(datasetName, results, candidate.revision)
         const progress = aggregate(results, provider, scoring.aggregateRecognitionMetrics)
         await writeJson(path.join(batch.directory, 'progress.json'), {
           manifestHash: batch.manifestHash, plannedCount: dataset.length, processedCount: results.length,
-          lastCaseStatus: scored.status, stopped, ...progress,
+          lastCaseStatus: scored.status, stopped: Boolean(reason), stopReason: reason, ...progress,
         })
       } else {
         const started = Date.now()
@@ -177,7 +183,7 @@ async function main() {
       if (!paid && delayMs > 0 && index < dataset.length - 1) await sleep(delayMs)
     }
     const { metrics, groupMetrics } = aggregate(results, provider, scoring.aggregateRecognitionMetrics)
-    const decision = qualityDecision(metrics, gates.evaluateE2QualityGate, datasetName, full, stopped)
+    const decision = qualityDecision(metrics, gates.evaluateE2QualityGate, datasetName, full, Boolean(reason))
     const completedAt = new Date().toISOString()
     const run = {
       runId: `${provider}-${datasetName}-${label}`, provider, label, datasetName, datasetVersion: freeze.version,
@@ -191,7 +197,7 @@ async function main() {
       recordedAttempts: paid && results.every(item => item.execution) ? results.reduce((n, item) => n + item.execution.attempts, 0) : null,
       tokenAndCostObservation: metrics.tokenUsage ? 'Reported execution metadata only. Cost NOT OBSERVABLE.' : 'NOT OBSERVABLE',
     }
-    const summary = { run, metrics, groupMetrics, decision }
+    const summary = { run, metrics, groupMetrics, decision, stopReason: reason }
     const target = batch?.directory ?? option('write-dir')
     if (target) {
       await mkdir(target, { recursive: true })
@@ -199,6 +205,7 @@ async function main() {
       const failures = results.filter(item => item.failures.length > 0).map(item => ({
         caseId: item.caseId, group: item.group, status: item.status, latencyMs: item.latencyMs,
         failures: item.failures, execution: item.execution ?? null, route: item.route ?? null,
+        invalidResponse: item.invalidResponse ?? null,
       }))
       await writeJson(path.join(target, stem + 'failures.json'), { run, failures })
       await writeFile(path.join(target, stem + 'baseline.md'), renderMarkdown(run, metrics, groupMetrics) +
@@ -206,7 +213,7 @@ async function main() {
       await writeJson(path.join(target, stem + 'summary.json'), summary)
     }
     console.log(JSON.stringify(summary, null, 2))
-    if (paid && (stopped || (full && !decision.passed))) process.exitCode = 2
+    if (paid && (reason || (full ? !decision.passed : results.some(item => item.status !== 'ok')))) process.exitCode = 2
   } finally {
     await vite.close()
   }

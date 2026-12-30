@@ -1,5 +1,5 @@
 export const MODEL_GATEWAY_VERSION = 'model-gateway-1.0.0'
-export const RECOGNITION_PIPELINE_VERSION = 'recognition-pipeline-2.2.2'
+export const RECOGNITION_PIPELINE_VERSION = 'recognition-pipeline-2.2.3'
 export const RECOGNITION_RETRY_POLICY_VERSION = 'recognition-retry-1.0.0'
 const RETRYABLE_STATUS = new Set([429, 502, 503])
 
@@ -32,7 +32,7 @@ export function createDeepSeekProvider({ fetcher, endpoint, apiKey, model, timeo
       if (!response.ok) return { operation, ok: false, provider: 'deepseek', model, status: response.status, transportStatus: `http_${response.status}`, errorCode: `UPSTREAM_${response.status}`, content: null, tokenUsage: null, durationMs, attempts: 1 }
       const payload = await response.json()
       const content = typeof payload?.choices?.[0]?.message?.content === 'string' ? payload.choices[0].message.content : null
-      return { operation, ok: Boolean(content), provider: 'deepseek', model, status: response.status, transportStatus: 'ok', errorCode: content ? null : 'EMPTY_RESPONSE', content, tokenUsage: usageFrom(payload), durationMs, attempts: 1 }
+      return { operation, ok: Boolean(content), provider: 'deepseek', model, status: response.status, transportStatus: 'ok', errorCode: content ? null : 'EMPTY_RESPONSE', content, truncated: payload?.choices?.[0]?.finish_reason === 'length', tokenUsage: usageFrom(payload), durationMs, attempts: 1 }
     } catch (error) {
       const timeout = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
       return { operation, ok: false, provider: 'deepseek', model, status: null, transportStatus: timeout ? 'timeout' : 'network_error', errorCode: timeout ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_NETWORK_ERROR', content: null, tokenUsage: null, durationMs: Date.now() - startedAt, attempts: 1 }
