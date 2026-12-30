@@ -1,10 +1,13 @@
-/* global console, fetch, process, setTimeout */
 import { createHash } from 'node:crypto'
-import { spawn } from 'node:child_process'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { createInterface } from 'node:readline'
+import process from 'node:process'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { createServer } from 'vite'
+import {
+  candidateInfo, checkExecution, checkPreview, datasets, frozenSet, openBatch,
+  parsePreviewArgs, qualityDecision, runPreviewCase, versions, writeJson,
+} from './swas-eval.mjs'
 
 const ROOT = process.cwd()
 
@@ -21,110 +24,11 @@ function milliseconds(value) {
   return `${Math.round(value)} ms`
 }
 
-function sleep(millisecondsValue) {
-  return new Promise((resolve) => setTimeout(resolve, millisecondsValue))
-}
-
-function curlJson(url, { method = 'GET', headers = {}, body = null } = {}) {
-  return new Promise((resolve, reject) => {
-    const command = process.platform === 'win32' ? 'curl.exe' : 'curl'
-    const args = ['--silent', '--show-error', '--connect-timeout', '20', '--max-time', '120', '--request', method]
-    Object.entries(headers).forEach(([name, value]) => args.push('--header', `${name}: ${value}`))
-    if (body !== null) args.push('--data-binary', '@-')
-    args.push('--write-out', '\n%{http_code}', url)
-    const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
-    const stdout = []
-    const stderr = []
-    child.stdout.on('data', (chunk) => stdout.push(chunk))
-    child.stderr.on('data', (chunk) => stderr.push(chunk))
-    child.on('error', reject)
-    child.on('close', (code) => {
-      const output = Buffer.concat(stdout).toString('utf8')
-      const errorText = Buffer.concat(stderr).toString('utf8').trim()
-      if (code !== 0) {
-        reject(new Error(`curl exited ${code}${errorText ? `: ${errorText}` : ''}`))
-        return
-      }
-      const match = output.match(/\n(\d{3})$/u)
-      if (!match) {
-        reject(new Error('curl response did not include an HTTP status'))
-        return
-      }
-      const responseText = output.slice(0, -match[0].length)
-      let json = null
-      try { json = JSON.parse(responseText) } catch { /* handled by caller */ }
-      const status = Number(match[1])
-      resolve({ ok: status >= 200 && status < 300, status, json })
-    })
-    child.stdin.end(body ?? undefined)
-  })
-}
-
-function createPythonSessionTransport() {
-  const source = [
-    'import json, sys, requests',
-    'session = requests.Session()',
-    'for line in sys.stdin:',
-    '  try:',
-    '    item = json.loads(line)',
-    "    response = session.request(item.get('method', 'GET'), item['url'], headers=item.get('headers') or {}, data=item.get('body'), timeout=(20, 120))",
-    '    try: payload = response.json()',
-    '    except Exception: payload = None',
-    "    output = {'ok': response.ok, 'status': response.status_code, 'json': payload}",
-    '  except Exception as error:',
-    "    output = {'transportError': type(error).__name__}",
-    "  print(json.dumps(output, ensure_ascii=False), flush=True)",
-  ].join('\n')
-  const child = spawn('python', ['-X', 'utf8', '-u', '-c', source], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
-  const lines = createInterface({ input: child.stdout })
-  const pending = []
-  let stderr = ''
-  child.stderr.on('data', (chunk) => { stderr = `${stderr}${chunk.toString('utf8')}`.slice(-1000) })
-  lines.on('line', (line) => {
-    const request = pending.shift()
-    if (!request) return
-    try {
-      const response = JSON.parse(line)
-      if (response.transportError) request.reject(new Error(`python transport failed: ${response.transportError}`))
-      else request.resolve(response)
-    } catch {
-      request.reject(new Error('python transport returned invalid JSON'))
-    }
-  })
-  const rejectPending = (reason) => {
-    while (pending.length > 0) pending.shift().reject(reason)
-  }
-  child.on('error', (error) => rejectPending(error))
-  child.on('close', (code) => rejectPending(new Error(`python transport exited ${code}${stderr ? ': stderr available' : ''}`)))
-  return {
-    request(url, options = {}) {
-      return new Promise((resolve, reject) => {
-        pending.push({ resolve, reject })
-        child.stdin.write(`${JSON.stringify({ url, method: options.method ?? 'GET', headers: options.headers ?? {}, body: options.body ?? null })}\n`)
-      })
-    },
-    close() {
-      lines.close()
-      child.stdin.end()
-    },
-  }
-}
-
-async function requestJson(transport, pythonSession, url, options = {}) {
-  if (transport === 'curl') return curlJson(url, options)
-  if (transport === 'python-session') return pythonSession.request(url, options)
-  const response = await fetch(url, {
-    method: options.method,
-    headers: options.headers,
-    body: options.body,
-  })
-  return { ok: response.ok, status: response.status, json: await response.json().catch(() => null) }
-}
-
 async function readCheckpoint(file) {
   try {
     return JSON.parse(await readFile(file, 'utf8'))
-  } catch {
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
     return []
   }
 }
@@ -188,228 +92,127 @@ function renderMarkdown(run, metrics, groupMetrics) {
     `Per-case failure categories and reasons are stored in the sibling failures JSON. Raw model outputs remain in the ignored local checkpoint and are not committed.\n`
 }
 
+function localOptions() {
+  const dataset = option('dataset', 'golden')
+  const label = option('label', 'baseline')
+  const limit = Number(option('limit', '0'))
+  const ids = option('case-ids').split(',').filter(Boolean)
+  const delayMs = Number(option('delay-ms', '0'))
+  if (!Object.hasOwn(datasets, dataset) || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/u.test(label)
+    || !Number.isSafeInteger(limit) || limit < 0 || !Number.isSafeInteger(delayMs) || delayMs < 0
+    || new Set(ids).size !== ids.length) throw new Error('Invalid local evaluation options')
+  return { provider: 'local-fallback', dataset, label, limit, ids, delayMs, resume: option('resume') === 'true' }
+}
+
+function aggregate(items, provider, aggregateRecognitionMetrics) {
+  const metrics = aggregateRecognitionMetrics(provider, items)
+  const groupMetrics = Object.fromEntries([...new Set(items.map(item => item.group))].map(group => [
+    group, aggregateRecognitionMetrics(provider, items.filter(item => item.group === group)),
+  ]))
+  return { metrics, groupMetrics }
+}
+
 async function main() {
   const provider = option('provider', 'local-fallback')
-  if (!['local-fallback', 'deepseek-production'].includes(provider)) throw new Error(`Unsupported provider: ${provider}`)
-  const endpoint = option('endpoint', 'https://student-affairs.site/api/deepseek')
-  const datasetName = option('dataset', 'golden')
-  if (!['golden', 'holdout', 'generalization'].includes(datasetName)) throw new Error(`Unsupported dataset: ${datasetName}`)
-  const label = option('label', 'baseline')
-  const expectedPrompt = option('expected-prompt')
-  const origin = option('origin', 'https://student-affairs.site')
-  const delayMs = Number(option('delay-ms', provider === 'deepseek-production' ? '8000' : '0'))
-  const writeDir = option('write-dir')
-  const limit = Number(option('limit', '0'))
-  const requestedCaseIds = option('case-ids').split(',').map((value) => value.trim()).filter(Boolean)
-  const resume = option('resume', 'false') === 'true'
-  const retryInvalid = option('retry-invalid', 'false') === 'true'
-  const transport = option('transport', 'fetch')
-  if (!['fetch', 'curl', 'python-session'].includes(transport)) throw new Error(`Unsupported transport: ${transport}`)
-  const reportedStartedAt = option('run-started-at')
-  const reportedCompletedAt = option('run-completed-at')
-  const pythonSession = transport === 'python-session' ? createPythonSessionTransport() : null
-  const vite = await createServer({ root: ROOT, appType: 'custom', logLevel: 'error', server: { middlewareMode: true } })
+  if (!['local-fallback', 'deepseek-production'].includes(provider)) throw new Error('Unsupported provider')
+  const paid = provider === 'deepseek-production'
+  const config = paid ? parsePreviewArgs(process.argv.slice(2)) : localOptions()
+  const { dataset: datasetName, label, limit, ids, delayMs } = config
+  const freeze = await frozenSet(datasetName)
+  const vite = await createServer({ root: ROOT, appType: 'custom', configFile: false, envFile: false, logLevel: 'error',
+    server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true } })
   try {
-    const [{ recognitionGoldenDataset, recognitionGoldenDatasetMetadata }, { recognitionHoldoutDataset, recognitionHoldoutMetadata }, { recognitionGeneralizationDevelopmentDataset, recognitionGeneralizationDevelopmentMetadata }, { scoreRecognitionCase, aggregateRecognitionMetrics }, pipeline, schema, prompt] = await Promise.all([
-      vite.ssrLoadModule('/src/recognition/e2/goldenDataset.ts'),
-      vite.ssrLoadModule('/src/recognition/e2/holdoutDataset.ts'),
-      vite.ssrLoadModule('/src/recognition/e2/generalizationDataset.ts'),
+    const [, dataKey, metaKey] = datasets[datasetName]
+    const [set, scoring, schema, prompt, gates] = await Promise.all([
+      vite.ssrLoadModule('/' + freeze.file),
       vite.ssrLoadModule('/src/recognition/e2/scoring.ts'),
-      vite.ssrLoadModule('/src/recognition/pipeline.ts'),
       vite.ssrLoadModule('/src/recognition/schema.ts'),
       vite.ssrLoadModule('/src/recognition/prompt.ts'),
+      vite.ssrLoadModule('/src/recognition/e2/gates.ts'),
     ])
-    const fullDataset = datasetName === 'holdout'
-      ? recognitionHoldoutDataset
-      : datasetName === 'generalization'
-        ? recognitionGeneralizationDevelopmentDataset
-        : recognitionGoldenDataset
-    const datasetMetadata = datasetName === 'holdout'
-      ? recognitionHoldoutMetadata
-      : datasetName === 'generalization'
-        ? recognitionGeneralizationDevelopmentMetadata
-        : recognitionGoldenDatasetMetadata
-    const filteredDataset = requestedCaseIds.length > 0
-      ? requestedCaseIds.map((id) => fullDataset.find((fixture) => fixture.id === id)).filter(Boolean)
-      : fullDataset
-    if (requestedCaseIds.length > 0 && filteredDataset.length !== requestedCaseIds.length) {
-      const foundIds = new Set(filteredDataset.map((fixture) => fixture.id))
-      throw new Error(`Unknown case IDs: ${requestedCaseIds.filter((id) => !foundIds.has(id)).join(', ')}`)
-    }
-    const dataset = limit > 0 ? filteredDataset.slice(0, limit) : filteredDataset
-    const promptSource = await readFile(path.join(ROOT, 'cloudflare', 'recognition.mjs'))
-    const promptSourceSha256 = createHash('sha256').update(promptSource).digest('hex')
+    const fullDataset = set[dataKey]
+    if (fullDataset.length !== freeze.count || set[metaKey].datasetVersion !== freeze.version
+        || new Set(fullDataset.map(row => row.id)).size !== freeze.count) throw new Error('Dataset version or size mismatch')
+    if (prompt.RECOGNITION_PROMPT_VERSION !== versions.promptVersion || prompt.RECOGNITION_MODEL_NAME !== versions.model) throw new Error('Client and server versions differ')
+    const selected = ids.length ? ids.map(id => fullDataset.find(row => row.id === id)) : fullDataset
+    const dataset = limit ? selected.slice(0, limit) : selected
+    if (dataset.some(row => !row)) throw new Error('Unknown case ID')
+    const full = !ids.length && dataset.length === freeze.count
     const cacheDir = path.join(ROOT, '.evaluation-cache')
-    await mkdir(cacheDir, { recursive: true })
     const checkpointFile = path.join(cacheDir, `${provider}-${datasetName}-${label}.json`)
-    const previous = resume ? await readCheckpoint(checkpointFile) : []
-    const previousById = new Map(previous.filter((item) => item.provider === provider).map((item) => [item.caseId, item]))
-    const byId = new Map(dataset.flatMap((fixture) => {
-      const item = previousById.get(fixture.id)
-      if (!item || (retryInvalid && item.status === 'invalid_output')) return []
-      const rescored = scoreRecognitionCase(fixture, provider, item.result, item.latencyMs, {
-        status: item.status,
-        failureReason: item.failures?.[0]?.reason,
-        tokenUsage: item.tokenUsage,
-        costUsd: item.costUsd,
-      })
-      return [[fixture.id, { ...rescored, execution: item.execution ?? null, repair: item.repair ?? null, route: item.route ?? null }]]
-    }))
-    const startedAt = new Date().toISOString()
-
-    if (provider === 'deepseek-production') {
-      const response = await requestJson(transport, pythonSession, `${endpoint}/status`, { headers: { Accept: 'application/json', Origin: origin } })
-      const status = response.json
-      if (!response.ok || status?.configured !== true) throw new Error('Production DeepSeek is not configured')
-      if (status.model !== prompt.RECOGNITION_MODEL_NAME) throw new Error(`Model drift: expected ${prompt.RECOGNITION_MODEL_NAME}, got ${status.model}`)
-    }
-
-    for (const [index, fixture] of dataset.entries()) {
-      if (byId.has(fixture.id)) {
-        console.log(`[${index + 1}/${dataset.length}] ${fixture.id} resumed`)
-        continue
-      }
-      const started = Date.now()
+    const candidate = paid ? await candidateInfo(gates.E2_GATE_VERSION) : null
+    const batch = paid ? await openBatch(config, candidate, freeze, dataset) : null
+    const pipeline = paid ? null : await vite.ssrLoadModule('/src/recognition/pipeline.ts')
+    const previous = !paid && config.resume ? await readCheckpoint(checkpointFile) : []
+    const previousById = new Map(previous.filter(item => item.provider === provider).map(item => [item.caseId, item]))
+    const results = batch?.results ?? []
+    const startedAt = batch?.startedAt ?? new Date().toISOString()
+    await mkdir(cacheDir, { recursive: true })
+    let stopped = results.some(item => item.status !== 'ok')
+    for (let index = results.length; !stopped && index < dataset.length; index++) {
+      const fixture = dataset[index]
       let scored
-      if (provider === 'local-fallback') {
-        const result = pipeline.buildLocalRecognition({
-          sourceType: fixture.sourceType,
-          sourceTitle: fixture.sourceTitle,
-          content: fixture.rawText,
-          referenceTime: new Date(fixture.referenceTime),
-          timezone: fixture.timezone,
-          projects: [],
-          tasks: [],
+      if (paid) {
+        await batch.claim(index, () => checkPreview(config, candidate.revision))
+        scored = await runPreviewCase(config, fixture, { ...scoring, ...schema })
+        await batch.save(scored)
+        stopped = scored.status !== 'ok'
+        const progress = aggregate(results, provider, scoring.aggregateRecognitionMetrics)
+        await writeJson(path.join(batch.directory, 'progress.json'), {
+          manifestHash: batch.manifestHash, plannedCount: dataset.length, processedCount: results.length,
+          lastCaseStatus: scored.status, stopped, ...progress,
         })
-        scored = scoreRecognitionCase(fixture, provider, result, Date.now() - started)
       } else {
-        try {
-          const response = await requestJson(transport, pythonSession, `${endpoint}/extract`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Accept: 'application/json', Origin: origin },
-            body: JSON.stringify({
-              sourceType: fixture.sourceType,
-              sourceTitle: fixture.sourceTitle,
-              content: fixture.rawText,
-              referenceTime: fixture.referenceTime,
-              timezone: fixture.timezone,
-              projectCandidates: [],
-              existingTasks: [],
-            }),
-          })
-          const payload = response.json
-          const latencyMs = Date.now() - started
-          if (!response.ok) {
-            scored = scoreRecognitionCase(fixture, provider, null, latencyMs, { status: 'request_failure', failureReason: `${response.status} ${payload?.code ?? payload?.message ?? 'request failed'}` })
-          } else {
-            try {
-              const result = schema.parseRecognitionResult(payload?.result)
-              if (expectedPrompt && result.promptVersion !== expectedPrompt) throw new Error(`Prompt drift: expected ${expectedPrompt}, got ${result.promptVersion}`)
-              scored = scoreRecognitionCase(fixture, provider, result, latencyMs, {
-                tokenUsage: payload?.execution?.tokenUsage ?? null,
-                costUsd: null,
-              })
-              let repair = payload?.repair ?? null
-              if (repair?.beforeResult) {
-                try {
-                  const beforeResult = schema.parseRecognitionResult(repair.beforeResult)
-                  const before = scoreRecognitionCase(fixture, provider, beforeResult, latencyMs)
-                  repair = {
-                    ...repair,
-                    beforeScores: {
-                      taskTruePositive: before.scores.taskTruePositive,
-                      materialMatched: before.scores.materialMatched,
-                      timePointMatched: before.scores.timePointMatched,
-                      eventMatched: before.scores.eventMatched,
-                      evidenceMatched: before.scores.evidenceMatched,
-                      duplicateCount: before.scores.duplicateCount,
-                      overFragmented: before.scores.overFragmented,
-                      majorCorrection: before.scores.majorCorrection,
-                      severeError: before.scores.severeError,
-                    },
-                  }
-                } catch {
-                  repair = { ...repair, beforeScores: null }
-                }
-              }
-              scored = { ...scored, execution: payload?.execution ?? null, repair, route: payload?.route ?? null }
-            } catch (error) {
-              scored = scoreRecognitionCase(fixture, provider, null, latencyMs, {
-                status: 'invalid_output',
-                failureReason: error instanceof Error ? error.message : 'invalid output',
-              })
-            }
-          }
-        } catch (error) {
-          const latencyMs = Date.now() - started
-          scored = scoreRecognitionCase(fixture, provider, null, latencyMs, {
-            status: 'request_failure',
-            failureReason: error instanceof Error ? error.message : 'request failed',
-          })
-        }
+        const started = Date.now()
+        const previousResult = previousById.get(fixture.id)
+        const result = previousResult?.result ?? pipeline.buildLocalRecognition({
+          sourceType: fixture.sourceType, sourceTitle: fixture.sourceTitle, content: fixture.rawText,
+          referenceTime: new Date(fixture.referenceTime), timezone: fixture.timezone, projects: [], tasks: [],
+        })
+        scored = scoring.scoreRecognitionCase(fixture, provider, result, previousResult?.latencyMs ?? Date.now() - started)
+        results.push(scored)
+        await writeJson(checkpointFile, results)
       }
-      byId.set(fixture.id, scored)
-      await writeFile(checkpointFile, `${JSON.stringify([...byId.values()], null, 2)}\n`, 'utf8')
-      console.log(`[${index + 1}/${dataset.length}] ${fixture.id} ${scored.status} ${scored.latencyMs}ms failures=${scored.failures.length}`)
-      if (delayMs > 0 && index < dataset.length - 1) await sleep(delayMs)
+      console.log(`[${index + 1}/${dataset.length}] ${fixture.group} ${scored.status} ${scored.latencyMs}ms failures=${scored.failures.length}`)
+      if (!paid && delayMs > 0 && index < dataset.length - 1) await sleep(delayMs)
     }
-
-    const results = dataset.map((fixture) => byId.get(fixture.id)).filter(Boolean)
-    const metrics = aggregateRecognitionMetrics(provider, results)
-    const groupMetrics = Object.fromEntries([...new Set(dataset.map((fixture) => fixture.group))].map((group) => [
-      group,
-      aggregateRecognitionMetrics(provider, results.filter((result) => result.group === group)),
-    ]))
-    const completedAt = reportedCompletedAt || new Date().toISOString()
+    const { metrics, groupMetrics } = aggregate(results, provider, scoring.aggregateRecognitionMetrics)
+    const decision = qualityDecision(metrics, gates.evaluateE2QualityGate, datasetName, full, stopped)
+    const completedAt = new Date().toISOString()
     const run = {
-      runId: `${provider}-${completedAt.replace(/[:.]/gu, '-')}`,
-      provider,
-      label,
-      datasetName,
-      datasetVersion: datasetMetadata.datasetVersion,
-      localPromptVersion: prompt.RECOGNITION_PROMPT_VERSION,
-      expectedPromptVersion: expectedPrompt || null,
-      observedPromptVersions: [...new Set(results.flatMap((item) => item.result?.promptVersion ? [item.result.promptVersion] : []))],
-      modelName: provider === 'local-fallback' ? 'local-rules' : prompt.RECOGNITION_MODEL_NAME,
-      promptSourceSha256,
-      startedAt: reportedStartedAt || startedAt,
-      completedAt,
-      endpoint: provider === 'deepseek-production' ? endpoint : null,
-      transport: provider === 'deepseek-production' ? transport : null,
-      tokenAndCostObservation: metrics.tokenUsage ? 'Token usage is the sum of real Worker execution metadata.' : 'Token usage or cost is incomplete; no estimate is substituted for observed data.',
-      evaluationNotes: retryInvalid ? [
-        'The first pass exposed a harness-only null-field scoring crash. The 26 affected cases had no persisted raw result and were rerun once after the scorer was made null-safe.',
-        'Two first-pass HTTP 502 request failures were retained and were not retried.',
-      ] : [],
+      runId: `${provider}-${datasetName}-${label}`, provider, label, datasetName, datasetVersion: freeze.version,
+      plannedCount: dataset.length, localPromptVersion: versions.promptVersion,
+      expectedPromptVersion: paid ? versions.promptVersion : null,
+      observedPromptVersions: [...new Set(results.flatMap(item => item.result?.promptVersion ? [item.result.promptVersion] : []))],
+      modelName: paid ? versions.model : 'local-rules',
+      promptSourceSha256: createHash('sha256').update(await readFile('cloudflare/recognition-prompt.mjs')).digest('hex'),
+      startedAt, completedAt, endpoint: config.endpoint ?? null, transport: config.transport ?? null,
+      candidate, identityHash: batch?.identityHash ?? null, manifestHash: batch?.manifestHash ?? null,
+      recordedAttempts: paid && results.every(item => item.execution) ? results.reduce((n, item) => n + item.execution.attempts, 0) : null,
+      tokenAndCostObservation: metrics.tokenUsage ? 'Reported execution metadata only. Cost NOT OBSERVABLE.' : 'NOT OBSERVABLE',
     }
-    console.log(JSON.stringify({ run, metrics, groupMetrics }, null, 2))
-    if (writeDir) {
-      const target = path.resolve(ROOT, writeDir)
+    const summary = { run, metrics, groupMetrics, decision }
+    const target = batch?.directory ?? option('write-dir')
+    if (target) {
       await mkdir(target, { recursive: true })
-      const stem = `${datasetName}-${label}-${provider === 'local-fallback' ? 'local-fallback' : 'deepseek-production'}`
-      const failures = results.filter((item) => item.failures.length > 0).map((item) => ({
-        caseId: item.caseId,
-        group: item.group,
-        status: item.status,
-        latencyMs: item.latencyMs,
-        failures: item.failures,
-        execution: item.execution ?? null,
-        repair: item.repair ?? null,
-        route: item.route ?? null,
+      const stem = paid ? '' : `${datasetName}-${label}-local-fallback-`
+      const failures = results.filter(item => item.failures.length > 0).map(item => ({
+        caseId: item.caseId, group: item.group, status: item.status, latencyMs: item.latencyMs,
+        failures: item.failures, execution: item.execution ?? null, route: item.route ?? null,
       }))
-      await Promise.all([
-        writeFile(path.join(target, `${stem}-summary.json`), `${JSON.stringify({ run, metrics, groupMetrics }, null, 2)}\n`, 'utf8'),
-        writeFile(path.join(target, `${stem}-failures.json`), `${JSON.stringify({ run, failures }, null, 2)}\n`, 'utf8'),
-        writeFile(path.join(target, `${stem}-baseline.md`), renderMarkdown(run, metrics, groupMetrics), 'utf8'),
-      ])
+      await writeJson(path.join(target, stem + 'failures.json'), { run, failures })
+      await writeFile(path.join(target, stem + 'baseline.md'), renderMarkdown(run, metrics, groupMetrics) +
+        `\nEvaluation scope: ${decision.scope}. Full E2, blind evaluation and browser acceptance are separate.\n`, 'utf8')
+      await writeJson(path.join(target, stem + 'summary.json'), summary)
     }
+    console.log(JSON.stringify(summary, null, 2))
+    if (paid && (stopped || (full && !decision.passed))) process.exitCode = 2
   } finally {
-    pythonSession?.close()
     await vite.close()
   }
 }
 
-main().catch((error) => {
-  console.error(error)
+main().catch(error => {
+  console.error(error.message)
   process.exitCode = 1
 })
