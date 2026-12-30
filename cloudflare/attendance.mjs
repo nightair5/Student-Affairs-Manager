@@ -79,3 +79,86 @@ export function alignAttendance({ tasks, events, points, materials, evidence, so
     }
   }
 }
+
+const pendingPlace = /(?:具体|活动|会议)?(?:教室|地点|会场|场地)(?:另行通知|另行公布|待通知|后续通知|稍后通知|待定|稍后说|后面说|后面再说|之后再说)(?=[。；;！\n]|$)/gu
+const venueField = /地点|场地|教室|会场|位置/u
+
+function guardVenue(event, ambiguities, evidence, source) {
+  const places = [...source.matchAll(pendingPlace)]
+  if (places.length !== 1 || !event.title || source.split(event.title).length !== 2) return
+  const phrase = places[0][0]
+  if (source.split(phrase).length !== 2) return
+  const [before, after] = source.split(phrase)
+  if (!/[，,。；;！\n]\s*$/u.test(before) && !before.trimEnd().endsWith(event.title)) return
+  const lead = before.replace(/[，,。；;！\n]\s*$/u, '').split(/[。；;！\n]/u).at(-1)
+  if (!lead.includes(event.title) || lead.length > 200 || /材料|提交|领取|办理|集合点|报名|签到地点/u.test(lead)
+      || /地点|教室|会场|场地|改为|确定在|定在/u.test(after)
+      || (event.location && !phrase.includes(event.location))) return
+  const refs = event.evidenceIds.map(id => evidence.get(id)).filter(ref => ref?.quote && source.includes(ref.quote))
+  if (!refs.some(ref => ref.quote.includes(event.title))) return
+  const ref = [...evidence.values()].find(e => e.quote?.includes(phrase) && source.includes(e.quote))
+  if (!ref) return
+  const id = 'venue-' + event.tempId.slice(0, 80)
+  if (!ambiguities.some(a => venueField.test(a.field) && !/时间|日期/u.test(a.field))) {
+    if (ambiguities.length >= 30 || ambiguities.some(a => a.id === id)) return
+    ambiguities.push({ id, field: '活动地点', message: '原文写的是“' + phrase + '”，请在收到通知后核对具体地点。',
+      options: [], evidenceIds: [ref.id] })
+  }
+  // A fragment such as “教室后面” can be a location in a different sentence.
+  // Only clear it when it is a fragment of this exact postponement clause.
+  if (event.location && event.description?.includes(event.location)) {
+    event.description = source.slice(before.lastIndexOf(lead), before.length + phrase.length)
+  }
+  event.location = null
+  event.selected = false
+}
+
+const host = /(导师|老师|学院|评委|专家组|委员会|主办方)(?:说|将|会|拟于|安排|统一|组织|集中|进行|近期|近日|这几天){0,5}(复核|核查|审核|评审)/u
+const vagueDate = /^(?:近期|近日|这几天)$/u
+const noticeDate = /^(?:具体)?(?:日期|时间|哪天)(?:另行通知|待通知|后续通知|到时群里说|等群里通知|尚未确定)$/u
+
+function guardHostStart(event, tasks, points, evidence, source) {
+  const match = host.exec(source)
+  if (!match || !event.title.includes(match[1]) || !event.title.includes(match[2])
+      || source.split(match[2]).length !== 2 || event.endTimePointTempId
+      || !event.evidenceIds.some(id => evidence.get(id)?.quote?.includes(match[0]))) return
+  const line = source.split(/[。；;！\n]/u).find(s => s.includes(match[0]))
+  const clause = line?.split(/[，,]/u).find(s => s.includes(match[0]))
+  if (!clause || !clause.startsWith(match[0]) || /之前|截止|[前后]完成|提交|必须|准备|需|请|[0-9]|[周月日]内|不|未|无需|暂停|取消/u.test(clause)) return
+  const available = points.filter(p => p.normalizedValue === null && p.needsConfirmation && p.precision === 'vague'
+    && ['task_deadline', 'event_start'].includes(p.type) && p.rawText && line.includes(p.rawText)
+    && source.split(p.rawText).length === 2 && p.evidenceIds.some(id => {
+      const quote = evidence.get(id)?.quote
+      return quote?.includes(p.rawText) && source.includes(quote) && event.evidenceIds.includes(id)
+    }))
+  const dates = available.filter(p => vagueDate.test(p.rawText) && clause.includes(p.rawText))
+  if (dates.length !== 1 || available.length > 2 || !available.some(p => p.tempId === event.startTimePointTempId)) return
+  const [date] = dates
+  const note = available.find(p => p !== date)
+  if (note && (!noticeDate.test(note.rawText) || note.type !== 'event_start'
+      || !line.replaceAll('，', ',').endsWith(clause + ',' + note.rawText))) return
+  const ids = new Set(available.map(p => p.tempId))
+  const related = tasks.filter(task => task.timePointTempIds.some(id => ids.has(id))
+    || available.some(p => p.relatedTaskTempIds.includes(task.tempId)))
+  if (related.length !== 1 || !/^(?:准备|备好|弄好|整理|完成)$/u.test(related[0].actionVerb)
+      || !related[0].evidenceIds.some(id => {
+        const quote = evidence.get(id)?.quote
+        return quote?.includes(related[0].actionVerb) && source.includes(quote) && !quote.includes(date.rawText)
+      }) || available.some(p => p.relatedMaterialTempIds.some(id => !related[0].materialTempIds.includes(id)))) return
+  // An announcement about a still unknown date refers to the same review.
+  // Retain every quote and ambiguity, but only one start for this event.
+  const refs = [...new Set(available.flatMap(p => p.evidenceIds))]
+  if (refs.length > 20) return
+  if (note) points.splice(points.indexOf(note), 1)
+  Object.assign(date, { type: 'event_start', selected: false, relatedTaskTempIds: [], relatedMaterialTempIds: [], evidenceIds: refs })
+  event.startTimePointTempId = date.tempId
+  event.selected = false
+  related[0].timePointTempIds = related[0].timePointTempIds.filter(id => !ids.has(id))
+  related[0].selected = false
+}
+
+export function guardMeetingDetails({ tasks, events, points, ambiguities, evidence, source }) {
+  if (events.length !== 1 || /取消|更正|改期|改为|变更|不再|推迟|延期|假如|如果|是否|并非|[?？]/u.test(source)) return
+  guardVenue(events[0], ambiguities, evidence, source)
+  guardHostStart(events[0], tasks, points, evidence, source)
+}

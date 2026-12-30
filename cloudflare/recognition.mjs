@@ -1,6 +1,6 @@
-import { alignAttendance } from './attendance.mjs'
+import { alignAttendance, guardMeetingDetails } from './attendance.mjs'
 import { guardQuotedTime } from './quoted-time.mjs'
-import { refinePredicate } from './action-predicate.mjs'
+import { refinePredicate, isFormFiling, retainWorkingForm, suggestUnlinkedDelivery } from './action-predicate.mjs'
 import {
   RECOGNITION_MODEL_NAME,
   RECOGNITION_PROMPT_VERSION,
@@ -155,6 +155,27 @@ function guardAudience(tasks, events, ambiguities, evidence, source) {
   }
 }
 
+// The model can refer to an attendance task that is not in the final task
+// graph. Preserve the supported work, but require a visible review instead of
+// substituting another event or letting a dangling ID enter task dependencies.
+function reviewDependencies(tasks, ambiguities) {
+  const available = new Set(tasks.map(t => t.tempId))
+  let unresolved = false
+  for (const task of tasks) {
+    const known = task.dependencyTempIds.filter(id => available.has(id) && id !== task.tempId)
+    if (known.length === task.dependencyTempIds.length) continue
+    unresolved = true
+    task.selected = false
+    task.userConfirmationRequired = true
+    const id = 'prerequisite-' + task.tempId.slice(0, 80)
+    if (!task.evidenceIds.length || ambiguities.length >= 30 || ambiguities.some(a => a.id === id)) continue
+    ambiguities.push({ id, field: '前置任务', message: '“' + task.title + '”有无法对应的前置事项，请核对原文中的先后关系。',
+      evidenceIds: [...task.evidenceIds], options: [] })
+    task.dependencyTempIds = known
+  }
+  return unresolved
+}
+
 // Use both the linked pair and its quoted change statement. Chronological order
 // alone is unsafe: a deadline can move forward as well as back.
 function guardChangedDates(conflicts, points, evidence, ambiguities, source) {
@@ -219,7 +240,7 @@ function creationWithAttachment(task, attached, point, source, cited) {
 function splitObligations(list, materials, tasks, evidence, source, points, events) {
   for (const task of [...list]) {
     if (task.hierarchyType !== 'task' || task.parentTempId || task.dependencyTempIds.length
-        || task.inferenceLevel !== 'explicit' || task.timePointTempIds.length > 1 || tasks.length >= 20 || list.length >= 20
+        || task.inferenceLevel !== 'explicit' || task.selected === false || task.timePointTempIds.length > 1 || tasks.length >= 20 || list.length >= 20
         || tasks.some(t => t.parentTempId === task.tempId || t.dependencyTempIds.includes(task.tempId))
         || PROMPT_INJECTION_SIGNAL.test(source)) continue
     const linked = points.filter(p => p.relatedTaskTempIds.includes(task.tempId))
@@ -495,7 +516,7 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone 
     const normalizedValue = item.normalizedValue === null || !Number.isNaN(new Date(item.normalizedValue).getTime()) ? item.normalizedValue : null
     const linkedEvidence = strings(item.evidenceIds).filter((id) => evidenceIds.has(id))
     const needsConfirmation = Boolean(item.needsConfirmation) || normalizedValue === null
-    return [{ tempId: text(item.tempId, 100, `time-${index + 1}`), type: item.type, rawText: text(item.rawText, 160), normalizedValue, timezone: text(item.timezone, 80, 'Asia/Shanghai'), isAllDay: Boolean(item.isAllDay), precision: ['exact', 'date_only', 'relative', 'vague'].includes(item.precision) ? item.precision : 'vague', needsConfirmation, relatedTaskTempIds: strings(item.relatedTaskTempIds), relatedMaterialTempIds: strings(item.relatedMaterialTempIds), evidenceIds: linkedEvidence, confidence: number01(item.confidence), selected: linkedEvidence.length > 0 && normalizedValue !== null && !needsConfirmation }]
+    return [{ tempId: text(item.tempId, 100, `time-${index + 1}`), type: item.type, rawText: text(item.rawText, 160), normalizedValue, timezone: text(item.timezone, 80, 'Asia/Shanghai'), isAllDay: Boolean(item.isAllDay), precision: ['exact', 'date_only', 'relative', 'vague'].includes(item.precision) ? item.precision : 'vague', needsConfirmation, relatedTaskTempIds: strings(item.relatedTaskTempIds), relatedMaterialTempIds: strings(item.relatedMaterialTempIds), evidenceIds: linkedEvidence, confidence: number01(item.confidence), selected: item.selected !== false && linkedEvidence.length > 0 && normalizedValue !== null && !needsConfirmation }]
   })
   let events = (Array.isArray(raw.events) ? raw.events : []).slice(0, 30).flatMap((item, index) => {
     if (!item || typeof item !== 'object' || Array.isArray(item) || !text(item.title, 100)) return []
@@ -619,10 +640,27 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone 
     timePoints = []
     events = []
   } else {
+    const canLink = !PROMPT_INJECTION_SIGNAL.test(sourceContent) && sourceSummaryRaw.requiresAction === true
+    const claimed = new Set([...evidenceIds, ...[...survivingTasks, ...timePoints, ...materials, ...events, ...milestones,
+      ...milestones.flatMap(m => m.workPackages)].map(item => item.tempId)])
+    const context = { tasks: survivingTasks, materials, evidence: evidenceById, source: trustedActionContent, claimed }
+    const workingForm = canLink && !raw.conflicts?.length ? retainWorkingForm(context) : null
     materials = materials.filter((material) => {
       const relatedTasks = survivingTasks.filter((task) => material.relatedTaskTempIds.includes(task.tempId))
-      return relatedTasks.length === 0 || relatedTasks.some((task) => !RECEIVE_ONLY_VERBS.has(task.actionVerb))
+      return material === workingForm || relatedTasks.length === 0 || relatedTasks.some((task) => !RECEIVE_ONLY_VERBS.has(task.actionVerb))
     }).map((material) => ({ ...material, relatedTaskTempIds: material.relatedTaskTempIds.filter((id) => survivingTaskIds.has(id)) }))
+    if (canLink && !milestones.length && !events.length && decision !== 'existing_project') {
+      const extra = suggestUnlinkedDelivery({ ...context, materials, points: timePoints })
+      const item = extra && normalizeTask(extra.task, standaloneTasks.length, evidenceIds)
+      if (item) {
+        standaloneTasks.push(item)
+        survivingTasks.push(item)
+        materials.push(extra.material)
+        extra.point.relatedTaskTempIds = [item.tempId]
+        extra.point.relatedMaterialTempIds = [extra.material.tempId]
+        extra.point.selected = false
+      }
+    }
     for (const task of survivingTasks) {
       const predicate = refinePredicate(task, task.evidenceIds.map(id => evidenceById.get(id)?.quote),
         { source: trustedActionContent, tasks: survivingTasks, materials })
@@ -640,7 +678,9 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone 
     timePoints = timePoints.map((timePoint) => {
       const relatedTasks = survivingTasks.filter((task) => timePoint.relatedTaskTempIds.includes(task.tempId))
       const relatedEvidenceText = timePoint.evidenceIds.map((id) => evidenceById.get(id)?.quotedText || '').join('\n')
-      const type = eventTimeIds.has(timePoint.tempId) ? timePoint.type : deadlineRole(timePoint, relatedTasks, relatedEvidenceText)
+      let type = eventTimeIds.has(timePoint.tempId) ? timePoint.type : deadlineRole(timePoint, relatedTasks, relatedEvidenceText)
+      if (!raw.conflicts?.length && !eventTimeIds.has(timePoint.tempId) && type === 'task_deadline'
+          && isFormFiling(timePoint, relatedTasks, trustedActionContent, evidenceById)) type = 'submission_deadline'
       let rawText = timePoint.rawText
       if (rawText && sourceContent.includes(`${rawText}前`) && !rawText.endsWith('前')) rawText = `${rawText}前`
       const normalizedValue = timePoint.precision === 'date_only' && typeof timePoint.normalizedValue === 'string'
@@ -694,11 +734,16 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone 
   }
   const conflicts = informationOnly ? [] : normalizeConflicts(raw.conflicts)
   const ambiguities = informationOnly ? [] : normalizeAmbiguities(raw.ambiguities)
+  if (!informationOnly && !raw.conflicts?.length && !PROMPT_INJECTION_SIGNAL.test(sourceContent)) {
+    guardMeetingDetails({ tasks: allTasks(), events, points: timePoints, ambiguities,
+      evidence: new Map(evidence.map(e => [e.id, e])), source: trustedActionContent })
+  }
   guardAudience(allTasks(), events, ambiguities, evidence, trustedActionContent)
   if (!informationOnly && !PROMPT_INJECTION_SIGNAL.test(sourceContent)) {
-    guardQuotedTime({ points: timePoints, conflicts, ambiguities, evidence: evidenceById, source: trustedActionContent })
+    guardQuotedTime({ points: timePoints, conflicts, ambiguities, evidence: evidenceById, source: trustedActionContent, timezone })
   }
   guardChangedDates(conflicts, timePoints, evidenceById, ambiguities, trustedActionContent)
+  const missingDependency = reviewDependencies(allTasks(), ambiguities)
   const taskCount = allTasks().filter((task) => task.hierarchyType === 'task').length
   const subtaskCount = allTasks().filter((task) => task.hierarchyType === 'subtask').length
   const overFragmented = taskCount > 20 || subtaskCount > 40
@@ -711,6 +756,6 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone 
     projectSuggestion: raw.projectSuggestion && typeof raw.projectSuggestion === 'object' ? { title: field(raw.projectSuggestion.title, text(rawMatch.suggestedProjectTitle || sourceSummaryRaw.title, 160, '未命名项目')), category: field(raw.projectSuggestion.category, '其他', true), objective: field(raw.projectSuggestion.objective, ''), description: field(raw.projectSuggestion.description, '') } : null,
     milestones, standaloneTasks, materials, timePoints, events, evidence,
     conflicts, ambiguities, ignoredContent: normalizeIgnoredContent(raw.ignoredContent),
-    quality: { overallConfidence: number01(qualityRaw.overallConfidence), hierarchyConfidence: number01(qualityRaw.hierarchyConfidence), dateConfidence: number01(qualityRaw.dateConfidence), evidenceCoverage: number01(qualityRaw.evidenceCoverage), duplicateRisk: Math.max(number01(qualityRaw.duplicateRisk, 0), duplicates.size / Math.max(1, taskCount)), overFragmentationRisk: overFragmented ? 1 : number01(qualityRaw.overFragmentationRisk, 0), missingActionRisk: number01(qualityRaw.missingActionRisk, 0), needsHumanReview: Boolean(qualityRaw.needsHumanReview) || overFragmented || decision === 'uncertain', reviewReasons: [...new Set([...strings(qualityRaw.reviewReasons, 20), ...(duplicates.size ? ['存在重复任务，已从默认结果中合并'] : []), ...(overFragmented ? ['任务数量超过安全阈值，可能拆分过细'] : []), ...(decision === 'uncertain' ? ['项目归属不确定'] : [])])] },
+    quality: { overallConfidence: number01(qualityRaw.overallConfidence), hierarchyConfidence: number01(qualityRaw.hierarchyConfidence), dateConfidence: number01(qualityRaw.dateConfidence), evidenceCoverage: number01(qualityRaw.evidenceCoverage), duplicateRisk: Math.max(number01(qualityRaw.duplicateRisk, 0), duplicates.size / Math.max(1, taskCount)), overFragmentationRisk: overFragmented ? 1 : number01(qualityRaw.overFragmentationRisk, 0), missingActionRisk: number01(qualityRaw.missingActionRisk, 0), needsHumanReview: Boolean(qualityRaw.needsHumanReview) || missingDependency || overFragmented || decision === 'uncertain', reviewReasons: [...new Set([...(missingDependency ? ['前置事项未能对应，请人工核对'] : []), ...strings(qualityRaw.reviewReasons, 20), ...(duplicates.size ? ['存在重复任务，已从默认结果中合并'] : []), ...(overFragmented ? ['任务数量超过安全阈值，可能拆分过细'] : []), ...(decision === 'uncertain' ? ['项目归属不确定'] : [])])] },
   }
 }

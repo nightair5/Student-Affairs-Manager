@@ -103,3 +103,85 @@ export function refinePredicate(task, quotes, context) {
 
   return null
 }
+
+// A deadline for filling out the actual form is a filing deadline. Checking,
+// collecting or drafting it, or a separately required hand-in, is different.
+export function isFormFiling(point, tasks, source, evidence) {
+  if (point.type !== 'task_deadline' || tasks.length !== 1 || !point.rawText || source.split(point.rawText).length !== 2
+      || /稍后|再交|另交|再提交|不提交|无需|不必|不要|草稿|练习|示例|样例|预填|手写|纸质|打印|带来|带到|待审核|改期|更正|取消|[？?]/u.test(source)) return false
+  const [task] = tasks
+  const name = task.actionObject
+  if (task.inferenceLevel !== 'explicit' || !/^(?:填写|填报)$/u.test(task.actionVerb)
+      || !/^[\p{Script=Han}A-Za-z0-9]{0,28}(?:确认单|回执单|登记表|申请表|申报表|反馈表|调查问卷)$/u.test(name)
+      || source.split(name).length !== 2 || /上传|提交|签字|盖章|审核后|草拟|仅供|报名|注册|交给|发给/u.test(source)
+      || task.timePointTempIds.length !== 1 || task.timePointTempIds[0] !== point.tempId) return false
+  return point.evidenceIds.some(id => {
+    const quote = evidence.get(id)?.quote
+    return task.evidenceIds.includes(id) && quote?.includes(point.rawText)
+      && quote.includes(task.actionVerb + name) && source.includes(quote)
+      && /截止|期限|[日号点分\d]前|最迟|最晚/u.test(quote)
+      && !/[。；;\n]/u.test(quote.trim().replace(/。$/u, ''))
+  })
+}
+
+// Keep the cited form in view when a later signature is required. Do not
+// auto-connect a signature to a particular document, or turn a reference
+// download into a deliverable. The user must confirm the proposed material.
+export function retainWorkingForm({ tasks, materials, evidence, source, claimed }) {
+  if (source.length > 360 || materials.length >= 40 || /不|免于|无需|无须|如需|可选|已签|已领|仅供|样张|示例|另行|取消|暂缓|代签|[？?]/u.test(source)) return
+  const collection = tasks.filter(t => t.actionVerb === '领取' && /(?:单|表|书)$/u.test(t.actionObject))
+  const signing = tasks.filter(t => /签字|签名|签章/u.test(t.actionVerb + t.actionObject))
+  if (collection.length !== 1 || signing.length !== 1 || source.split(/签字|签名|签章/u).length !== 2) return
+  const [receipt] = collection, [signature] = signing
+  const name = receipt.actionObject
+  const existing = materials.find(m => m.name === name && receipt.materialTempIds.includes(m.tempId)
+    && m.relatedTaskTempIds.includes(receipt.tempId) && m.evidenceIds.some(id => evidence.get(id)?.quote.includes(name)))
+  if (!/^[\p{Script=Han}A-Za-z0-9]{0,24}(?:申请单|申请表|审批单|审批表|登记表|回执单|确认单|承诺书|同意书)$/u.test(name)
+      || source.split(name).length !== 2 || receipt.materialTempIds.length !== (existing ? 1 : 0) || signature.materialTempIds.length
+      || tasks.some(t => t !== receipt && t !== signature && /领取|下载|打印|(?:表|单|书)$/u.test(t.actionVerb + t.actionObject))
+      || materials.some(m => m !== existing && (m.name.includes(name) || /单|表|书/u.test(m.name)))
+      || receipt.inferenceLevel !== 'explicit' || signature.inferenceLevel !== 'explicit') return
+  const quotes = task => task.evidenceIds.map(id => evidence.get(id)).filter(e => e?.quote && source.includes(e.quote))
+  const pick = quotes(receipt).find(e => e.quote.includes(name) && /领取|拿到|拿/u.test(e.quote))
+  const sign = quotes(signature).find(e => /签字|签名|签章/u.test(e.quote))
+  const tempId = 'form-for-' + receipt.tempId.slice(0, 80)
+  if (!pick || !sign) return
+  if (existing) return existing
+  if (claimed.has(tempId)) return
+  materials.push({ tempId, name, required: true, formatRequirements: [], namingRequirements: [], quantity: null,
+    submissionChannel: null, relatedTaskTempIds: [receipt.tempId], evidenceIds: [pick.id],
+    confidence: Math.min(0.7, receipt.confidence), selected: false })
+  receipt.materialTempIds = [tempId]
+  return materials.at(-1)
+}
+
+// In a correction, another explicit deadline may be left without its action.
+// Only restore a separately quoted delivery requirement, without guessing
+// which individual files are meant, linking it to the changed item or
+// silently preselecting a task.
+export function suggestUnlinkedDelivery({ tasks, materials, points, evidence, source, claimed }) {
+  if (source.length > 480 || tasks.length !== 1 || tasks[0].actionVerb !== '提交' || !tasks[0].evidenceIds.length
+      || materials.length >= 39 || /取消|暂停|无需|不再|无须|不用|未定|暂定|如果|如需|仅限|不必|已经|是否|免交|另行|老师|统一收取|[？?]/u.test(source)) return
+  const free = points.filter(p => p.type === 'submission_deadline' && !p.relatedTaskTempIds.length
+    && !p.relatedMaterialTempIds.length && !tasks[0].timePointTempIds.includes(p.tempId))
+  if (free.length !== 1) return
+  const [p] = free
+  if (p.evidenceIds.length !== 1 || !p.normalizedValue || p.needsConfirmation || !p.rawText || source.split(p.rawText).length !== 2) return
+  const quote = evidence.get(p.evidenceIds[0])?.quote
+  const found = /^(其余材料|其他材料|剩余材料)(?:提交|上交|递交)?截止(?:日期|时间)?(?:仍为|仍是|保持|不变仍为|依旧为)(\d{1,2}月\d{1,2}[日号](?:\d{1,2}[:：]\d\d)?)(?:前)?。?$/u.exec(quote)
+  if (!found || !source.split(/[。；;\n]/u).map(s => s.trim()).includes(quote.replace(/。$/u, ''))
+      || source.split(found[1]).length !== 2 || !p.rawText.includes(found[2])
+      || tasks[0].actionObject.includes('材料') || materials.some(m => m.name.includes('材料'))
+      || !tasks[0].evidenceIds.some(id => evidence.get(id)?.quote.includes(tasks[0].actionObject))
+      || !points.some(t => t.type === p.type && t.relatedTaskTempIds.includes(tasks[0].tempId)
+        && t.normalizedValue && t.normalizedValue !== p.normalizedValue)) return
+  const name = found[1], taskId = 'delivery-' + p.tempId.slice(0, 78), matId = 'material-' + p.tempId.slice(0, 78)
+  if (claimed.has(taskId) || claimed.has(matId)) return
+  const common = { evidenceIds: [p.evidenceIds[0]], selected: false, confidence: Math.min(p.confidence, 0.65) }
+  const task = { ...common, tempId: taskId, title: '提交' + name, actionVerb: '提交', actionObject: name, description: quote,
+    materialTempIds: [matId], timePointTempIds: [p.tempId], hierarchyType: 'task', estimatedMinutes: null,
+    userConfirmationRequired: true, inferenceLevel: 'strong_inference' }
+  const material = { ...common, tempId: matId, name, required: true, formatRequirements: [], namingRequirements: [],
+    quantity: null, submissionChannel: null, relatedTaskTempIds: [taskId] }
+  return { task, material, point: p }
+}

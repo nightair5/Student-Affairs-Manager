@@ -100,3 +100,83 @@ test('do not alter an anchored deadline, another action or an unverified quote',
     assert.equal(input.points[1].selected, true)
   }
 })
+
+function agenda(lines) {
+  const evidence = new Map()
+  const points = lines.map(([quote, raw, iso], index) => {
+    const id = 'line-' + index
+    evidence.set(id, { id, quote })
+    return { ...point('t' + index, raw, iso), timezone: 'Asia/Shanghai', evidenceIds: [id],
+      precision: iso ? 'exact' : 'vague', needsConfirmation: !iso, selected: Boolean(iso) }
+  })
+  return { source: lines.map(l => l[0]).join('；'), evidence, points, conflicts: [], ambiguities: [], timezone: 'Asia/Shanghai' }
+}
+
+test('a day-only heading does not authorize assuming a month for any of its clocks', () => {
+  const input = agenda([
+    ['7号排练安排：9:15签到', '9:15', '2027-03-07T09:15:00+08:00'],
+    ['11:20前提交清单', '11:20前', '2027-03-07T11:20:00+08:00'],
+    ['16:00前回执', '16:00前', '2027-03-07T16:00:00+08:00'],
+  ])
+  input.ambiguities.push({ field: '日期', message: '月份待查', id: 'm', evidenceIds: ['line-0'] })
+  guardQuotedTime(input)
+  const once = structuredClone(input)
+  guardQuotedTime(input)
+  assert.deepEqual(input, once)
+  assert.equal(input.ambiguities.length, 3)
+  for (const t of input.points) {
+    assert.equal(t.normalizedValue, null)
+    assert.ok(t.needsConfirmation && !t.selected && t.evidenceIds.includes('line-0'))
+    assert.equal(t.precision, 'vague')
+  }
+})
+
+test('exclude building numbers, relative dates, month headings and competing dates', () => {
+  for (const quote of ['8号楼10:00交卷', '本月8号10:00交卷', '下周8号10:00交卷', '8号或9号10:00交卷']) {
+    const input = agenda([[quote, '10:00', '2027-03-08T10:00:00+08:00']])
+    const original = structuredClone(input)
+    guardQuotedTime(input)
+    assert.deepEqual(input, original)
+  }
+})
+
+function reverse() {
+  return agenda([
+    ['资料在当日18:30上传', '当日18:30', null],
+    ['同日11:20校对', '同日11:20', null],
+    ['草稿6月5日9:15发放', '6月5日9:15', '2027-06-05T09:15:00+08:00'],
+  ])
+}
+
+test('a later date with matching timezone supports reviewable same-day values with both quotes', () => {
+  const input = reverse()
+  const anchor = structuredClone(input.points[2])
+  guardQuotedTime(input)
+  guardQuotedTime(input)
+  assert.deepEqual(input.points[2], anchor)
+  assert.deepEqual(input.points.slice(0, 2).map(p => p.normalizedValue),
+    ['2027-06-05T18:30:00+08:00', '2027-06-05T11:20:00+08:00'])
+  assert.equal(input.ambiguities.length, 2)
+  assert.ok(input.points.slice(0, 2).every(t => t.needsConfirmation && !t.selected && t.evidenceIds.includes('line-2')))
+})
+
+test('never inherit a different timezone, uncertain day, competing date or cross-paragraph date', () => {
+  for (const edit of [
+    i => { i.timezone = 'Asia/Tokyo' },
+    i => { i.points[2].timezone = 'UTC' },
+    i => { i.points[2].normalizedValue = '2027-06-05T09:15:00+09:00' },
+    i => { i.points[2].normalizedValue = '2027-06-03T09:15:00+08:00' },
+    i => { i.points[2].needsConfirmation = true },
+    i => { i.source += '，6月6日再核对' },
+    i => { i.source = i.source.replace('；草稿', '。\n草稿') },
+    i => { i.source += '，当地时间为准' },
+    i => { i.source = '并非' + i.source },
+    i => { i.points[2].evidenceIds = [] },
+  ]) {
+    const input = reverse()
+    edit(input)
+    const snapshot = structuredClone(input)
+    guardQuotedTime(input)
+    assert.deepEqual(input, snapshot)
+  }
+})

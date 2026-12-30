@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { alignAttendance } from './attendance.mjs'
+import { alignAttendance, guardMeetingDetails } from './attendance.mjs'
 import { normalizeRecognitionResult } from './recognition.mjs'
 
 function fixture(name = '校园音乐交流会', suffix = '') {
@@ -22,6 +22,120 @@ function unchanged(data) {
   alignAttendance(data)
   assert.deepEqual(data, original)
 }
+
+function venue(line, location = null) {
+  return {
+    events: [{ tempId: 'session', title: '模拟课堂', description: '周五模拟课堂，地点为' + location,
+      evidenceIds: ['session-ref'], selected: true, location }],
+    ambiguities: [{ id: 'clock', field: '授课时间', message: '周五几点开始？', evidenceIds: ['session-ref'] }],
+    points: [], tasks: [], source: line, evidence: new Map([['session-ref', { id: 'session-ref', quote: line }]]),
+  }
+}
+
+function unchangedMeeting(data) {
+  const original = structuredClone(data)
+  guardMeetingDetails(data)
+  assert.deepEqual(data, original)
+}
+
+test('a deferred venue gets its own question with the exact source even if the start is uncertain', () => {
+  const direct = venue('模拟课堂地点另行通知。')
+  guardMeetingDetails(direct)
+  assert.equal(direct.ambiguities[1].field, '活动地点')
+  for (const phrase of ['地点另行通知', '具体地点后续通知', '教室待定', '教室后面说']) {
+    const data = venue('周五上午模拟课堂，' + phrase + '。', phrase === '教室后面说' ? '教室后面' : null)
+    const refs = structuredClone(data.evidence)
+    guardMeetingDetails(data)
+    assert.equal(data.ambiguities.length, 2)
+    assert.equal(data.ambiguities[1].field, '活动地点')
+    assert.ok(data.ambiguities[1].message.includes(phrase))
+    assert.deepEqual(data.ambiguities[1].evidenceIds, ['session-ref'])
+    assert.equal(data.events[0].location, null)
+    assert.equal(data.events[0].selected, false)
+    assert.deepEqual(data.evidence, refs)
+    assert.equal(data.points.length, 0)
+    if (phrase === '教室后面说') assert.equal(data.events[0].description.includes('地点为'), false)
+    unchangedMeeting(data)
+  }
+})
+
+test('does not erase physical places or assign a different event’s venue', () => {
+  unchangedMeeting(venue('模拟课堂在教室后面集合。', '教室后面'))
+  unchangedMeeting(venue('模拟课堂在教室后面说普通话。', '教室后面'))
+  unchangedMeeting(venue('模拟课堂在教室后面说。', '教室后面'))
+  unchangedMeeting(venue('模拟课堂地点另行通知。后定在教学楼。', '教学楼'))
+  unchangedMeeting(venue('模拟课堂，教室另行通知。改为线上。', '线上'))
+  unchangedMeeting(venue('模拟课堂。另有体育活动，地点另行通知。'))
+  const two = venue('模拟课堂，教室另行通知。')
+  two.events.push({ tempId: 'another', title: '其他活动' })
+  unchangedMeeting(two)
+  const missing = venue('模拟课堂，教室另行通知。')
+  missing.evidence.get('session-ref').quote = '模拟课堂'
+  unchangedMeeting(missing)
+})
+
+function review() {
+  const snippets = ['请先准备研究计划', '专家组近日将核查', '具体日期另行通知']
+  const evidence = new Map(snippets.map((quote, i) => ['q' + i, { id: 'q' + i, quote }]))
+  const common = { normalizedValue: null, needsConfirmation: true, precision: 'vague', selected: false }
+  return {
+    tasks: [{ tempId: 'outline', actionVerb: '准备', timePointTempIds: ['soon', 'personal'],
+      evidenceIds: ['q0'], materialTempIds: ['paper'], selected: true }],
+    events: [{ tempId: 'review', title: '专家组核查', startTimePointTempId: 'later', selected: true, evidenceIds: ['q1', 'q2'] }],
+    points: [
+      { ...common, tempId: 'soon', rawText: '近日', type: 'task_deadline', relatedTaskTempIds: ['outline'],
+        relatedMaterialTempIds: ['paper'], evidenceIds: ['q1'] },
+      { ...common, tempId: 'later', rawText: snippets[2], type: 'event_start', relatedTaskTempIds: [],
+        relatedMaterialTempIds: [], evidenceIds: ['q2'] },
+      { tempId: 'personal', rawText: '周一前', type: 'task_deadline', relatedTaskTempIds: ['outline'], selected: true },
+    ],
+    ambiguities: [{ id: 'review-date', field: '核查日期', evidenceIds: ['q2'] }],
+    source: snippets.join('，') + '。另请周一前备好提纲。', evidence,
+  }
+}
+
+test('one host review retains both citations and leaves a separate personal deadline intact', () => {
+  const data = review()
+  const { evidence, ambiguities, points } = structuredClone(data)
+  guardMeetingDetails(data)
+  assert.deepEqual(data.evidence, evidence)
+  assert.deepEqual(data.ambiguities, ambiguities)
+  assert.equal(data.points.length, 2)
+  assert.deepEqual(data.points[1], points[2])
+  assert.deepEqual(data.points[0].evidenceIds, ['q1', 'q2'])
+  assert.equal(data.points[0].type, 'event_start')
+  assert.equal(data.points[0].normalizedValue, null)
+  assert.equal(data.points[0].selected, false)
+  assert.deepEqual(data.points[0].relatedTaskTempIds, [])
+  assert.deepEqual(data.points[0].relatedMaterialTempIds, [])
+  assert.equal(data.events[0].startTimePointTempId, 'soon')
+  assert.equal(data.events[0].selected, false)
+  assert.deepEqual(data.tasks[0].timePointTempIds, ['personal'])
+  assert.equal(data.tasks[0].selected, false)
+  unchangedMeeting(data)
+})
+
+test('preserves independent dates and ambiguous actors without reclassifying tasks', () => {
+  for (const change of [
+    d => { d.source += '另有核查安排。' },
+    d => { d.source = d.source.replace('专家组近日将核查', '学生近日将核查') },
+    d => { d.source = d.source.replace('核查，', '核查前完成，') },
+    d => { d.events[0].title = '校方审核' },
+    d => { d.events = [] },
+    d => { d.events[0].startTimePointTempId = 'personal' },
+    d => { d.tasks[0].actionVerb = '提交' },
+    d => { d.points[0].precision = 'exact' },
+    d => { d.points[0].normalizedValue = '2027-06-30' },
+    d => { d.points[0].evidenceIds = ['q0'] },
+    d => { d.points[0].relatedMaterialTempIds = ['unknown'] },
+    d => { d.points[1].type = 'task_deadline' },
+    d => { d.points[1].rawText = '其他日期' },
+  ]) {
+    const data = review()
+    change(data)
+    unchangedMeeting(data)
+  }
+})
 
 test('pure attendance gets one unselected event with the cited start and location', () => {
   const data = fixture()

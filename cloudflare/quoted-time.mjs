@@ -68,7 +68,86 @@ function guardRelative(point, refs, ambiguities, source) {
     options: [], evidenceIds: [ref.id] })
 }
 
-export function guardQuotedTime({ points, conflicts, ambiguities, evidence, source }) {
+// A day number is not evidence for the current month. Limit inheritance to
+// a single, short, quoted agenda with no competing dates or relative anchors.
+const clock = /(?<!\d)([01]?\d|2[0-3])[:：]([0-5]\d)(?![\d:：])/gu
+const sameDay = /(?:同日|当日)\s*([01]?\d|2[0-3])[:：]([0-5]\d)(?![\d:：])/gu
+const otherAnchor = /昨天|今天|明天|后天|次日|隔日|翌日|月底|星期|周[一二三四五六日天]|[上下本]周|(?:\d+|[一二三四五六七八九十]+)天[后前内]|\d[./-]\d|跨日|凌晨|午夜|前一晚/u
+
+function cited(point, evidence, line, pattern) {
+  return point.evidenceIds.map(id => evidence.get(id)).find(e =>
+    e?.quote && line.split(e.quote).length === 2 && e.quote.includes(pattern))
+}
+
+function askDate(point, refs, ambiguities, message, missingMonth) {
+  const prior = ambiguities.find(a => a.evidenceIds.includes(refs[0])
+    && (!a.message.startsWith('原文只写了“') || a.message.includes(point.rawText))
+    && /日期|月份|截止|时限|时间/u.test(a.field) && (missingMonth ? /月份|未写月|未给出月/u : /当日|同日/u).test(a.message))
+  const id = 'schedule-' + point.tempId.slice(0, 80)
+  if (prior) {
+    prior.message = message
+    prior.evidenceIds = [...new Set([...prior.evidenceIds, ...refs])]
+  } else if (ambiguities.length < 30 && !ambiguities.some(a => a.id === id)) {
+    ambiguities.push({ id, field: '日程日期', message, evidenceIds: refs, options: [] })
+  }
+  point.evidenceIds = [...new Set([...point.evidenceIds, ...refs])]
+  point.needsConfirmation = true
+  point.selected = false
+}
+
+function missingMonth(points, evidence, line, ambiguities) {
+  if (/[年月]|[一二三四五六七八九十]+[日号]/u.test(line)) return
+  const days = [...line.matchAll(/(?<![\d第])([12]\d|3[01]|0?[1-9])[日号](?!楼|馆|教室|车|线|房|门|室|厅|桌|座|组|队|选手|码|窗口|设备|院|站|航|台|店|地铁|柜|宿舍|公寓|场地|内|后|历)/gu)]
+  if (days.length !== 1) return
+  const day = days[0]
+  const heading = points.map(p => cited(p, evidence, line, day[0])).find(Boolean)
+  if (!heading) return
+  for (const point of points) {
+    const own = cited(point, evidence, line, day[0])
+    const clocks = [...point.rawText.matchAll(clock)]
+    const local = clocks.length === 1 && cited(point, evidence, line, clocks[0][0])
+    if (!own && (!local || line.indexOf(local.quote) < day.index)) continue
+    if (!point.rawText.includes(day[0]) && !local) continue
+    if (point.normalizedValue && Number(String(point.normalizedValue).slice(8, 10)) !== Number(day[1])) continue
+    const refs = local && local.id !== heading.id ? [local.id, heading.id] : [heading.id]
+    Object.assign(point, { normalizedValue: null, precision: 'vague', isAllDay: false })
+    askDate(point, refs, ambiguities, '原文只写了“' + day[0] + '”，请核对“' + point.rawText + '”对应的月份。', true)
+  }
+}
+
+function laterDate(points, evidence, line, ambiguities, timezone) {
+  if (timezone !== 'Asia/Shanghai' || /时区|当地时间|夏令时|UTC|GMT|美东|东京时间|纽约时间|[?？]|可能|预计|暂定|约|或者|改为|更正|延至|取消|另行|另有|另外|另一|其他|分别为|不在|不再|并非|不是|不同日|非同日|非当日|如果|无需|不必|待定/iu.test(line)) return
+  const dates = [...line.matchAll(dateToken)]
+  if (dates.length !== 1 || !dates[0][4] || (line.match(/\d+[日号月]/gu) || []).length !== 2) return
+  const date = dates[0]
+  const anchors = points.filter(p => p.type.endsWith('_deadline') && p.timezone === timezone && !p.needsConfirmation
+    && p.precision === 'exact' && p.rawText.includes(date[0]) && sameDate(date, p.normalizedValue)
+    && p.normalizedValue.endsWith('+08:00') && cited(p, evidence, line, date[0]))
+  if (anchors.length !== 1) return
+  const anchor = anchors[0]
+  const day = anchor.normalizedValue.slice(0, 10)
+  if (!Number.isFinite(Date.parse(day)) || new Date(day).toISOString().slice(0, 10) !== day || !/^20\d\d-/u.test(day)) return
+  const dateRef = cited(anchor, evidence, line, date[0])
+  for (const point of points) {
+    if (!point.type.endsWith('_deadline') || point.normalizedValue !== null || point.timezone !== timezone) continue
+    const matches = [...point.rawText.matchAll(sameDay)]
+    if (matches.length !== 1) continue
+    const [phrase, hour, minute] = matches[0]
+    const ref = cited(point, evidence, line, phrase)
+    if (!ref || line.split(phrase).length !== 2 || line.indexOf(phrase) > date.index
+        || [...ref.quote.matchAll(clock)].length !== 1 || /左右|前后|大概|大约|推迟|待定|至|到[0-9]|[~～—-]/u.test(ref.quote)) continue
+    const value = day + 'T' + hour.padStart(2, '0') + ':' + minute + ':00+08:00'
+    Object.assign(point, { normalizedValue: value, precision: 'exact', isAllDay: false })
+    askDate(point, [ref.id, dateRef.id], ambiguities, '请核对“' + phrase + '”是否与后文“' + date[0] + '”在同一天。', false)
+  }
+}
+
+export function guardQuotedTime({ points, conflicts, ambiguities, evidence, source, timezone }) {
+  const line = source.trim()
+  if (line && line.length <= 250 && !conflicts.length && !/[。！!\n]/u.test(line.replace(/[。！!]+$/u, '')) && !otherAnchor.test(line)) {
+    if (/\d月/u.test(line)) laterDate(points, evidence, line, ambiguities, timezone)
+    else missingMonth(points, evidence, line, ambiguities)
+  }
   for (const conflict of conflicts) {
     const pair = points.filter(p => p.type.endsWith('_deadline') && conflict.entityTempIds.includes(p.tempId))
     if (pair.length !== 2 || conflict.evidenceIds.length !== 1
