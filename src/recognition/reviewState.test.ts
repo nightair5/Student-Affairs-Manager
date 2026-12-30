@@ -53,6 +53,48 @@ describe('E2 confirmation and readback use the same selected entities', () => {
     expect(restored.drafts[0].items[1].suggestion.materials).toEqual(['授权书'])
   })
 
+  it('keeps voluntary registration and attendance out of a batch until the event is explicitly selected', () => {
+    const base = setup('请于4月8日17点前提交报告。交流会定于4月12日14:30在机房A102举行，本活动自愿报名。')
+    const result = base.extractionDrafts[0].result!
+    const event = result.events[0]
+    // Model a cloud response with an explicit optional registration and an independently known start.
+    event.selected = false
+    event.inferenceLevel = 'explicit'
+    result.standaloneTasks.push({
+      tempId: 'registration', parentTempId: null, hierarchyType: 'task', title: '报名交流会',
+      actionVerb: '报名', actionObject: '交流会', description: '本活动自愿报名', completionCriteria: [],
+      estimatedMinutes: 5, statusSuggestion: 'todo', prioritySuggestion: 'medium', dependencyTempIds: [],
+      materialTempIds: [], timePointTempIds: [], evidenceIds: event.evidenceIds, confidence: 0.9,
+      inferenceLevel: 'explicit', userConfirmationRequired: true, selected: false,
+    })
+    const draft = load(base).drafts[0]
+    expect(draft.items.find(item => item.suggestion.id === 'registration')?.selected).toBe(false)
+    const first = reviewPlanInput(draft, [])
+    expect(first.error).toBe('')
+    expect(first.selection?.eventTempIds).toEqual([])
+    expect(first.selection?.timePointTempIds).not.toContain(event.startTimePointTempId)
+    const saved = applyDomainCommitPlan(base, buildReviewPlan(base, draft.id, first.selection!))
+    const restored = load(saved)
+    expect(restored.tasks.map(task => task.title)).toEqual(['提交报告'])
+    expect(saved.events).toHaveLength(0)
+    expect(saved.timePoints.some(point => point.type === 'event_start')).toBe(false)
+    const pending = restored.drafts[0]
+    expect(pending.items.find(item => item.suggestion.id === 'registration')).toMatchObject({ status: '待确认', selected: false })
+    const recognition = pending.recognitionResult!
+    expect(recognition.events[0].selected).toBe(false)
+    restored.drafts[0] = {
+      ...pending,
+      recognitionResult: { ...recognition, events: recognition.events.map(item => ({ ...item, selected: item.tempId === event.tempId })) },
+    }
+    const edited = mergeLegacyViewIntoWorkspaceV8(saved, restored)
+    const next = reviewPlanInput(load(edited).drafts[0], [])
+    expect(next.selection).toMatchObject({ taskTempIds: [], eventTempIds: [event.tempId], timePointTempIds: [event.startTimePointTempId] })
+    const confirmed = applyDomainCommitPlan(edited, buildReviewPlan(edited, draft.id, next.selection!))
+    expect(confirmed.tasks).toHaveLength(1)
+    expect(confirmed.events).toHaveLength(1)
+    expect(load(confirmed).events[0].startAt).toMatch(/^2026-04-12T14:30/)
+  })
+
   it('respects standalone grouping without carrying stale stage links into independent time points', () => {
     const base = setup('请于4月8日17点前提交报名表。')
     const result = base.extractionDrafts[0].result!

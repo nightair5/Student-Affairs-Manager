@@ -356,6 +356,45 @@ function publicDisplayOnly(points, source, evidence) {
     && p.evidenceIds.some(id => evidence.get(id)?.quote.includes(p.rawText)))
 }
 
+// Voluntary participation is a choice. Preserve concrete registration steps
+// for review, but a bare participation policy cannot create an extra duty.
+function voluntaryRegistration(tasks, events, points, materials, evidence, source) {
+  const cue = /自愿(?:报名|参加|参与)|(?:参加|参与|报名)(?:完全)?自愿|自愿选择是否(?:报名|参加)/u
+  const redundant = new Set()
+  if (!cue.test(source) || PROMPT_INJECTION_SIGNAL.test(source)) return redundant
+  const hasCue = item => item.evidenceIds.some(id => {
+    const quote = evidence.get(id)?.quote
+    if (!quote || !source.includes(quote)) return false
+    const subject = item.actionObject || item.title
+    return quote.split(/[。；;！？\n]/u).some(sentence =>
+      cue.test(sentence) && !/并非自愿|不是自愿|取消自愿|改为必修|必须参加|务必参加/u.test(sentence)
+      && (sentence.includes(subject) || (events.length <= 1 && !quote.includes(subject))))
+  })
+  const optionalEvents = events.filter(event => hasCue(event)
+    || (events.length === 1 && tasks.some(t => t.actionVerb === '报名' && t.actionObject === event.title && hasCue(t))))
+  for (const event of optionalEvents) event.selected = false
+  for (const task of tasks) {
+    if (task.actionVerb !== '报名' || (!hasCue(task) && !optionalEvents.some(e => e.title === task.actionObject))) continue
+    task.selected = false
+    const event = optionalEvents.find(e => e.title === task.actionObject
+      && e.evidenceIds.some(id => task.evidenceIds.includes(id)))
+    if (!event || events.length !== 1 || task.parentTempId || task.dependencyTempIds.length || task.timePointTempIds.length
+        || task.materialTempIds.length || task.completionCriteria.length || task.hierarchyType !== 'task'
+        || tasks.some(t => t.parentTempId === task.tempId || t.dependencyTempIds.includes(task.tempId))
+        || [...points, ...materials].some(item => item.relatedTaskTempIds.includes(task.tempId))) continue
+    const bare = /(?:^|[，,。；;：:\n])\s*(?:本(?:次)?(?:活动|讲座|培训|课程))?\s*自愿报名(?=[。；;，,！!\n]|$)/u
+    if (bare.test(source) && !/报名|申请|链接|登记|填表|填写|扫码|名额|截止|预约|网址|二维码|私信|联系|回复|提交|交给|发给|报给|平台|https?:/u.test(source.replace(bare, ''))) {
+      redundant.add(task)
+    }
+  }
+  return redundant
+}
+
+function channelOrNull(value) {
+  const name = text(value, 100)
+  return /^(?:上传|上交|提交|交付|发送|报送|递交|交|提供|填写|未说明|未指定|未提及|不详|未知|待定)$/u.test(name) ? null : name || null
+}
+
 export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone = 'Asia/Shanghai') {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.schemaVersion !== '2.0') return null
   const rawEvidence = Array.isArray(raw.evidence) ? raw.evidence : []
@@ -391,7 +430,7 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone 
   })
   let materials = (Array.isArray(raw.materials) ? raw.materials : []).slice(0, 60).flatMap((item, index) => {
     if (!item || typeof item !== 'object' || Array.isArray(item) || !text(item.name, 100)) return []
-    return [{ tempId: text(item.tempId, 100, `material-${index + 1}`), name: text(item.name, 100), required: item.required !== false, formatRequirements: strings(item.formatRequirements, 10), namingRequirements: strings(item.namingRequirements, 10), quantity: Number.isFinite(item.quantity) ? Math.max(1, Math.min(100, Math.round(item.quantity))) : null, submissionChannel: text(item.submissionChannel, 100) || null, relatedTaskTempIds: strings(item.relatedTaskTempIds), evidenceIds: strings(item.evidenceIds).filter((id) => evidenceIds.has(id)), confidence: number01(item.confidence), selected: item.required !== false && item.selected !== false && strings(item.evidenceIds).some((id) => evidenceIds.has(id)) }]
+    return [{ tempId: text(item.tempId, 100, `material-${index + 1}`), name: text(item.name, 100), required: item.required !== false, formatRequirements: strings(item.formatRequirements, 10), namingRequirements: strings(item.namingRequirements, 10), quantity: Number.isFinite(item.quantity) ? Math.max(1, Math.min(100, Math.round(item.quantity))) : null, submissionChannel: channelOrNull(item.submissionChannel), relatedTaskTempIds: strings(item.relatedTaskTempIds), evidenceIds: strings(item.evidenceIds).filter((id) => evidenceIds.has(id)), confidence: number01(item.confidence), selected: item.required !== false && item.selected !== false && strings(item.evidenceIds).some((id) => evidenceIds.has(id)) }]
   })
   let timePoints = (Array.isArray(raw.timePoints) ? raw.timePoints : []).slice(0, 60).flatMap((item, index) => {
     if (!item || typeof item !== 'object' || Array.isArray(item) || !TIME_POINT_TYPES.has(item.type)) return []
@@ -496,7 +535,9 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone 
     event.evidenceIds.some((id) => task.evidenceIds.includes(id))
       || event.title.includes(task.actionObject)
       || task.actionObject.includes(event.title))
+  const voluntary = voluntaryRegistration(currentTasks, events, timePoints, materials, evidenceById, trustedActionContent)
   const keepTask = (task) => {
+    if (voluntary.has(task)) return false
     if (informationOnly || !hasTrustedEvidence(task) || FORMAT_ONLY_VERBS.has(task.actionVerb) || eventSupportsTask(task)) return false
     if (PASSIVE_RESULT_VERBS.has(task.actionVerb) && PASSIVE_RESULT_OBJECT.test(task.actionObject) && !hasSupportedAction(task)) return false
     if (hasSupportedAction(task)) return true

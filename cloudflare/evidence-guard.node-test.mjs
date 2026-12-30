@@ -32,6 +32,54 @@ const missing = result => report(result).issues.filter(issue => issue.code === '
 const merge = (start, candidate, issues = report(start)) => mergeRecognitionRepair(start, candidate, issues, source)
 
 const reference = '2027-03-04T20:00:00Z'
+test('a bare participation choice is not a second duty and the event is not preselected', () => {
+  const event = { tempId: 'ev', title: '陶艺体验课', selected: true, inferenceLevel: 'explicit', evidenceIds: ['shared'] }
+  const task = { tempId: 'enroll', title: '报名陶艺体验课', actionVerb: '报名', actionObject: '陶艺体验课',
+    selected: true, inferenceLevel: 'explicit', evidenceIds: ['shared'] }
+  const check = (line, changes = {}) => normalizeRecognitionResult({ ...base,
+    timePoints: [], standaloneTasks: [task], events: [event], evidence: [{ id: 'shared', quotedText: line }], ...changes,
+  }, line, reference)
+  const line = '陶艺体验课安排在周六，本次活动自愿报名。'
+  const result = check(line)
+  assert.equal(result.standaloneTasks.length, 0)
+  assert.equal(result.events[0].selected, false)
+  assert.equal(result.evidence[0].quotedText, line)
+  const concrete = check(line + '通过课程平台填写登记表。')
+  assert.equal(concrete.standaloneTasks[0].selected, false)
+  assert.equal(concrete.events[0].selected, false)
+  const due = { ...point('cutoff', 'registration_deadline', '周五', 'vague'), relatedTaskTempIds: ['enroll'] }
+  assert.equal(check(line, { timePoints: [due] }).standaloneTasks[0].selected, false)
+  assert.equal(check(line, { events: [] }).standaloneTasks[0].selected, false)
+  const required = check('所有学员都须报名陶艺体验课。')
+  const denied = check('陶艺体验课并非自愿参加，全员必须参加。')
+  assert.equal(denied.events[0].selected, true)
+  const split = check(line, { events: [{...event, evidenceIds: ['activity']}],
+    evidence: [{id: 'activity', quotedText: '陶艺体验课安排在周六'}, {id: 'shared', quotedText: '本次活动自愿报名'}] })
+  assert.equal(split.events[0].selected, false)
+  assert.equal(split.standaloneTasks[0].selected, false)
+  assert.equal(required.events[0].selected, true)
+  assert.equal(required.standaloneTasks[0].selected, true)
+})
+
+test('voluntary attendance does not change independent required tasks or other events', () => {
+  const line = '陶艺体验课自愿参加。'
+  const other = '全体参加班会并提交学期总结。'
+  const result = normalizeRecognitionResult({ ...base, evidence: [{ id: 'one', quotedText: line }, { id: 'two', quotedText: other }],
+    events: [{ title: '陶艺体验课', evidenceIds: ['one'] }, { title: '班会', evidenceIds: ['two'] }],
+    standaloneTasks: [{ title: '提交学期总结', actionVerb: '提交', actionObject: '学期总结', evidenceIds: ['two'] }],
+  }, line + other, reference)
+  assert.deepEqual(result.events.map(item => item.selected), [false, true])
+  assert.equal(result.standaloneTasks[0].selected, true)
+})
+
+test('a delivery verb alone is never shown as a submission destination', () => {
+  const channels = ['上传', ' 提交 ', '发送', '未说明', '学院系统', '课程平台上传区']
+  const result = normalizeRecognitionResult({ ...base, materials: channels.map((submissionChannel, i) => ({
+    tempId: 'art-' + i, name: '练习' + i, submissionChannel, evidenceIds: ['shared'],
+  })) }, source, reference)
+  assert.deepEqual(result.materials.map(m => m.submissionChannel), [null, null, null, null, '学院系统', '课程平台上传区'])
+})
+
 function noon(text, rawText = '4月6日中午', changes = {}, now = reference, zone = 'Asia/Shanghai') {
   return normalizeRecognitionResult({ ...base,
     timePoints: [point('paper', 'submission_deadline', rawText, 'vague')],
