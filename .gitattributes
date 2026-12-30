@@ -1,0 +1,5 @@
+# Preserve the HTML build and frozen dataset bytes on Windows.
+index.html text eol=lf
+src/recognition/e2/generalizationDataset.ts text eol=lf
+src/recognition/e2/goldenDataset.ts text eol=lf
+src/recognition/e2/holdoutDataset.ts text eol=lf

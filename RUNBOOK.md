@@ -12,6 +12,8 @@
 
 ### 每两周
 
+本分支的安全修复将 Vitest 更新至 4.1.12，并更新开发依赖锁定版本。请使用 Node.js 22.19 以上的 22.x 或当前 24.x 运行完整验证。按锁文件执行 npm ci，再分别在 UTC 和 Asia/Shanghai 运行测试。完整依赖审计和运行依赖审计都要保留，不能用后者代替前者。Windows 检出时，首页模板和三份冻结评测文件按 .gitattributes 保持 LF 换行，避免换行转换改变文件校验值。
+
 ```bash
 npm ci
 npm run lint
