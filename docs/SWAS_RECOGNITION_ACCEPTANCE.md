@@ -10,7 +10,7 @@
 
 ```powershell
 $o='http://127.0.0.1:18943'
-node scripts/run-recognition-e2.mjs --provider=deepseek-production --dataset=generalization --label=example-new-batch --origin=$o --endpoint=$o/api/deepseek --expected-prompt=recognition-2.5.1 --transport=fetch --limit=3 --resume=true
+node scripts/run-recognition-e2.mjs --provider=deepseek-production --dataset=generalization --label=example-new-batch --origin=$o --endpoint=$o/api/deepseek --expected-prompt=recognition-2.6.0 --transport=fetch --limit=3 --resume=true
 ```
 
 小批次仅验证连通与开发问题。完整候选使用新标签，先评估 108 条开发集，再依次评估 110 条 Golden 与已暴露的 40 条 Holdout。每组必须通过 gates.ts 中的全部 13 项门槛，开发额外要求任务精确率和召回率各至少 85%、时间至少 80%、事件至少 88%、重大修改率至多 30%。历史已暴露集仅作回归，禁止反向调参。任何未通过都须记录并停止依赖它的后续环节。
@@ -26,3 +26,9 @@ node scripts/run-recognition-e2.mjs --provider=deepseek-production --dataset=gen
 2.5.0 的首批开发运行在第 9 条遇到 HTTP 502 INVALID_AI_RESPONSE 后停止。保留该批次，不补发、不移除失败。原有记录不能区分 JSON、长度或版本问题。2.5.1 要求输出紧凑、显式版本、主题证据及具体动作。管线 2.2.3 拒绝被截断的响应，增加不含正文的错误分类。任务动作仅在已引用的原文明确要求完成阅读时细化。已有对象与同一句内唯一标题吻合时，补充逐字标题依据并保留原证据和勾选状态。
 
 新批次为串行，派发间隔至少 8 秒。仅开发集允许隔离的 502 INVALID_AI_RESPONSE 在前后状态同版本、单次上游回执核销、无未结算调用且预算充足时记录失败并处理下一条。仍按严重错误、重大修改、无效输出和未召回计分。连续出现两次时停止。未知状态、传输错误或版本漂移均停止，评测器绝不以重试替换历史失败。仅有部分样本的成绩不能放行。
+
+## 2.6.0 与管线 2.3.0
+
+本次迭代只使用已公开的 Development，不读新盲测、不按暴露集调参。新增运行模块 cloudflare/action-predicate.mjs 也必须随发行包一起校验并部署。动作规范化只对已引用的局部原句生效，原题目、条件与原文保留。两个不同动作有各自独立宾语且无依赖和时间冲突时才能拆开。涉及范围不明或由程序拆出的建议不默认选择。对“出示并交件”和“同一动作提交多个文件”做分别测试。举办方评审的时间不能当成学生的交付截止。遇到同一任务的明确改期保留旧时间以供对照，不让用户默认带入已作废时间。
+
+校验器 2.2.0 将每个独立的未决时间与对应引文和提问匹配，地点或渠道问题不能代替日期问题。本机同一无月份标题下的多条时刻仍只问一次月份。修复器 1.2.0 拒绝无依据的新增内容，修复仅限已被标出的问题，最多一次。提示词更清楚地区分活动、核验、申请和材料，提醒单独标注未确定基准和依赖它的期限。开发运行结束前不修改该批的候选。同一版本的离线回放只用于检查规则，不计入真实 API 成绩。第三方标注及盲测资料在候选通过后才能接入。

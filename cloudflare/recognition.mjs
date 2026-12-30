@@ -1,3 +1,4 @@
+import { refinePredicate } from './action-predicate.mjs'
 import {
   RECOGNITION_MODEL_NAME,
   RECOGNITION_PROMPT_VERSION,
@@ -90,7 +91,7 @@ function normalizeTask(value, index, evidenceIds) {
     confidence: number01(value.confidence),
     inferenceLevel: actionVerb && actionObject && referencedEvidence.length ? inferenceLevel : 'optional_suggestion',
     userConfirmationRequired: true,
-    selected: Boolean(actionVerb && actionObject && referencedEvidence.length && inferenceLevel === 'explicit'),
+    selected: value.selected !== false && Boolean(actionVerb && actionObject && referencedEvidence.length && inferenceLevel === 'explicit'),
   }
 }
 
@@ -99,6 +100,12 @@ function deadlineRole(point, tasks, evidence) {
   const registration = tasks.some((task) => task.actionVerb === '报名' || task.actionVerb === '组队')
   const submission = tasks.some((task) => SUBMISSION_VERBS.has(task.actionVerb))
   if (registration && submission) return point.type
+  const personal = tasks.every(t => /^(?:办理|办结|完成|确认|核验|核对|认证)$/u.test(t.actionVerb))
+  if (personal && /核验|认证|确认|手续|备案|办理|复核/u.test(evidence)
+      && !/交付|填报|提交|收件|报送|上传|缴交|报名|组队|注册/u.test(evidence)) return 'task_deadline'
+  if (point.type === 'registration_deadline' && !registration && !submission
+      && tasks.every(t => /确认|核对|核验/u.test(t.actionVerb))
+      && /确认|核对|核验/u.test(evidence) && !/注册|报名|组队/u.test(evidence)) return 'task_deadline'
   if (registration) return 'registration_deadline'
   // A shared quote can contain several deadlines. A registration marker from
   // another clause must not relabel this action's own submission time.
@@ -107,6 +114,195 @@ function deadlineRole(point, tasks, evidence) {
   if (local.length === 1 && REGISTRATION_EVIDENCE.test(local[0])
     && !tasks.some((task) => SUBMISSION_VERBS.has(task.actionVerb) && local[0].includes(task.actionVerb))) return 'registration_deadline'
   return submission ? 'submission_deadline' : point.type
+}
+
+// An explicit task can still be aimed at a group whose membership the app
+// cannot know. Only apply the restriction to work in that same cited sentence.
+function guardAudience(tasks, events, ambiguities, evidence, source) {
+  const cue = /(?:候选人|候选者|获选者|入围者|入围团队|入围选手|进入复赛的团队|中签者|获奖者|已录用(?:的)?(?:学生|同学|志愿者)|已报名(?:的)?(?:学生|同学|成员)|已完成[^。；\n]{1,14}的同学)(?=的|请|均|需要|务必|须|应|注意|可|在|于|执行|[：:，,、。；\n]|$)/u
+  if (PROMPT_INJECTION_SIGNAL.test(source)) return
+  const refs = new Map(evidence.map(e => [e.id, e]))
+  const sentences = source.split(/[。；;！？\n]/u)
+  for (const entity of [...tasks, ...events]) {
+    const quotes = entity.evidenceIds.map(id => refs.get(id)?.quote?.replace(/[。；;！？\n]+$/u, '')).filter(Boolean)
+    if (!quotes.length || !quotes.every(quote => source.split(quote).length === 2)) continue
+    const relevant = sentences.filter(line => quotes.some(quote => line.includes(quote)))
+    if (relevant.length !== 1 || relevant[0].length > 260) continue
+    const line = relevant[0]
+    const group = line.match(cue)?.[0]
+    if (!group || /公示|名单|评选|推荐|选出|投票|提名|联系|告知|负责通知|发给|包括|并非|无需|不必|不用|所有人|全体|其余|其他人/u.test(line)) continue
+    entity.selected = false
+    const prior = ambiguities.find(a => /适用对象|适用范围|资格条件|受众|参与资格/u.test(a.field)
+      && (a.message.includes(group) || a.evidenceIds.some(id => refs.get(id)?.quote.includes(group))))
+    if (prior || ambiguities.length >= 30) continue
+    const id = 'audience-' + entity.tempId.slice(0, 80)
+    if (ambiguities.some(a => a.id === id)) continue
+    let ref = evidence.find(e => line.includes(e.quote) && e.quote.includes(group))
+    if (!ref && evidence.length < 120 && !refs.has('ref-' + id)) {
+      ref = { id: 'ref-' + id, sourceId: 'pending-source', quote: line, quotedText: line,
+        field: 'requirement', extractionMethod: 'ai', confidence: 0.8 }
+      evidence.push(ref)
+      refs.set(ref.id, ref)
+    }
+    if (ref) ambiguities.push({ id, field: '适用对象', message: '通知提到了“' + group + '”，请核对自己是否属于这一范围。',
+      options: [], evidenceIds: [ref.id] })
+  }
+}
+
+// Use both the linked pair and its quoted change statement. Chronological order
+// alone is unsafe: a deadline can move forward as well as back.
+function guardChangedDates(conflicts, points, evidence, ambiguities, source) {
+  for (const conflict of conflicts) {
+    const pair = points.filter(p => p.type.endsWith('_deadline') && conflict.entityTempIds.includes(p.tempId))
+    if (pair.length !== 2 || !pair[0].relatedTaskTempIds.some(id => pair[1].relatedTaskTempIds.includes(id))) continue
+    const citations = conflict.evidenceIds.map(id => evidence.get(id)).filter(e => e && source.includes(e.quote))
+    if (citations.length === 0 || !pair.every(p => p.rawText && citations.some(e => e.quote.includes(p.rawText)))) continue
+    const ordered = citations.map(c => ({ ...c, at: source.indexOf(c.quote) })).sort((a, b) => a.at - b.at)
+    const statement = source.slice(ordered[0].at, Math.max(...ordered.map(e => e.at + e.quote.length)))
+    if (statement.length > 200 || !/(?:改为|改到|改至|更正为|调整至|延至|提前至|推迟到|原来.{1,60}现在是)/u.test(statement)
+        || /暂不|并非|没有|未改|不改|不调整|是否|考虑|提议|如果|[？?]/u.test(statement)) continue
+    const marker = statement.search(/(?:改为|改到|改至|更正为|调整至|延至|提前至|推迟到|现在是)/u)
+    const beforeChange = p => statement.indexOf(p.rawText) + p.rawText.length <= marker
+    const old = pair.filter(p => statement.indexOf(p.rawText) >= 0 && beforeChange(p)
+      && statement.indexOf(p.rawText) === statement.lastIndexOf(p.rawText))
+    const resolved = old.length === 1 && pair.some(p => p !== old[0] && statement.indexOf(p.rawText) + p.rawText.length > marker)
+    const uncertain = resolved ? old : pair
+    for (const point of uncertain) {
+      point.needsConfirmation = true
+      point.selected = false
+      if (resolved) {
+        const excerpt = statement.slice(0, statement.indexOf(point.rawText))
+        const prefix = excerpt.match(/(?:原(?:来|定|截止(?:日期|时间)?|收件日)?(?:为|是|于)?|不是|由|从)$/u)?.[0]
+        if (prefix && !point.rawText.startsWith(prefix) && (prefix + point.rawText).length <= 160) point.rawText = prefix + point.rawText
+      }
+    }
+    conflict.type = 'deadline'
+    conflict.requiresDecision = true
+    if (ambiguities.length >= 30 || ambiguities.some(a => /原截止|旧时间|原时间|截止变更/u.test(a.field)
+        && a.evidenceIds.some(id => conflict.evidenceIds.includes(id)))) continue
+    const id = 'change-' + conflict.id.slice(0, 90)
+    if (ambiguities.some(item => item.id === id)) continue
+    ambiguities.push({ id, field: resolved ? '原截止时间' : '截止时间变更',
+      message: resolved ? '原截止时间已调整，请核对更正后的时间。' : '同一事项有两处不同时间，请核对原文后选择。',
+      options: [], evidenceIds: citations.map(item => item.id) })
+  }
+}
+
+// Split only explicit, independent verb-object pairs in a single quoted
+// requirement. Two documents submitted together remain one action.
+function splitObligations(list, materials, tasks, evidence, source, points) {
+  for (const task of [...list]) {
+    if (task.hierarchyType !== 'task' || task.parentTempId || task.dependencyTempIds.length
+        || task.inferenceLevel !== 'explicit' || task.timePointTempIds.length > 0 || tasks.length >= 20 || points.some(p => p.relatedTaskTempIds.includes(task.tempId))
+        || tasks.some(t => t.parentTempId === task.tempId || t.dependencyTempIds.includes(task.tempId))
+        || PROMPT_INJECTION_SIGNAL.test(source)) continue
+    const cited = task.evidenceIds.map(id => evidence.get(id)).filter(e => e && source.includes(e.quote))
+    const hits = cited.flatMap(ref => {
+      if (/无需|无须|不必|不要|不需|不用|未要求|不可|禁止|请勿|已经|取消|另行|自愿|选择|是否|或者|可选|如果|仅限|视情况|如需|暂缓|[？?]/u.test(ref.quote)) return []
+      const parts = ref.quote.match(/(出示|携带|带|携|展示|领取|打印)([^，,。；;、\n]{2,36}?)(?:并且|并|，再|、|同时)(提交|上交|递交|交|上传|报告|说明|汇报)([^，,。；;、\n]{2,36})/u)
+      if (!parts || source.split(parts[0]).length !== 2) return []
+      const [, first, left, second, tail] = parts
+      if (first === '带' && /携带|自带|附带|连带|带领/u.test(parts.input.slice(Math.max(0, parts.index - 1), parts.index + 2))) return []
+      const right = tail.replace(/(?:即可|就行|就可以)$/u, '')
+      if (/不|无须|勿|非|无需|改为|再由|后由|或|并|另|[一二三四五六七八九十\d]+[月日点时]/u.test(left + right)
+          || !right || right === left || /和|与|另|同时|及/u.test(right) || left.includes(right) || right.includes(left)) return []
+      const local = source.slice(0, source.indexOf(parts[0])).split(/[。；;！？\n]/u).at(-1)
+      if (/禁止|请勿|不必|不用|无需|无须|不再|取消|可选|是否|已经|如果|若|如需|自愿|暂缓|免于|不要|拒绝/u.test(local)) return []
+      return [{ first, left, second, right }]
+    })
+    if (hits.length !== 1) continue
+    const { first, left, second, right } = hits[0]
+    const attached = materials.filter(m => task.materialTempIds.includes(m.tempId) || m.relatedTaskTempIds.includes(task.tempId))
+    const combined = task.title + task.actionObject
+    const has = (object) => combined.includes(object) || attached.some(m => m.name === object)
+    if (!has(left) || !has(right) || attached.some(m => m.name !== left && m.name !== right)
+        || tasks.some(t => t !== task && [left, right].some(s => (t.title + t.actionObject).includes(s)))) continue
+    const id = 'separate-' + task.tempId.slice(0, 86)
+    if (tasks.some(t => t.tempId === id)) continue
+    const item = (verb, object, tempId) => ({
+      ...task, tempId, title: verb + object, actionVerb: verb, actionObject: object, description: task.description,
+      completionCriteria: [], estimatedMinutes: null, materialTempIds: attached.filter(m => m.name === object).map(m => m.tempId),
+      evidenceIds: [...task.evidenceIds], selected: false, inferenceLevel: 'strong_inference', userConfirmationRequired: true,
+    })
+    const a = item(first, left, task.tempId)
+    const b = item(second, right, id)
+    for (const m of attached) {
+      const owner = m.name === left ? a : b
+      m.relatedTaskTempIds = [...new Set(m.relatedTaskTempIds.map(t => t === task.tempId ? owner.tempId : t))]
+    }
+    Object.assign(task, a)
+    list.splice(list.indexOf(task) + 1, 0, b)
+    tasks.push(b)
+  }
+}
+
+// An event described in a cited clause can be lost when an action is nested
+// inside its title. Recover only a unique explicit occurrence, never an RSVP,
+// a cancellation, a deadline, an optional invitation or an unsupported date.
+function alignActivities({ tasks, standalone, events, points, evidence, source }) {
+  const claimed = new Set([...tasks, ...events, ...points].map(item => item.tempId))
+  const fresh = prefix => {
+    let n = 1
+    while (claimed.has(prefix + n)) n++
+    claimed.add(prefix + n)
+    return prefix + n
+  }
+  const occurrences = /集合|复核|评审|答辩|面试|培训|讲座|宣讲|说明会|见面会|开幕式|闭幕式/gu
+  for (const point of points) {
+    if (!['event_start', 'task_deadline'].includes(point.type) || !point.rawText || !source.includes(point.rawText)
+        || source.split(point.rawText).length !== 2) continue
+    const relevant = point.evidenceIds.map(id => evidence.get(id)).filter(item =>
+      item?.quote.includes(point.rawText) && source.includes(item.quote))
+    if (relevant.length !== 1) continue
+    const ref = relevant[0]
+    const sentence = source.split(/[；;。！!？?\n]/u).find(s => s.includes(point.rawText))
+    if (!sentence || /暂不|已不|不再|取消|推迟|延期|暂停|仅供|自愿|可选|假如|是否|如果|改为|不用|无须|禁止|请勿|无需/u.test(sentence)) continue
+    const clauses = ref.quote.split(/[；;。！!？?\n]/u).filter(s => s.includes(point.rawText))
+    if (clauses.length !== 1 || /无需|不必|不要|没有|已不|未定是否|是否|可能|或许|如果|取消|推迟|延期|暂停|仅供|自愿|可选|截止|之前|提前|以后|后再|申请|报名|提交|上传|通知书|结果|意见|名单|材料|(?:日|号|\d|点|分)前/u.test(ref.quote)
+        || PROMPT_INJECTION_SIGNAL.test(source)) continue
+    const clause = clauses[0]
+    const terms = clause.match(occurrences) || []
+    if (terms.length !== 1) continue
+    const term = terms[0]
+    const gathering = term === '集合' && /集合(?:并|需|要|后|时|现场|，|、|请|务必|完成){0,4}签到/u.test(clause)
+    const review = /^(?:复核|评审)$/u.test(term)
+      && /(?:导师|老师|评委|专家组|学院|委员会)(?:说|将|近期|届时|拟|会|于|安排|统一|组织|集中){0,5}(?:复核|评审)/u.test(clause)
+      && /近期|即将|拟于|安排在|届时|开展|举行/u.test(clause)
+    if (!gathering && !review) continue
+    const linked = events.filter(e => e.startTimePointTempId === point.tempId || e.endTimePointTempId === point.tempId)
+    if (linked.length > 1 || linked.some(e => !e.title.includes(term) || e.endTimePointTempId === point.tempId)) continue
+    if (!linked.length && events.some(e => e.title.includes(term))) continue
+    if (review && point.normalizedValue !== null && point.type !== 'event_start') continue
+    if (!linked.length) {
+      if (events.length >= 30) continue
+      const title = review ? clause.match(/(?:导师|老师|评委|专家组|学院|委员会)/u)[0] + term : term
+      events.push({
+        tempId: fresh('event-scope-'), title, description: clause.slice(0, 500), startTimePointTempId: point.tempId,
+        endTimePointTempId: null, location: null, evidenceIds: [ref.id], confidence: Math.min(0.7, ref.confidence),
+        inferenceLevel: 'strong_inference', selected: false,
+      })
+    }
+    point.type = 'event_start'
+    // The host's review time is not a student's submission deadline.
+    if (review) {
+      for (const task of tasks) task.timePointTempIds = task.timePointTempIds.filter(id => id !== point.tempId)
+      point.relatedTaskTempIds = []
+      continue
+    }
+    const sign = tasks.filter(task => (task.title + task.actionObject).includes('签到'))
+    if (sign.length || tasks.length >= 20 || standalone.length >= 20 || source.split('签到').length !== 2) continue
+    const task = {
+      tempId: fresh('task-scope-'), hierarchyType: 'task', title: '完成集合签到', actionVerb: '完成',
+      actionObject: '集合签到', description: clause, evidenceIds: [ref.id], timePointTempIds: [point.tempId],
+      confidence: Math.min(0.7, ref.confidence), inferenceLevel: 'strong_inference', estimatedMinutes: null,
+    }
+    const suggestion = normalizeTask(task, standalone.length, new Set(evidence.keys()))
+    if (suggestion && point.relatedTaskTempIds.length < 20) {
+      standalone.push(suggestion)
+      tasks.push(suggestion)
+      point.relatedTaskTempIds.push(task.tempId)
+    }
+  }
 }
 
 export function normalizeRecognitionResult(raw, sourceContent, nowIso) {
@@ -144,7 +340,7 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso) {
   })
   let materials = (Array.isArray(raw.materials) ? raw.materials : []).slice(0, 60).flatMap((item, index) => {
     if (!item || typeof item !== 'object' || Array.isArray(item) || !text(item.name, 100)) return []
-    return [{ tempId: text(item.tempId, 100, `material-${index + 1}`), name: text(item.name, 100), required: item.required !== false, formatRequirements: strings(item.formatRequirements, 10), namingRequirements: strings(item.namingRequirements, 10), quantity: Number.isFinite(item.quantity) ? Math.max(1, Math.min(100, Math.round(item.quantity))) : null, submissionChannel: text(item.submissionChannel, 100) || null, relatedTaskTempIds: strings(item.relatedTaskTempIds), evidenceIds: strings(item.evidenceIds).filter((id) => evidenceIds.has(id)), confidence: number01(item.confidence), selected: strings(item.evidenceIds).some((id) => evidenceIds.has(id)) }]
+    return [{ tempId: text(item.tempId, 100, `material-${index + 1}`), name: text(item.name, 100), required: item.required !== false, formatRequirements: strings(item.formatRequirements, 10), namingRequirements: strings(item.namingRequirements, 10), quantity: Number.isFinite(item.quantity) ? Math.max(1, Math.min(100, Math.round(item.quantity))) : null, submissionChannel: text(item.submissionChannel, 100) || null, relatedTaskTempIds: strings(item.relatedTaskTempIds), evidenceIds: strings(item.evidenceIds).filter((id) => evidenceIds.has(id)), confidence: number01(item.confidence), selected: item.required !== false && item.selected !== false && strings(item.evidenceIds).some((id) => evidenceIds.has(id)) }]
   })
   let timePoints = (Array.isArray(raw.timePoints) ? raw.timePoints : []).slice(0, 60).flatMap((item, index) => {
     if (!item || typeof item !== 'object' || Array.isArray(item) || !TIME_POINT_TYPES.has(item.type)) return []
@@ -157,7 +353,7 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso) {
     if (!item || typeof item !== 'object' || Array.isArray(item) || !text(item.title, 100)) return []
     const linkedEvidence = strings(item.evidenceIds).filter((id) => evidenceIds.has(id))
     const inferenceLevel = INFERENCE_LEVELS.has(item.inferenceLevel) ? item.inferenceLevel : linkedEvidence.length ? 'explicit' : 'optional_suggestion'
-    return [{ tempId: text(item.tempId, 100, `event-${index + 1}`), title: text(item.title, 100), description: text(item.description, 500), startTimePointTempId: text(item.startTimePointTempId, 100) || null, endTimePointTempId: text(item.endTimePointTempId, 100) || null, location: text(item.location, 160) || null, evidenceIds: linkedEvidence, confidence: number01(item.confidence), inferenceLevel, selected: inferenceLevel === 'explicit' && linkedEvidence.length > 0 }]
+    return [{ tempId: text(item.tempId, 100, `event-${index + 1}`), title: text(item.title, 100), description: text(item.description, 500), startTimePointTempId: text(item.startTimePointTempId, 100) || null, endTimePointTempId: text(item.endTimePointTempId, 100) || null, location: text(item.location, 160) || null, evidenceIds: linkedEvidence, confidence: number01(item.confidence), inferenceLevel, selected: item.selected !== false && inferenceLevel === 'explicit' && linkedEvidence.length > 0 }]
   })
   const rawMatch = raw.projectMatch && typeof raw.projectMatch === 'object' ? raw.projectMatch : {}
   const decision = ['new_project', 'existing_project', 'standalone_task', 'uncertain'].includes(rawMatch.decision) ? rawMatch.decision : 'uncertain'
@@ -269,6 +465,15 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso) {
       const relatedTasks = survivingTasks.filter((task) => material.relatedTaskTempIds.includes(task.tempId))
       return relatedTasks.length === 0 || relatedTasks.some((task) => !RECEIVE_ONLY_VERBS.has(task.actionVerb))
     }).map((material) => ({ ...material, relatedTaskTempIds: material.relatedTaskTempIds.filter((id) => survivingTaskIds.has(id)) }))
+    for (const task of survivingTasks) {
+      const predicate = refinePredicate(task, task.evidenceIds.map(id => evidenceById.get(id)?.quote))
+      if (predicate) Object.assign(task, predicate)
+    }
+    const lists = [standaloneTasks, ...milestones.flatMap(m => [m.tasks, ...m.workPackages.map(w => w.tasks)])]
+    for (const list of lists) splitObligations(list, materials, survivingTasks, evidenceById, trustedActionContent, timePoints)
+    alignActivities({ tasks: survivingTasks, standalone: standaloneTasks, events, points: timePoints,
+      evidence: evidenceById, source: trustedActionContent })
+    for (const task of survivingTasks) survivingTaskIds.add(task.tempId)
     const materialIds = new Set(materials.map((material) => material.tempId))
     const eventTimeIds = new Set(events.flatMap((event) => [event.startTimePointTempId, event.endTimePointTempId]).filter(Boolean))
     timePoints = timePoints.map((timePoint) => {
@@ -326,6 +531,10 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso) {
       }
     }
   }
+  const conflicts = informationOnly ? [] : normalizeConflicts(raw.conflicts)
+  const ambiguities = informationOnly ? [] : normalizeAmbiguities(raw.ambiguities)
+  guardAudience(allTasks(), events, ambiguities, evidence, trustedActionContent)
+  guardChangedDates(conflicts, timePoints, evidenceById, ambiguities, trustedActionContent)
   const taskCount = allTasks().filter((task) => task.hierarchyType === 'task').length
   const subtaskCount = allTasks().filter((task) => task.hierarchyType === 'subtask').length
   const overFragmented = taskCount > 20 || subtaskCount > 40
@@ -337,7 +546,7 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso) {
     projectMatch: { decision, matchedProjectId: text(rawMatch.matchedProjectId, 100) || null, suggestedProjectTitle: text(rawMatch.suggestedProjectTitle, 160) || null, confidence: number01(rawMatch.confidence), reasons: strings(rawMatch.reasons, 12) },
     projectSuggestion: raw.projectSuggestion && typeof raw.projectSuggestion === 'object' ? { title: field(raw.projectSuggestion.title, text(rawMatch.suggestedProjectTitle || sourceSummaryRaw.title, 160, '未命名项目')), category: field(raw.projectSuggestion.category, '其他', true), objective: field(raw.projectSuggestion.objective, ''), description: field(raw.projectSuggestion.description, '') } : null,
     milestones, standaloneTasks, materials, timePoints, events, evidence,
-    conflicts: informationOnly ? [] : normalizeConflicts(raw.conflicts), ambiguities: informationOnly ? [] : normalizeAmbiguities(raw.ambiguities), ignoredContent: normalizeIgnoredContent(raw.ignoredContent),
+    conflicts, ambiguities, ignoredContent: normalizeIgnoredContent(raw.ignoredContent),
     quality: { overallConfidence: number01(qualityRaw.overallConfidence), hierarchyConfidence: number01(qualityRaw.hierarchyConfidence), dateConfidence: number01(qualityRaw.dateConfidence), evidenceCoverage: number01(qualityRaw.evidenceCoverage), duplicateRisk: Math.max(number01(qualityRaw.duplicateRisk, 0), duplicates.size / Math.max(1, taskCount)), overFragmentationRisk: overFragmented ? 1 : number01(qualityRaw.overFragmentationRisk, 0), missingActionRisk: number01(qualityRaw.missingActionRisk, 0), needsHumanReview: Boolean(qualityRaw.needsHumanReview) || overFragmented || decision === 'uncertain', reviewReasons: [...new Set([...strings(qualityRaw.reviewReasons, 20), ...(duplicates.size ? ['存在重复任务，已从默认结果中合并'] : []), ...(overFragmented ? ['任务数量超过安全阈值，可能拆分过细'] : []), ...(decision === 'uncertain' ? ['项目归属不确定'] : [])])] },
   }
 }

@@ -87,7 +87,7 @@ export async function frozenSet(name) {
 
 export async function candidateInfo(gateVersion) {
   const files = [
-    'cloudflare/worker.mjs', 'cloudflare/model-gateway.mjs', 'cloudflare/recognition.mjs',
+    'cloudflare/worker.mjs', 'cloudflare/action-predicate.mjs', 'cloudflare/model-gateway.mjs', 'cloudflare/recognition.mjs',
     'cloudflare/recognition-prompt.mjs', 'cloudflare/recognition-quality.mjs',
     'cloudflare/recognition-repair.mjs', 'cloudflare/complexity-router.mjs',
     'src/recognition/e2/gates.ts', 'src/recognition/e2/scoring.ts',

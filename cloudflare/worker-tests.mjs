@@ -122,15 +122,15 @@ test('structured extraction uses V4 Flash JSON mode and returns bounded suggesti
   const payload = await response.json()
   assert.equal(payload.model, 'deepseek-v4-flash')
   assert.equal(payload.result.schemaVersion, '2.0')
-  assert.equal(payload.result.promptVersion, 'recognition-2.5.1')
+  assert.equal(payload.result.promptVersion, 'recognition-2.6.0')
   assert.equal(payload.result.milestones[0].tasks[0].title, '提交报名表')
   assert.equal(payload.result.evidence[0].quotedText, '8月10日18:00提交报名表')
-  assert.equal(payload.validation.validatorVersion, 'recognition-quality-2.1.0')
+  assert.equal(payload.validation.validatorVersion, 'recognition-quality-2.2.0')
   assert.equal(Array.isArray(payload.validation.issues), true)
   assert.equal(payload.route.routerVersion, 'recognition-router-1.1.0')
   assert.equal(payload.route.selectedStrategy, 'single_pass')
   assert.equal(payload.execution.gatewayVersion, 'model-gateway-1.0.0')
-  assert.equal(payload.execution.pipelineVersion, 'recognition-pipeline-2.2.3')
+  assert.equal(payload.execution.pipelineVersion, 'recognition-pipeline-2.3.0')
   assert.equal(payload.execution.provider, 'deepseek')
   assert.equal(payload.execution.model, 'deepseek-v4-flash')
   assert.equal(payload.execution.attempts >= 1, true)
@@ -646,4 +646,121 @@ test('links the subject to its uniquely cited requirement, never across sentence
   assert.equal(make('物理实验报告通知：下周交。', '其他报告').evidence.length, 1)
   assert.equal(make('物理实验报告通知：已取消。其他报告下周交。', '物理实验报告').evidence.length, 1)
   assert.equal(make('物理实验报告通知：下周交。笔记下周交。', '物理实验报告').evidence.length, 1)
+})
+
+function citedRecognition(content, task, extras = {}) {
+  return normalizeRecognitionResult({
+    schemaVersion: '2.0',
+    evidence: [{ id: 'ref', quote: content }], sourceSummary: { requiresAction: true },
+    standaloneTasks: task ? [{ tempId: 't', evidenceIds: ['ref'], inferenceLevel: 'explicit', ...task }] : [],
+    ...extras,
+  }, content, '2026-03-04T08:00:00+08:00')
+}
+
+test('retains the two actions and their materials only when both predicates have a literal citation', () => {
+  const materials = ['学生证', '值班登记单'].map((name, i) => ({ tempId: 'mat' + i, name, evidenceIds: ['ref'], relatedTaskTempIds: ['t'] }))
+  const task = { title: '出示学生证并提交值班登记单', actionVerb: '出示并提交', actionObject: '学生证和值班登记单', materialTempIds: ['mat0', 'mat1'] }
+  const split = citedRecognition('在前台出示学生证并提交值班登记单。', task, { materials })
+  assert.deepEqual(split.standaloneTasks.map(t => [t.actionVerb, t.actionObject]), [['出示', '学生证'], ['提交', '值班登记单']])
+  for (const [i, t] of split.standaloneTasks.entries()) {
+    assert.equal(t.selected, false)
+    assert.equal(t.userConfirmationRequired, true)
+    assert.deepEqual(t.materialTempIds, ['mat' + i])
+    assert.deepEqual(split.materials[i].relatedTaskTempIds, [t.tempId])
+  }
+  for (const notice of ['办理所需材料为学生证和值班登记单。', '不必出示学生证并提交值班登记单。', '出示学生证并提交值班登记单或其他证明。', '在前台提交学生证和值班登记单。']) {
+    assert.equal(citedRecognition(notice, task, { materials }).standaloneTasks.length, 1)
+  }
+  const dependency = { ...task, dependencyTempIds: ['p'] }
+  assert.equal(citedRecognition('出示学生证并提交值班登记单', dependency, { materials }).standaloneTasks.length, 1)
+})
+
+test('links a host review to an event without setting a student deadline or auto-selecting the inferred event', () => {
+  const task = { title: '准备小结', actionVerb: '准备', actionObject: '小结', timePointTempIds: ['p'] }
+  const timePoints = [{ tempId: 'p', type: 'task_deadline', rawText: '近期', precision: 'vague', normalizedValue: null, relatedTaskTempIds: ['t'], evidenceIds: ['ref'] }]
+  const result = citedRecognition('专家组近期将评审，请准备小结。', task, { timePoints })
+  assert.equal(result.events[0].title, '专家组评审')
+  assert.equal(result.events[0].selected, false)
+  assert.equal(result.timePoints[0].normalizedValue, null)
+  assert.equal(result.timePoints[0].type, 'event_start')
+  assert.deepEqual(result.standaloneTasks[0].timePointTempIds, [])
+  assert.deepEqual(result.timePoints[0].relatedTaskTempIds, [])
+  for (const notice of ['近期准备小结。', '专家组近期取消评审。', '近期请提交评审材料。', '近期是否开展专家组评审？']) {
+    assert.equal(citedRecognition(notice, task, { timePoints }).events.length, 0)
+  }
+})
+
+test('an explicit check-in during assembly stays separate from attendance and is not duplicated', () => {
+  const timePoints = [{ tempId: 'p', type: 'event_start', rawText: '明早', evidenceIds: ['ref'] }]
+  const events = [{ tempId: 'e', title: '集合', startTimePointTempId: 'p', evidenceIds: ['ref'] }]
+  const notice = '明早在礼堂集合并签到。'
+  const result = citedRecognition(notice, null, { timePoints, events })
+  assert.equal(result.events.length, 1)
+  assert.equal(result.standaloneTasks[0].actionObject, '集合签到')
+  assert.equal(result.standaloneTasks[0].selected, false)
+  assert.equal(normalizeRecognitionResult(result, notice, '2026-05-01').standaloneTasks.length, 1)
+  const cancelled = citedRecognition('已取消明早集合并签到的要求。', null, { timePoints, events, evidence: [{ id: 'ref', quote: '明早集合并签到' }] })
+  assert.equal(cancelled.standaloneTasks.length, 0)
+  assert.equal(citedRecognition('明早在礼堂集合，无需签到。', null, { timePoints, events }).standaloneTasks.length, 0)
+})
+
+test('a change can advance a deadline and the former date is never selected by array order', () => {
+  const content = '征集截止由5月18日提前至5月16日，其他文件5月20日前上传。'
+  const timePoints = [16, 20, 18].map(day => ({
+    tempId: 'd' + day, rawText: '5月' + day + '日', normalizedValue: '2026-05-' + day, precision: 'date_only',
+    evidenceIds: ['ref'], type: 'submission_deadline', relatedTaskTempIds: [day === 20 ? 'extra' : 't'],
+  }))
+  const conflicts = [{ id: 'c', type: 'deadline', message: '请确认调整', entityTempIds: ['d16', 'd18'], evidenceIds: ['ref'] }]
+  const result = citedRecognition(content, null, {
+    timePoints, conflicts,
+    standaloneTasks: ['t', 'extra'].map((tempId, n) => ({
+      tempId, title: '上传' + (n ? '文件' : '作品'), actionVerb: '上传', actionObject: n ? '文件' : '作品', evidenceIds: ['ref'],
+    })),
+  })
+  assert.deepEqual(result.timePoints.map(item => item.selected), [true, true, false])
+  assert.equal(result.timePoints[2].needsConfirmation, true)
+  assert.equal(result.timePoints[2].normalizedValue, '2026-05-18')
+  assert.equal(result.timePoints[2].rawText, '由5月18日')
+  assert.equal(result.conflicts[0].requiresDecision, true)
+  assert.equal(result.ambiguities[0].field, '原截止时间')
+  assert.deepEqual(result.ambiguities[0].evidenceIds, ['ref'])
+  assert.equal(normalizeRecognitionResult(result, content, '2026-05-01').ambiguities.length, 1)
+})
+
+test('a confirmation after selection cannot be silently reclassified as a registration deadline', () => {
+  const timePoints = [{ tempId: 'p', type: 'registration_deadline', rawText: '次日', evidenceIds: ['ref'], relatedTaskTempIds: ['t'] }]
+  const task = { title: '确认面试资格', actionVerb: '确认', actionObject: '面试资格' }
+  assert.equal(citedRecognition('次日确认面试资格。', task, { timePoints }).timePoints[0].type, 'task_deadline')
+  assert.equal(citedRecognition('次日确认报名。', task, { timePoints }).timePoints[0].type, 'registration_deadline')
+})
+
+test('unverified audience membership needs a separate review without suppressing a different requirement', () => {
+  const result = citedRecognition('候选人须确认材料。全体同学请阅读指南。', null, {
+    evidence: [{ id: 'a', quote: '候选人须确认材料' }, { id: 'b', quote: '全体同学请阅读指南' }],
+    standaloneTasks: [
+      { tempId: 'a1', actionVerb: '确认', actionObject: '材料', title: '确认材料', evidenceIds: ['a'] },
+      { tempId: 'b1', actionVerb: '阅读', actionObject: '指南', title: '阅读指南', evidenceIds: ['b'] },
+    ],
+  })
+  assert.equal(result.ambiguities[0].field, '适用对象')
+  assert.deepEqual(result.ambiguities[0].evidenceIds, ['a'])
+  assert.deepEqual(result.standaloneTasks.map(t => t.selected), [false, true])
+  const open = citedRecognition('请推荐候选人。', { actionVerb: '推荐', actionObject: '候选人', title: '推荐候选人' })
+  assert.equal(open.ambiguities.length, 0)
+})
+
+test('personal verification and submitting documents have different closing times', () => {
+  const timePoints = [{ tempId: 'p', type: 'submission_deadline', rawText: '周五', evidenceIds: ['ref'], relatedTaskTempIds: ['t'] }]
+  const task = { title: '完成学籍认证', actionVerb: '完成', actionObject: '学籍认证' }
+  assert.equal(citedRecognition('须于周五完成学籍认证。', task, { timePoints }).timePoints[0].type, 'task_deadline')
+  assert.equal(citedRecognition('须于周五完成学籍认证资料提交。', task, { timePoints }).timePoints[0].type, 'submission_deadline')
+})
+
+test('optional supplies and unselected recommendations are never silently opted in', () => {
+  const result = citedRecognition('可选带电脑。', { title: '携带电脑', actionVerb: '携带', actionObject: '电脑', selected: false }, {
+    materials: [{ name: '电脑', required: false, evidenceIds: ['ref'] }],
+  })
+  assert.equal(result.materials[0].required, false)
+  assert.equal(result.materials[0].selected, false)
+  assert.equal(result.standaloneTasks[0].selected, false)
 })

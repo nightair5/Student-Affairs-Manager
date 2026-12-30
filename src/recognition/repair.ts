@@ -1,7 +1,7 @@
 import type { RecognitionResult, TaskSuggestionV2 } from './types'
-import type { RecognitionQualityIssue, RecognitionQualityReport } from './qualityValidator'
+import { validateRecognitionQuality, type RecognitionQualityIssue, type RecognitionQualityReport } from './qualityValidator'
 
-export const RECOGNITION_REPAIR_VERSION = 'recognition-repair-1.1.0'
+export const RECOGNITION_REPAIR_VERSION = 'recognition-repair-1.2.0'
 export const RECOGNITION_REPAIR_PATCH_VERSION = 'recognition-repair-patch-1.0.0'
 
 const REPAIRABLE_CODES = new Set<RecognitionQualityIssue['code']>([
@@ -45,7 +45,7 @@ export function shouldAttemptRecognitionRepair(report: RecognitionQualityReport)
 
 export function buildRecognitionRepairInstruction(report: RecognitionQualityReport): string {
   const issues = report.issues.filter((issue) => issue.repairable && REPAIRABLE_CODES.has(issue.code))
-  return `这是唯一一次 issue-scoped 结构修复，只处理这些问题：${JSON.stringify(issues)}。不要重新生成 RecognitionResult，不要返回 Project、Milestone、WorkPackage、Task、sourceSummary、projectMatch 或 quality。只返回严格 JSON patch：{contractVersion:"${RECOGNITION_REPAIR_PATCH_VERSION}",issueCodes:[],evidence:[],materials:[],timePoints:[],events:[],ambiguities:[],taskReferenceUpdates:[]}。允许修改范围仅为问题对应的 Evidence、Material、TimePoint、Event、Ambiguity 以及既有 Task 的引用数组；taskReferenceUpdates 每项只能含 taskTempId,evidenceIds,materialTempIds,timePointTempIds。保留所有既有实体，不得删除或重写任务，不得新增无逐字证据的事实。模糊时间只能降为 normalizedValue=null + needsConfirmation=true。repairVersion=${RECOGNITION_REPAIR_VERSION}。`
+  return `这是唯一一次 issue-scoped 结构修复，只处理这些问题：${JSON.stringify(issues)}。不要重新生成 RecognitionResult，不要返回 Project、Milestone、WorkPackage、Task、sourceSummary、projectMatch 或 quality。只返回严格 JSON patch：{contractVersion:"${RECOGNITION_REPAIR_PATCH_VERSION}",issueCodes:[],evidence:[],materials:[],timePoints:[],events:[],ambiguities:[],taskReferenceUpdates:[]}。允许修改范围仅为问题对应的 Evidence、Material、TimePoint、Event、Ambiguity 以及既有 Task 的引用数组；taskReferenceUpdates 每项只能含 taskTempId,evidenceIds,materialTempIds,timePointTempIds。保留所有既有实体，不得删除或重写任务，不得新增无逐字证据的事实。新增事实必须有非空 evidenceIds。模糊时间只能降为 normalizedValue=null + needsConfirmation=true。每个未决时间单独核对，field 指明时间角色，引用对应时间已有的逐字证据，不要增补渠道或地点问题。repairVersion=${RECOGNITION_REPAIR_VERSION}。`
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -123,6 +123,37 @@ function mergeUnique<T>(base: T[], candidate: T[], key: (item: T) => string): T[
   })]
 }
 
+// This only checks the current patch in memory. An outstanding issue never
+// authorizes another model call or an unrelated question.
+function mergeTimeQuestions(
+  result: RecognitionResult,
+  candidate: RecognitionResult,
+  report: RecognitionQualityReport,
+  sourceContent: string,
+  hasEvidence: (item: { evidenceIds: string[] }) => boolean,
+): RecognitionResult['ambiguities'] {
+  const targets = new Set(report.issues.filter(issue => issue.repairable
+    && (issue.code === 'MISSING_TIME_AMBIGUITY' || issue.code === 'FALSE_PRECISION')).map(issue => issue.entityId))
+  if (!targets.size) return result.ambiguities
+  const pending = (ambiguities: RecognitionResult['ambiguities']) => validateRecognitionQuality({ ...result, ambiguities }, sourceContent).issues
+    .filter(issue => issue.code === 'MISSING_TIME_AMBIGUITY' && targets.has(issue.entityId)).length
+  let accepted = result.ambiguities
+  let remaining = pending(accepted)
+  for (const question of candidate.ambiguities) {
+    if (!remaining) break
+    if (!hasEvidence(question) || accepted.some(item => item.id === question.id
+        || (item.field === question.field && item.message === question.message
+          && item.evidenceIds.length === question.evidenceIds.length && item.evidenceIds.every(id => question.evidenceIds.includes(id))))) continue
+    const proposed = [...accepted, question]
+    const count = pending(proposed)
+    if (count < remaining) {
+      accepted = proposed
+      remaining = count
+    }
+  }
+  return accepted
+}
+
 export function mergeRecognitionRepair(
   base: RecognitionResult,
   candidate: RecognitionResult,
@@ -130,33 +161,40 @@ export function mergeRecognitionRepair(
   sourceContent: string,
 ): RecognitionResult {
   const allowed = new Set(report.issues.filter((issue) => issue.repairable && REPAIRABLE_CODES.has(issue.code)).map((issue) => issue.code))
+  const supported = (item: RecognitionResult['evidence'][number]) => {
+    const quote = item.quotedText || item.quote
+    return typeof item.id === 'string' && item.id.trim().length > 0 && typeof quote === 'string'
+      && quote.trim().length > 0 && sourceContent.includes(quote)
+  }
   const evidence = allowed.has('MISSING_EVIDENCE') || allowed.has('MISSING_TIMEPOINT') || allowed.has('MISSING_MATERIAL') || allowed.has('MISSING_EVENT')
-    ? mergeUnique(base.evidence, candidate.evidence.filter((item) => sourceContent.includes(item.quotedText || item.quote || '')), (item) => item.id)
+    ? mergeUnique(base.evidence, candidate.evidence.filter(supported), (item) => item.id)
     : base.evidence
-  const evidenceIds = new Set(evidence.map((item) => item.id))
+  const evidenceIds = new Set(evidence.filter(supported).map(item => item.id))
+  const hasEvidence = (item: { evidenceIds: string[] }) => Array.isArray(item.evidenceIds)
+    && item.evidenceIds.length > 0 && item.evidenceIds.every(id => evidenceIds.has(id))
   const baseTaskMap = taskMap(base)
   const candidateTaskMap = taskMap(candidate)
   const validTaskIds = new Set(baseTaskMap.keys())
 
   const materials = allowed.has('MISSING_MATERIAL')
-    ? mergeUnique(base.materials, candidate.materials.filter((item) => item.evidenceIds.some((id) => evidenceIds.has(id)) && item.relatedTaskTempIds.every((id) => validTaskIds.has(id))), (item) => item.name.trim().toLowerCase())
+    ? mergeUnique(base.materials, candidate.materials.filter((item) => hasEvidence(item) && item.relatedTaskTempIds.every((id) => validTaskIds.has(id))), (item) => item.name.trim().toLowerCase())
     : base.materials
   const materialIds = new Set(materials.map((item) => item.tempId))
-  const safeCandidateTimes = candidate.timePoints.filter((item) => item.evidenceIds.some((id) => evidenceIds.has(id)) && item.relatedTaskTempIds.every((id) => validTaskIds.has(id)) && item.relatedMaterialTempIds.every((id) => materialIds.has(id)))
+  const safeCandidateTimes = candidate.timePoints.filter((item) => hasEvidence(item) && item.relatedTaskTempIds.every((id) => validTaskIds.has(id)) && item.relatedMaterialTempIds.every((id) => materialIds.has(id)))
   let timePoints = allowed.has('MISSING_TIMEPOINT')
     ? mergeUnique(base.timePoints, safeCandidateTimes, (item) => item.rawText.replace(/\s/gu, '').toLowerCase())
     : [...base.timePoints]
   if (allowed.has('FALSE_PRECISION')) {
-    const replacement = new Map(safeCandidateTimes.filter((item) => (item.precision === 'vague' || item.precision === 'relative') && item.normalizedValue === null && item.needsConfirmation).map((item) => [item.tempId, item]))
-    timePoints = timePoints.map((item) => replacement.get(item.tempId) ?? item)
+    const ids = new Set(report.issues.filter(issue => issue.repairable && issue.code === 'FALSE_PRECISION').map(issue => issue.entityId))
+    const replacement = new Map(safeCandidateTimes.filter(item => ids.has(item.tempId)
+      && (item.precision === 'vague' || item.precision === 'relative') && item.normalizedValue === null && item.needsConfirmation).map(item => [item.tempId, item]))
+    timePoints = timePoints.map(item => replacement.get(item.tempId) ?? item)
   }
   const timePointIds = new Set(timePoints.map((item) => item.tempId))
   const events = allowed.has('MISSING_EVENT')
-    ? mergeUnique(base.events, candidate.events.filter((item) => item.evidenceIds.some((id) => evidenceIds.has(id)) && (!item.startTimePointTempId || timePointIds.has(item.startTimePointTempId)) && (!item.endTimePointTempId || timePointIds.has(item.endTimePointTempId))), (item) => `${item.title.trim().toLowerCase()}|${item.startTimePointTempId ?? ''}`)
+    ? mergeUnique(base.events, candidate.events.filter((item) => hasEvidence(item) && (!item.startTimePointTempId || timePointIds.has(item.startTimePointTempId)) && (!item.endTimePointTempId || timePointIds.has(item.endTimePointTempId))), (item) => `${item.title.trim().toLowerCase()}|${item.startTimePointTempId ?? ''}`)
     : base.events
-  const ambiguities = allowed.has('MISSING_TIME_AMBIGUITY') || allowed.has('FALSE_PRECISION')
-    ? mergeUnique(base.ambiguities, candidate.ambiguities.filter((item) => item.evidenceIds.every((id) => evidenceIds.has(id))), (item) => `${item.field}|${item.message}`)
-    : base.ambiguities
+  const ambiguities = mergeTimeQuestions({ ...base, evidence, timePoints }, candidate, report, sourceContent, hasEvidence)
 
   let milestones = base.milestones
   let standaloneTasks = base.standaloneTasks

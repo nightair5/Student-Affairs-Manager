@@ -7,11 +7,11 @@ import {
   recognitionSystemPrompt,
 } from './prompt'
 
-describe('Recognition 2.5 modular prompt contract', () => {
+describe('Recognition 2.6 modular prompt contract', () => {
   it('keeps schema and model fixed while advancing only the prompt version', () => {
     expect(RECOGNITION_SCHEMA_VERSION).toBe('2.0')
     expect(RECOGNITION_MODEL_NAME).toBe('deepseek-v4-flash')
-    expect(RECOGNITION_PROMPT_VERSION).toBe('recognition-2.5.1')
+    expect(RECOGNITION_PROMPT_VERSION).toBe('recognition-2.6.0')
   })
 
   it('composes eight unique, auditable prompt modules', () => {
@@ -38,6 +38,9 @@ describe('Recognition 2.5 modular prompt contract', () => {
     expect(recognitionSystemPrompt).toContain('按能否分别完成区分动作')
     expect(recognitionSystemPrompt).toContain('每个未决事实单独占一项 ambiguity')
     expect(recognitionSystemPrompt).toContain('纯日期用 YYYY-MM-DD')
+    expect(recognitionSystemPrompt).toContain('不能合写为一个问题')
+    expect(recognitionSystemPrompt).toContain('旧新两个时间 ID')
+    expect(recognitionSystemPrompt).toContain('不能仅因没有提及')
   })
 
   it('requires honest ambiguity instead of false time precision', () => {

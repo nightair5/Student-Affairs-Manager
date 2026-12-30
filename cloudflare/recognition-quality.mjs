@@ -1,4 +1,4 @@
-export const RECOGNITION_VALIDATOR_VERSION = 'recognition-quality-2.1.0'
+export const RECOGNITION_VALIDATOR_VERSION = 'recognition-quality-2.2.0'
 
 const SENTINEL_DATE = /(?:1970-01-01|1900-01-01|9999-12-31)/u
 const DATE_TOKEN = /(?:(?:20\d{2}[年/.-])?\s*\d{1,2}\s*(?:月|[-/.])\s*\d{1,2}\s*(?:日|号)?|[一二三四五六七八九十]{1,3}月[一二三四五六七八九十]{1,3}[日号]?|今天|明天|后天|大后天|本周[一二三四五六日天]?|下周[一二三四五六日天]?|本月底|月底|月末|近期|稍后|另行通知|待定)(?:[^，。；\n]{0,24})/gu
@@ -26,6 +26,46 @@ function sourceSegments(sourceContent) { return sourceContent.split(/[。！？�
 function semanticActionSignals(sourceContent) { return sourceSegments(sourceContent).filter((segment) => !INFORMATION_ONLY.test(segment) && (ACTION_RELATION.test(segment) || (OBLIGATION_CUE.test(segment) && /[^\s，,：:]{2,}/u.test(segment)))) }
 function hasMaterialObligation(sourceContent) { return sourceSegments(sourceContent).some((segment) => !REFERENCE_ONLY.test(segment) && MATERIAL_RELATION.test(segment) && MATERIAL_OBJECT.test(segment)) }
 
+// Sharing a sentence with a time is insufficient. A question about the venue
+// or submission channel can quote exactly the same sentence as the deadline.
+function timeQuestionMatches(point, question) {
+  const { field, message } = question
+  if (/地点|地址|场地|渠道|方式|途径|平台|对象|资格|意愿|格式|命名|location|channel|venue|method/iu.test(field)) return false
+  if (!/时间|日期|时刻|时段|时限|截止|期限|排期|起止|几点|哪天|何时|钟点|deadline|date|time/iu.test(field)
+      && !/(?:具体|核对|确认|明确).{0,8}(?:时间|日期|时刻|期限|几点|哪天|何时)/u.test(message)) return false
+  if (/截止|时限|期限|deadline/iu.test(field)) return point.type.endsWith('_deadline')
+  if (/发布|公布|公示|announcement/iu.test(field)) return point.type === 'result_announcement'
+  if (/开始|开场|start/iu.test(field)) return point.type === 'event_start' || point.type === 'planned_start'
+  if (/结束|散场|event_end/iu.test(field)) return point.type === 'event_end'
+  return true
+}
+
+function missingTimeQuestions(result, supported) {
+  const questions = result.ambiguities.filter(item => item.evidenceIds.length && item.evidenceIds.every(id => supported.has(id)))
+  const owners = new Map()
+  // A single prompt cannot resolve two independent unknowns. Reassign a
+  // generic question when a more specific match is available, in either order.
+  function match(point, seen) {
+    for (const question of questions) {
+      // The local schedule parser asks for a shared missing month once. The
+      // individual clocks cite that exact heading, not a second unknown date.
+      if (result.modelName === 'local-rules' && question.field === '日程月份'
+          && question.evidenceIds.some(id => point.evidenceIds.includes(id)
+            && result.evidence.some(e => e.id === id && /^\s*\d{1,2}\s*[号日]/u.test(e.quotedText || e.quote || '')))) return true
+      if (seen.has(question.id) || !timeQuestionMatches(point, question)
+          || !question.evidenceIds.some(id => point.evidenceIds.includes(id))) continue
+      seen.add(question.id)
+      const owner = owners.get(question.id)
+      if (!owner || match(owner, seen)) {
+        owners.set(question.id, point)
+        return true
+      }
+    }
+    return false
+  }
+  return result.timePoints.filter(point => (point.precision === 'relative' || point.precision === 'vague') && !match(point, new Set()))
+}
+
 export function validateRecognitionQuality(result, sourceContent) {
   const issues = []
   const seen = new Set()
@@ -41,11 +81,17 @@ export function validateRecognitionQuality(result, sourceContent) {
   const ids = [...tasks.map((item) => item.tempId), ...result.materials.map((item) => item.tempId), ...result.timePoints.map((item) => item.tempId), ...result.events.map((item) => item.tempId), ...result.milestones.map((item) => item.tempId), ...result.milestones.flatMap((item) => item.workPackages.map((workPackage) => workPackage.tempId)), ...result.evidence.map((item) => item.id)]
   const idSet = new Set()
   ids.forEach((id) => { if (idSet.has(id)) add({ code: 'DUPLICATE_ID', severity: 'error', repairable: false, message: `ID 重复：${id}`, entityId: id, evidence: null }); idSet.add(id) })
-  const checkEvidence = (entityId, evidenceIds) => {
-    if (!evidenceIds.length) add({ code: 'MISSING_EVIDENCE', severity: 'error', repairable: true, message: '实体缺少来源证据。', entityId, evidence: null })
+  const checkEvidence = (entityId, evidenceIds, repairable = true) => {
+    if (!evidenceIds.length) add({ code: 'MISSING_EVIDENCE', severity: 'error', repairable, message: '实体缺少来源证据。', entityId, evidence: null })
     evidenceIds.forEach((id) => { if (!evidence.has(id)) add({ code: 'INVALID_REFERENCE', severity: 'error', repairable: false, message: `证据引用不存在：${id}`, entityId, evidence: id }) })
   }
-  result.evidence.forEach((item) => { const quote = item.quotedText || item.quote || ''; if (!quote || !sourceContent.includes(quote)) add({ code: 'EVIDENCE_NOT_SUPPORTED', severity: 'error', repairable: false, message: '证据不是来源正文中的连续逐字段落。', entityId: item.id, evidence: quote || null }) })
+  const supported = new Set()
+  result.evidence.forEach(item => {
+    const quote = item.quotedText || item.quote
+    if (typeof quote === 'string' && quote.trim() && sourceContent.includes(quote)) supported.add(item.id)
+    else add({ code: 'EVIDENCE_NOT_SUPPORTED', severity: 'error', repairable: false, message: '证据不是来源正文中的连续逐字段落。', entityId: item.id, evidence: quote || null })
+  })
+  result.ambiguities.forEach(item => checkEvidence(item.id, item.evidenceIds, false))
   result.milestones.forEach((item) => { checkEvidence(item.tempId, item.evidenceIds); item.workPackages.forEach((workPackage) => checkEvidence(workPackage.tempId, workPackage.evidenceIds)) })
   tasks.forEach((task) => {
     checkEvidence(task.tempId, task.evidenceIds)
@@ -60,8 +106,8 @@ export function validateRecognitionQuality(result, sourceContent) {
     checkEvidence(item.tempId, item.evidenceIds)
     if ((item.normalizedValue && SENTINEL_DATE.test(item.normalizedValue)) || SENTINEL_DATE.test(item.rawText)) add({ code: 'FALSE_PRECISION', severity: 'error', repairable: true, message: '未知时间使用了哨兵日期。', entityId: item.tempId, evidence: item.normalizedValue })
     if ((item.precision === 'relative' || item.precision === 'vague') && (item.normalizedValue !== null || !item.needsConfirmation)) add({ code: 'FALSE_PRECISION', severity: 'error', repairable: true, message: '模糊或相对时间不得伪装为精确值。', entityId: item.tempId, evidence: item.rawText })
-    if ((item.precision === 'relative' || item.precision === 'vague') && !result.ambiguities.some((ambiguity) => ambiguity.evidenceIds.some((id) => item.evidenceIds.includes(id)))) add({ code: 'MISSING_TIME_AMBIGUITY', severity: 'warning', repairable: true, message: '模糊时间缺少对应 Ambiguity。', entityId: item.tempId, evidence: item.rawText })
   })
+  missingTimeQuestions(result, supported).forEach(item => add({ code: 'MISSING_TIME_AMBIGUITY', severity: 'warning', repairable: true, message: '该时间需要单独核对，请引用对应时间依据并注明要核对的时间字段。', entityId: item.tempId, evidence: item.rawText }))
   result.events.forEach((item) => { checkEvidence(item.tempId, item.evidenceIds); [item.startTimePointTempId, item.endTimePointTempId].filter(Boolean).forEach((id) => { if (!timePoints.has(id)) add({ code: 'INVALID_REFERENCE', severity: 'error', repairable: false, message: `Event 时间引用不存在：${id}`, entityId: item.tempId, evidence: id }) }) })
   const representedTimes = result.timePoints.map((item) => normalized(item.rawText))
   sourceTimeTokens(sourceContent).forEach((token) => { const key = normalized(token); if (key && !representedTimes.some((actual) => actual.includes(key) || key.includes(actual))) add({ code: 'MISSING_TIMEPOINT', severity: 'warning', repairable: true, message: '来源中存在未结构化的时间表达。', entityId: null, evidence: token }) })
