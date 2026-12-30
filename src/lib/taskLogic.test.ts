@@ -61,6 +61,8 @@ describe('deadline precision on today and task cards', () => {
       expect(html).toContain('3月8日')
       expect(html).toContain('未注明时刻')
       expect(html).toContain('今天截止')
+      expect(html).toContain('不会上传通知正文')
+      expect(html).not.toContain('发送给 DeepSeek')
       expect(html).not.toMatch(/已逾期|\d+:\d+/u)
       const completed = renderToStaticMarkup(createElement(TaskCard, {
         task: { ...task('2026-03-07T10:00'), status: '已完成' }, onOpen: vi.fn(),

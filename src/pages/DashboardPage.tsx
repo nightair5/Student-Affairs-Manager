@@ -47,6 +47,7 @@ export function DashboardPage({
   smartExtractionStatus,
 }: DashboardPageProps) {
   const [quickText, setQuickText] = useState('')
+  const [captureFailed, setCaptureFailed] = useState(false)
   const [isParsing, setIsParsing] = useState(false)
   const now = useTaskClock()
   const focusTasks = getFocusTasks(tasks, now)
@@ -57,9 +58,12 @@ export function DashboardPage({
     const content = quickText.trim()
     if (!content) return
     setIsParsing(true)
+    setCaptureFailed(false)
     try {
       await onQuickCapture(content)
       setQuickText('')
+    } catch {
+      setCaptureFailed(true)
     } finally {
       setIsParsing(false)
     }
@@ -90,7 +94,13 @@ export function DashboardPage({
             {isParsing ? '正在智能整理…' : <><Plus size={16} />智能拆分任务</>}
           </button>
         </div>
-        <small className="cloud-send-disclosure">点击整理会把当前粘贴文字发送给 DeepSeek V4 Flash；结果仅为建议，确认前不会创建任务。服务不可用时自动改用本地规则。</small>
+        {captureFailed && <p role="alert">整理未完成，请保留原文并检查本机存储。</p>}
+        <small className="cloud-send-disclosure">
+          {smartExtractionStatus === 'connected'
+            ? '点击拆分会将本次正文、最多 20 个项目和 40 条未完成任务的摘要发送给 DeepSeek。'
+            : '点击拆分只在本机整理，不会上传通知正文。'}
+          确认后才会创建任务。
+        </small>
       </form>
 
       {pendingReviewCount > 0 && <button className="pending-review-banner" type="button" onClick={onShowInbox}>

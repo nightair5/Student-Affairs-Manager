@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createSmartIntakeResult, ProxyDeepSeekExtractionService, type DeepSeekExtractionService } from './deepseekExtraction'
 import type { ParsedSuggestion } from '../types'
 import { buildLocalRecognition } from '../recognition/pipeline'
+import { planIntakeRecognition } from './intakeRecognition'
 
 const aiSuggestion: ParsedSuggestion = {
   id: 'ai-1',
@@ -26,6 +27,41 @@ function service(result: ParsedSuggestion[] | Error): DeepSeekExtractionService 
     },
   }
 }
+
+describe('intake connection at submission', () => {
+  const input = { sourceType: 'text' as const, content: '8月10日18:00提交报名表' }
+  const local = buildLocalRecognition({
+    ...input, sourceTitle: '测试通知', referenceTime: new Date('2026-08-02T08:00:00+08:00'),
+    timezone: 'Asia/Shanghai', projects: [], tasks: [],
+  })
+
+  it.each(['checking', 'unavailable'] as const)('keeps content on device when %s', async (status) => {
+    const online = vi.fn(async () => local)
+    const plan = planIntakeRecognition(input, status, local, online)
+    expect(plan.metadata).toMatchObject({ provider: 'local-rules', modelName: 'local-rules', promptVersion: local.promptVersion })
+    expect(await plan.execute()).toBe(local)
+    expect(online).not.toHaveBeenCalled()
+  })
+
+  it('does not send manual entries or links with no text even when connected', async () => {
+    const online = vi.fn(async () => local)
+    const manual = planIntakeRecognition({ ...input, manualSuggestion: aiSuggestion }, 'connected', local, online)
+    const link = planIntakeRecognition({ sourceType: 'link', url: 'https://example.org/', content: ' ' }, 'connected', local, online)
+    expect(manual.metadata.provider).toBe('manual')
+    expect(link.metadata.provider).toBe('local-rules')
+    await Promise.all([manual.execute(), link.execute()])
+    expect(online).not.toHaveBeenCalled()
+  })
+
+  it('defers a connected submission until the saved capture is ready', async () => {
+    const online = vi.fn(async () => ({ ...local, modelName: 'deepseek-v4-flash' }))
+    const plan = planIntakeRecognition(input, 'connected', local, online)
+    expect(plan.metadata.provider).toBe('deepseek')
+    expect(online).not.toHaveBeenCalled()
+    expect((await plan.execute()).modelName).toBe('deepseek-v4-flash')
+    expect(online).toHaveBeenCalledTimes(1)
+  })
+})
 
 describe('smart intake', () => {
   it('uses DeepSeek suggestions while keeping the source locally traceable', async () => {

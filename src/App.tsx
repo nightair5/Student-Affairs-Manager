@@ -27,10 +27,7 @@ import { changeReviewArchive } from './recognition/reviewArchive'
 import { clearReviewDependency } from './recognition/reviewDependencies'
 import { buildManualEntry } from './recognition/manualEntry'
 import { buildLocalRecognition } from './recognition/pipeline'
-import { RECOGNITION_PIPELINE_VERSION } from './recognition/modelGateway'
-import { RECOGNITION_VALIDATOR_VERSION } from './recognition/qualityValidator'
-import { RECOGNITION_REPAIR_VERSION } from './recognition/repair'
-import { RECOGNITION_ROUTER_VERSION } from './recognition/complexityRouter'
+import { planIntakeRecognition } from './lib/intakeRecognition'
 import { markOnboardingComplete, shouldShowOnboarding } from './lib/onboarding'
 import { CapturePersistenceService } from './domain/v2/capture'
 import { CanonicalWorkspaceRepository } from './domain/v2/repository'
@@ -346,15 +343,14 @@ function App() {
           referenceTime: input.now ?? new Date(),
           timezone, projects, tasks,
         })
+    const plan = planIntakeRecognition(input, smartExtractionStatus, localRecognition,
+      () => deepSeekExtractionService.recognize(input, { projects, tasks }))
     const captureRequest = {
       operationId: crypto.randomUUID(),
       sourceType: input.sourceType,
       title: input.sourceTitle ?? input.fileName ?? localResult.source.title,
       rawText: input.content,
-      provider: input.manualSuggestion ? 'manual' as const : 'deepseek' as const,
-      modelName: input.manualSuggestion ? 'manual-entry' : 'deepseek-v4-flash',
-      promptVersion: input.manualSuggestion ? null : localRecognition.promptVersion,
-      pipelineVersion: input.manualSuggestion ? 'manual-entry-v1' : `${RECOGNITION_PIPELINE_VERSION}|validator=${RECOGNITION_VALIDATOR_VERSION}|repair=${RECOGNITION_REPAIR_VERSION}|router=${RECOGNITION_ROUTER_VERSION}`,
+      ...plan.metadata,
       sourceLegacyData: {
         contentPreview: localResult.source.contentPreview,
         url: input.url ?? null,
@@ -367,23 +363,23 @@ function App() {
     }
     try {
       const handle = await enqueue(() => capturePersistenceService.beginCapture(captureRequest))
-      const recognitionResult = await capturePersistenceService.recognize(
-        handle,
-        input.manualSuggestion
-          ? async () => localRecognition
-          : async () => deepSeekExtractionService.recognize(input, { projects, tasks }),
-      )
+      const recognitionResult = await capturePersistenceService.recognize(handle, plan.execute)
       const saved = await loadReviewWorkspace()
       if (saved) applyWorkspaceView(saved)
-      if (!input.manualSuggestion) setSmartExtractionStatus('connected')
       openDraftReview(
         handle.draftId,
         input.manualSuggestion
           ? '已保存手填内容，请核对后加入任务。'
-          : `${recognitionResult.modelName} 已生成可编辑建议；来源已在请求前安全保存。`,
+          : plan.metadata.provider === 'local-rules'
+            ? '原文已保存在本机，请核对本机识别建议。'
+            : `${recognitionResult.modelName} 已生成可编辑建议，请核对后加入任务。`,
       )
     } catch (error) {
       if (input.manualSuggestion) throw new Error('手动任务暂未完成保存，请保留填写内容并检查本机存储。', { cause: error })
+      if (plan.metadata.provider !== 'deepseek') {
+        setStorageError(true)
+        throw new Error('本机整理未完成，请保留原文并检查本机存储。', { cause: error })
+      }
       setSmartExtractionStatus('unavailable')
       const reason = error instanceof Error ? error.message : 'DeepSeek 智能整理暂时不可用'
       try {
@@ -405,6 +401,7 @@ function App() {
         if (saved) applyWorkspaceView(saved)
         setStorageError(true)
         setNotice({ text: `${reason}；来源保存状态需要检查，请勿重复关闭页面。` })
+          throw new Error('本机保存状态需要检查。', { cause: error })
       }
     }
   }

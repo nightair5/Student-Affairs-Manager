@@ -61,13 +61,14 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus }: 
   const [manualCategory, setManualCategory] = useState<TaskCategory>('其他')
   const [manualPriority, setManualPriority] = useState<Priority>('中')
   const [manualMaterials, setManualMaterials] = useState('')
-  const [manualError, setManualError] = useState('')
+  const [submitError, setSubmitError] = useState('')
   const titleId = useId()
   const firstControlRef = useRef<HTMLTextAreaElement>(null)
   const panelRef = useRef<HTMLElement>(null)
   useDialogFocusTrap(panelRef, onClose, firstControlRef)
 
   const selectSourceType = (nextType: SourceType) => {
+    setSubmitError('')
     setManualMode(false)
     setSourceType(nextType)
     setContent('')
@@ -87,7 +88,7 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus }: 
 
   const selectManualMode = () => {
     setManualMode(true)
-    setManualError('')
+    setSubmitError('')
     setSourceType('text')
     setContent('')
     setFileName('')
@@ -160,6 +161,7 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus }: 
   const handleParse = async (event: FormEvent) => {
     event.preventDefault()
     if (!canSubmit) return
+    setSubmitError('')
     setIsParsing(true)
     try {
       if (manualMode) {
@@ -178,7 +180,7 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus }: 
         }
         const issue = manualEntryIssue(entry, Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai')
         if (issue) {
-          setManualError(issue)
+          setSubmitError(issue)
           return
         }
         const evidence = manualEntryText(entry)
@@ -191,9 +193,10 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus }: 
       } else {
         await onSubmitIntake({ sourceType, content, sourceTitle, fileName, mimeType, fileSize, fileHash, url: linkUrl })
       }
-    } catch (error) {
-      if (!manualMode) throw error
-      setManualError('手动任务暂未完成保存。请保留填写内容，检查本机存储后再试。')
+    } catch {
+      setSubmitError(manualMode
+        ? '手动任务暂未完成保存。请保留填写内容，检查本机存储后再试。'
+        : '整理未完成，请保留原文并检查本机存储。')
     } finally {
       setIsParsing(false)
     }
@@ -209,7 +212,7 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus }: 
       setSourceTitle((current) => current.trim() || result.title)
       setContent(result.text)
       setLinkStatus('ready')
-      setLinkMessage(`已读取网页正文（${result.text.length.toLocaleString('zh-CN')} 字）。请核对后再交给 DeepSeek 整理。`)
+      setLinkMessage(`已读取网页正文（${result.text.length.toLocaleString('zh-CN')} 字）。请核对后再整理。`)
     } catch (cause) {
       setLinkStatus('error')
       setLinkMessage(cause instanceof Error ? cause.message : '网页正文读取失败，请粘贴正文后继续。')
@@ -288,7 +291,7 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus }: 
                 <label className="field manual-source-field">
                   <span>{fileStatus === 'ready' ? '已提取原文（可核对修改）' : '人工补充原文（必填）'}</span>
                   <textarea value={content} onChange={(event) => setContent(event.target.value)} rows={8} placeholder="请粘贴或输入通知中的日期、事项、材料等原文……" required />
-                  <small>图片和扫描 PDF 会在本机 OCR；只有你核对后的文字才会在点击整理时发送给 DeepSeek，文件本体不会上传。</small>
+                  <small>图片和扫描 PDF 在本机识别，文件本体不会上传。请先核对提取出的文字。</small>
                 </label>
               )}
             </>
@@ -310,9 +313,9 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus }: 
             </>
           )}
           {manualMode && (
-            <fieldset className="manual-task-form" onChange={() => setManualError('')}>
+            <fieldset className="manual-task-form" onChange={() => setSubmitError('')}>
               <legend>手动填写一项任务</legend>
-              {manualError && <p className="extraction-state error" role="alert">{manualError}</p>}
+              {submitError && <p className="extraction-state error" role="alert">{submitError}</p>}
               <div className="form-grid">
                 <label className="field span-2"><span>任务名称</span><input value={manualTitle} onChange={(event) => setManualTitle(event.target.value)} required /></label>
                 <label className="field"><span>分类</span><select value={manualCategory} onChange={(event) => setManualCategory(event.target.value as TaskCategory)}>{(['比赛', '保研', '课程', '老师任务', '其他'] as TaskCategory[]).map((category) => <option key={category}>{category}</option>)}</select></label>
@@ -324,15 +327,16 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus }: 
               </div>
             </fieldset>
           )}
+          {!manualMode && submitError && <p className="extraction-state error" role="alert">{submitError}</p>}
           <div className={`privacy-note ${smartExtractionStatus === 'connected' ? 'cloud-enabled' : 'cloud-unavailable'}`}><Sparkles size={18} /><p>
             <strong>{manualMode ? '本机手动录入' : smartExtractionStatus === 'connected' ? 'DeepSeek V4 Flash 智能整理' : '本地规则兜底可用'}</strong>
             {manualMode
               ? ' 本次录入不调用云端模型，确认后才会创建任务。'
-              : sourceType === 'link'
-              ? ' 只有受控读取成功或你粘贴正文后才会调用 DeepSeek；裸链接不会被伪装成已读取内容。'
-              : smartExtractionStatus === 'connected'
-                ? ' 点击整理会发送本次粘贴或本机提取的文字，不发送文件本体；结果确认前不会创建任务。'
-                : ' DeepSeek 未连接，当前内容不会发往云端，将生成可编辑的本地规则建议。'}
+              : smartExtractionStatus !== 'connected'
+                ? ' 点击整理只在本机处理正文，核对并确认后才会创建任务。'
+                : sourceType === 'link' && !content.trim()
+                  ? ' 只有链接时不会调用云端识别，请先读取或粘贴正文。'
+                  : ' 点击整理会将本次标题和正文、最多 20 个项目和 40 条未完成任务的摘要发送给 DeepSeek。文件本体不会上传。'}
           </p></div>
           <button className="primary-button wide" type="submit" disabled={!canSubmit || isParsing}>
             {isParsing ? <><LoaderCircle className="spin" size={18} />{manualMode ? '正在保存草稿…' : '正在智能整理…'}</>
