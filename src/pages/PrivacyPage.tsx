@@ -1,5 +1,6 @@
 import { CloudOff, Database, Download, EyeOff, KeyRound, ShieldCheck } from 'lucide-react'
 import type { WorkspaceData } from '../types'
+import { isPublicSite } from '../lib/siteStorage'
 
 interface PrivacyPageProps {
   workspace: WorkspaceData
@@ -22,9 +23,9 @@ export function PrivacyPage({ workspace, onOpenArchive, onExportMigrationBackup 
       </section>
 
       <div className="privacy-grid">
-        <article><Database size={22} /><div><h2>保存在当前浏览器</h2><p>来源文字、草稿、任务、项目、时间节点、材料、历史、提醒设置和课程表保存在当前域名的 IndexedDB。刷新或关闭后可恢复；换浏览器、设备或域名不会自动出现。</p></div></article>
+        <article><Database size={22} /><div><h2>保存在当前浏览器</h2><p>来源文字、草稿、任务、项目、时间节点、材料、历史、提醒设置和课程表保存在当前浏览器。换浏览器、设备或域名不会自动同步。{isPublicSite && '新版使用独立工作区，不自动读取、迁移或清空旧试用版资料。'}</p></div></article>
         <article><EyeOff size={22} /><div><h2>不保存文件本体</h2><p>TXT、Markdown 与 PDF 只在浏览器本机读取。工作区仅保存提取文字、文件名、类型、大小和 SHA-256 指纹；图片、PDF、附件与二进制文件本体不会写入 IndexedDB 或 JSON 备份。</p></div></article>
-        <article><KeyRound size={22} /><div><h2>密钥只在服务端</h2><p>DeepSeek 密钥必须存在 Cloudflare Secret 或其他服务端密钥存储中，前端无法读取。智能整理只在你点击后发送当前文字；不发送整个工作区、文件本体或未读取网页。</p></div></article>
+        <article><KeyRound size={22} /><div><h2>云端识别的范围</h2><p>服务端保管 DeepSeek 密钥。启用云端识别时，点击整理会发送本次标题、正文前 24,000 字、来源类型、时间和时区。文件本体、文件名、链接地址、已有任务和项目均不单独发送。{isPublicSite && '本站通过匿名会话及 IP 限制调用次数，云端问答与报告未启用。'}</p></div></article>
         <article><CloudOff size={22} /><div><h2>尚无账号同步</h2><p>当前公开站点没有账号、用户级鉴权或自动跨设备同步。邮件、网页后台监测和微信仍需合法服务配置或平台审批；界面中的未接通状态不代表已经发送、抓取或授权。</p></div></article>
       </div>
 

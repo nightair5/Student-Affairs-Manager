@@ -23,6 +23,7 @@ import {
   type FileExtractionStatus,
 } from '../lib/fileExtraction'
 import { fetchAuthorizedLinkText } from '../lib/linkExtraction'
+import { extractionNotice, type ExtractionDetails, type ExtractionState } from '../lib/extractionNotice'
 import type { IntakeInput } from '../lib/intake'
 import { useDialogFocusTrap } from '../lib/useDialogFocusTrap'
 import { manualEntryIssue, manualEntryText } from '../recognition/manualEntry'
@@ -31,12 +32,14 @@ import type { ParsedSuggestion, Priority, SourceType, TaskCategory } from '../ty
 interface IntakePanelProps {
   onClose: () => void
   onSubmitIntake: (input: IntakeInput) => Promise<void>
-  smartExtractionStatus: 'checking' | 'connected' | 'unavailable'
+  smartExtractionStatus: ExtractionState
+  extractionDetails?: ExtractionDetails | null
 }
 
 type IntakeFileStatus = FileExtractionStatus | 'idle' | 'reading'
 
-export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus }: IntakePanelProps) {
+export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus, extractionDetails }: IntakePanelProps) {
+  const notice = extractionNotice(smartExtractionStatus, extractionDetails)
   const [sourceType, setSourceType] = useState<SourceType>('text')
   const [manualMode, setManualMode] = useState(false)
   const [content, setContent] = useState('')
@@ -299,17 +302,21 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus }: 
           {!manualMode && sourceType === 'link' && (
             <>
               <label className="field"><span>网页标题</span><input type="text" value={sourceTitle} onChange={(event) => setSourceTitle(event.target.value)} placeholder="例如：学院 2026 推免预通知" required /></label>
-              <label className="field"><span>网页链接</span><input type="url" value={linkUrl} onChange={(event) => { setLinkUrl(event.target.value); setContent(''); setLinkStatus('idle'); setLinkMessage('') }} placeholder="https://..." required /><small>支持任意公网 HTTPS 页面；重定向逐跳校验，不读取内网地址，也不执行页面脚本。</small></label>
-              <label className="link-authorization">
-                <input type="checkbox" checked={linkAuthorized} onChange={(event) => setLinkAuthorized(event.target.checked)} />
-                <span>我确认有权读取这个公开网页，并同意把读取到的正文用于本次任务整理。</span>
+              <label className="field"><span>网页链接</span><input type="url" value={linkUrl} onChange={(event) => { setLinkUrl(event.target.value); if (!notice.limited) setContent(''); setLinkStatus('idle'); setLinkMessage('') }} placeholder="https://..." required />
+                <small>{notice.limited ? '本站不自动读取网页。链接只留在本机，请将需要整理的正文粘贴到下方。' : '可逐次授权读取公开的 HTTPS 网页，或直接粘贴正文。'}</small>
               </label>
-              <button className="secondary-button wide" type="button" onClick={() => void readLink()} disabled={!linkAuthorized || !linkUrl.trim() || linkStatus === 'reading'}>
-                {linkStatus === 'reading' ? <LoaderCircle className="spin" size={17} /> : <Link2 size={17} />}
-                {linkStatus === 'reading' ? '正在读取网页…' : '授权读取网页正文'}
-              </button>
+              {!notice.limited && <>
+                <label className="link-authorization">
+                  <input type="checkbox" checked={linkAuthorized} onChange={(event) => setLinkAuthorized(event.target.checked)} />
+                  <span>我确认有权读取这个公开网页，并同意把读取到的正文用于本次任务整理。</span>
+                </label>
+                <button className="secondary-button wide" type="button" onClick={() => void readLink()} disabled={!linkAuthorized || !linkUrl.trim() || linkStatus === 'reading'}>
+                  {linkStatus === 'reading' ? <LoaderCircle className="spin" size={17} /> : <Link2 size={17} />}
+                  {linkStatus === 'reading' ? '正在读取网页…' : '授权读取网页正文'}
+                </button>
+              </>}
               {linkMessage && <p className={`extraction-state ${linkStatus}`} role={linkStatus === 'error' ? 'alert' : 'status'}>{linkMessage}</p>}
-              {(content || linkStatus === 'error') && <label className="field"><span>网页正文（可核对修改）</span><textarea value={content} onChange={(event) => setContent(event.target.value)} rows={8} placeholder="若网站要求登录或限制自动读取，请粘贴网页正文……" required /><small>外部网页始终按不可信纯文本处理；DeepSeek 只会生成待确认建议。</small></label>}
+              <label className="field"><span>网页正文（可核对修改）</span><textarea value={content} onChange={(event) => setContent(event.target.value)} rows={8} placeholder="请粘贴网页正文……" required /><small>请核对原文，确认后才会创建任务。</small></label>
             </>
           )}
           {manualMode && (
@@ -329,14 +336,13 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus }: 
           )}
           {!manualMode && submitError && <p className="extraction-state error" role="alert">{submitError}</p>}
           <div className={`privacy-note ${smartExtractionStatus === 'connected' ? 'cloud-enabled' : 'cloud-unavailable'}`}><Sparkles size={18} /><p>
-            <strong>{manualMode ? '本机手动录入' : smartExtractionStatus === 'connected' ? 'DeepSeek V4 Flash 智能整理' : '本地规则兜底可用'}</strong>
+            <strong>{manualMode ? '本机手动录入' : notice.label}</strong>{' '}
             {manualMode
               ? ' 本次录入不调用云端模型，确认后才会创建任务。'
-              : smartExtractionStatus !== 'connected'
-                ? ' 点击整理只在本机处理正文，核对并确认后才会创建任务。'
-                : sourceType === 'link' && !content.trim()
-                  ? ' 只有链接时不会调用云端识别，请先读取或粘贴正文。'
-                  : ' 点击整理会将本次标题和正文、最多 20 个项目和 40 条未完成任务的摘要发送给 DeepSeek。文件本体不会上传。'}
+              : sourceType === 'link' && !content.trim()
+                ? '只有链接时不会调用云端识别，请先粘贴正文。'
+                : notice.send}
+            {!manualMode && notice.limits && <span className="extraction-limits">{notice.limits}</span>}
           </p></div>
           <button className="primary-button wide" type="submit" disabled={!canSubmit || isParsing}>
             {isParsing ? <><LoaderCircle className="spin" size={18} />{manualMode ? '正在保存草稿…' : '正在智能整理…'}</>

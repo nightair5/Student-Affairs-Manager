@@ -66,6 +66,7 @@ export function KnowledgePage({
   }
 
   const prepareCloud = () => {
+    if (!deepSeekConfigured) return
     const result = localResult()
     if (!result.matched) {
       setAnswer({ text: result.answer, citations: [], source: 'local' })
@@ -77,7 +78,7 @@ export function KnowledgePage({
   }
 
   const askCloud = async () => {
-    if (!cloudAcknowledged) return
+    if (!cloudAcknowledged || !deepSeekConfigured) return
     const local = localResult()
     if (!local.matched) return
     setCloudDialogOpen(false)
@@ -116,7 +117,7 @@ export function KnowledgePage({
   return <main className="page knowledge-page">
     <header className="page-header knowledge-header">
       <div><span className="eyebrow">P1 · 本地资料检索</span><h1>知识问答</h1><p>只检索你已保存且明确授权的本地工作区资料，回答会列出依据。</p></div>
-      <div className={deepSeekConfigured ? 'connection-state connected' : 'connection-state'}><Cloud size={18} /><span>{configurationChecked && deepSeekConfigured ? 'DeepSeek 代理已配置' : 'DeepSeek 尚未连接'}</span></div>
+      <div className={deepSeekConfigured ? 'connection-state connected' : 'connection-state'}><Cloud size={18} /><span>{configurationChecked && deepSeekConfigured ? '云端问答已配置' : '仅本机检索'}</span></div>
     </header>
 
     {!localSearchAuthorizedAt ? <section className="knowledge-consent" aria-labelledby="knowledge-consent-title">
@@ -129,7 +130,7 @@ export function KnowledgePage({
         <textarea id="knowledge-question" value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="例如：我今天要做什么？有哪些比赛截止日期？" rows={3} />
         <button className="example-fill" type="button" onClick={() => setQuestion('请根据任务、项目、来源、材料和历史，整理一份知识库导览，并指出最值得维护的三类资料。')}>填入“整理知识库”提问</button>
         <div className="knowledge-actions"><button className="primary-button" type="button" onClick={askLocally} disabled={!question.trim() || loading}><Search size={16} />本地查找</button><button className="secondary-button" type="button" onClick={prepareCloud} disabled={!question.trim() || loading || !deepSeekConfigured}><Sparkles size={16} />使用 DeepSeek 回答</button></div>
-        {!deepSeekConfigured && <p className="configuration-note"><Cloud size={15} />DeepSeek 尚未连接。真实调用需要服务端配置密钥；API Key 不会进入浏览器或项目仓库。</p>}
+        {!deepSeekConfigured && <p className="configuration-note"><Cloud size={15} />云端问答未启用。你可以在本机检索已授权的资料。</p>}
       </section>
       {loading && <section className="knowledge-loading" role="status"><LoaderCircle className="spin" size={18} />正在检索已授权资料…</section>}
       {error && <section className="knowledge-error" role="alert">{error}</section>}

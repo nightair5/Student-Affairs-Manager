@@ -2,6 +2,7 @@ import { demoSources, demoTasks } from '../data/demo'
 import type { WorkspaceData } from '../types'
 import { loadWorkspace, storageKeys, type HydratedWorkspace, type StorageAdapter } from './storage'
 import { createWorkspaceData } from './workspace'
+import { isPublicSite } from './siteStorage'
 
 const childLists = ['materials', 'reminders', 'history', 'sourceIds', 'dependencies'] as const
 
@@ -43,6 +44,11 @@ export async function openWorkspace(
   const saved = await read()
   if (!active()) return
   if (saved) return saved
+  if (isPublicSite) {
+    const empty = createWorkspaceData([], [])
+    await save(empty)
+    return active() ? empty : undefined
+  }
 
   const storage = legacyStorage()
   const raw = new Map<string, string>()

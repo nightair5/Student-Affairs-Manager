@@ -7,10 +7,11 @@ import type {
   TaskCategory,
   TaskStatus,
 } from '../types'
+import { storageNamespace } from './siteStorage'
 
-const WORKSPACE_KEY = 'student-affairs-steward:workspace:v2'
-const LEGACY_TASKS_KEY = 'student-affairs-steward:tasks:v1'
-const LEGACY_SOURCES_KEY = 'student-affairs-steward:sources:v1'
+const WORKSPACE_KEY = `${storageNamespace}:workspace:v2`
+const LEGACY_TASKS_KEY = `${storageNamespace}:tasks:v1`
+const LEGACY_SOURCES_KEY = `${storageNamespace}:sources:v1`
 const SCHEMA_VERSION = 2
 
 export interface StorageAdapter {

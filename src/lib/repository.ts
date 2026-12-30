@@ -5,8 +5,8 @@ import { CanonicalWorkspaceRepository } from '../domain/v2/repository'
 import { applyPreparedV8Migration, prepareV7ToV8Migration } from '../domain/v2/migration'
 import { mergeLegacyViewIntoWorkspaceV8, workspaceV8ToLegacyView } from '../domain/v2/legacyView'
 import { parseWorkspaceV8 } from '../domain/v2/workspaceSchema'
+import { storageNamespace } from './siteStorage'
 
-const DATABASE_NAME = 'student-affairs-steward'
 const STORE_NAME = 'workspace'
 const RECORD_KEY = 'current'
 const CURRENT_SCHEMA_VERSION = 7
@@ -687,7 +687,7 @@ export class IndexedDbWorkspaceRepository implements WorkspaceRepository {
   private open(): Promise<IDBDatabase> {
     if (this.database) return this.database
     this.database = new Promise((resolve, reject) => {
-      const request = window.indexedDB.open(DATABASE_NAME, 1)
+      const request = window.indexedDB.open(storageNamespace, 1)
       request.onerror = () => reject(request.error)
       request.onupgradeneeded = () => {
         if (!request.result.objectStoreNames.contains(STORE_NAME)) {

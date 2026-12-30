@@ -1,4 +1,5 @@
 import { exportWorkspaceV8, importWorkspaceV8 } from './serialization'
+import { storageNamespace } from '../../lib/siteStorage'
 import type { WorkspaceV8 } from './types'
 import { parseWorkspaceV8 } from './workspaceSchema'
 import {
@@ -10,7 +11,6 @@ import {
   type WorkspaceV7Backup,
 } from './migration'
 
-const DATABASE_NAME = 'student-affairs-steward'
 const STORE_NAME = 'workspace'
 export const CURRENT_WORKSPACE_RECORD_KEY = 'current'
 
@@ -71,7 +71,7 @@ export class IndexedDbWorkspaceRecordStore implements WorkspaceRecordStore {
   private open(): Promise<IDBDatabase> {
     if (this.database) return this.database
     this.database = new Promise((resolve, reject) => {
-      const request = window.indexedDB.open(DATABASE_NAME, 1)
+      const request = window.indexedDB.open(storageNamespace, 1)
       request.onerror = () => reject(request.error)
       request.onupgradeneeded = () => {
         if (!request.result.objectStoreNames.contains(STORE_NAME)) request.result.createObjectStore(STORE_NAME)

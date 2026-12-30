@@ -3,6 +3,8 @@ import { ArrowRight, ClipboardPaste, Inbox, Plus, Upload } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { TaskCard } from '../components/TaskCard'
 import { getFocusTasks } from '../lib/taskLogic'
+import { extractionNotice, type ExtractionDetails, type ExtractionState } from '../lib/extractionNotice'
+import { isPublicSite } from '../lib/siteStorage'
 import type { Project, Task } from '../types'
 
 interface DashboardPageProps {
@@ -20,7 +22,8 @@ interface DashboardPageProps {
   onTogglePinTask: (taskId: string) => void
   onShowTasks: () => void
   onShowInbox: () => void
-  smartExtractionStatus: 'checking' | 'connected' | 'unavailable'
+  smartExtractionStatus: ExtractionState
+  extractionDetails?: ExtractionDetails | null
 }
 
 function todayLabel(now: Date): string {
@@ -45,7 +48,9 @@ export function DashboardPage({
   onShowTasks,
   onShowInbox,
   smartExtractionStatus,
+  extractionDetails,
 }: DashboardPageProps) {
+  const notice = extractionNotice(smartExtractionStatus, extractionDetails)
   const [quickText, setQuickText] = useState('')
   const [captureFailed, setCaptureFailed] = useState(false)
   const [isParsing, setIsParsing] = useState(false)
@@ -75,7 +80,9 @@ export function DashboardPage({
         <div>
           <span className="date-line">{todayLabel(now)}</span>
           <h1>{focusTasks.length ? <>今天只看最重要的 <em>{focusTasks.length}</em> 件事</> : '先把新通知变成清楚的下一步'}</h1>
-          <p>不用管理所有事情。先处理首页，再去任务中心查看其余内容。</p>
+          <p>{isPublicSite
+            ? '新版数据只保存在当前浏览器。旧试用版资料单独保留，不会自动导入或覆盖。'
+            : '不用管理所有事情。先处理首页，再去任务中心查看其余内容。'}</p>
         </div>
       </header>
 
@@ -84,7 +91,7 @@ export function DashboardPage({
           <span className="quick-capture-icon"><ClipboardPaste size={20} /></span>
           <div><strong>收到新通知？直接粘贴</strong><small>日期、事项和材料会先拆成待确认建议。</small></div>
           <span className={`ai-assist-status ${smartExtractionStatus}`}>
-            {smartExtractionStatus === 'connected' ? 'DeepSeek V4 Flash 已连接' : smartExtractionStatus === 'checking' ? '正在检查智能服务' : 'DeepSeek 未连接 · 本地规则可用'}
+            {notice.label}
           </span>
         </div>
         <textarea value={quickText} onChange={(event) => setQuickText(event.target.value)} rows={3} placeholder="粘贴老师消息、群通知或网页正文……" aria-label="快速粘贴通知" />
@@ -96,10 +103,8 @@ export function DashboardPage({
         </div>
         {captureFailed && <p role="alert">整理未完成，请保留原文并检查本机存储。</p>}
         <small className="cloud-send-disclosure">
-          {smartExtractionStatus === 'connected'
-            ? '点击拆分会将本次正文、最多 20 个项目和 40 条未完成任务的摘要发送给 DeepSeek。'
-            : '点击拆分只在本机整理，不会上传通知正文。'}
-          确认后才会创建任务。
+          {notice.send}确认后才会创建任务。
+          {notice.limits && <span className="extraction-limits">{notice.limits}</span>}
         </small>
       </form>
 

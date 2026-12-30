@@ -83,7 +83,7 @@ export function ReportsPage({ tasks, projects }: ReportsPageProps) {
 
   return <main className="page reports-page">
     <header className="page-header">
-      <div><span className="eyebrow">复盘与跨端提醒</span><h1>周报与月报</h1><p>先由本机数据生成可核对报告；可选用 DeepSeek 整理表达，再导出文档、表格、日历或待办。</p></div>
+      <div><span className="eyebrow">复盘与跨端提醒</span><h1>周报与月报</h1><p>报告由本机数据生成。核对后可以导出文档、表格、日历或待办。</p></div>
     </header>
 
     <section className="report-controls" aria-label="报告范围">
@@ -115,11 +115,12 @@ export function ReportsPage({ tasks, projects }: ReportsPageProps) {
 
       <aside className="report-actions">
         <section>
+          {deepSeekConfigured ? <>
           <span className="eyebrow">可选云端整理</span><h2>用 DeepSeek 写复盘</h2>
           <p>只发送右侧列出的 4 条聚合摘要：统计、完成事项标题、截止事项标题、逾期与下一步；不发送来源全文、文件或整个工作区。</p>
           <label className="link-authorization"><input type="checkbox" checked={cloudConsent} onChange={(event) => setCloudConsent(event.target.checked)} /><span>我确认本次发送范围，并同意生成一份可编辑草稿。</span></label>
           <button className="primary-button wide" type="button" disabled={!deepSeekConfigured || !cloudConsent || loading} onClick={() => void askDeepSeek()}>{loading ? <LoaderCircle className="spin" size={17} /> : <Sparkles size={17} />}{loading ? '正在整理…' : `生成${reportName}草稿`}</button>
-          {!deepSeekConfigured && <small className="configuration-note">DeepSeek 服务端未连接，本机报告与导出仍可使用。</small>}
+          </> : <p className="configuration-note">云端报告未启用。本机报告和导出仍可使用。</p>}
         </section>
         <section>
           <span className="eyebrow">文档与表格</span><h2>导出报告</h2>

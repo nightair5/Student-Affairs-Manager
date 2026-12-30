@@ -1,4 +1,5 @@
 import type { KnowledgeCitation } from './knowledge'
+import { isPublicSite } from './siteStorage'
 
 export interface DeepSeekRequest {
   question: string
@@ -22,20 +23,27 @@ function errorMessage(value: unknown, fallback: string): string {
 }
 
 export class ProxyDeepSeekService implements DeepSeekService {
+  private canAsk = false
+
   constructor(private readonly endpoint = '/api/deepseek') {}
 
   async status(): Promise<{ configured: boolean }> {
+    this.canAsk = false
+    if (isPublicSite) return { configured: false }
     try {
-      const response = await fetch(`${this.endpoint}/status`, { headers: { Accept: 'application/json' } })
+      const response = await fetch(`${this.endpoint}/status`, { headers: { Accept: 'application/json' }, cache: 'no-store' })
       if (!response.ok) return { configured: false }
       const data: unknown = await response.json()
-      return { configured: typeof data === 'object' && data !== null && (data as { configured?: unknown }).configured === true }
+      this.canAsk = typeof data === 'object' && data !== null && 'configured' in data && data.configured === true
+        && (!('extractionOnly' in data) || data.extractionOnly === false)
+      return { configured: this.canAsk }
     } catch {
       return { configured: false }
     }
   }
 
   async ask(request: DeepSeekRequest): Promise<DeepSeekResponse> {
+    if (!this.canAsk) throw new Error('云端问答和报告未启用。')
     const response = await fetch(this.endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },

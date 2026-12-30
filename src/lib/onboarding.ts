@@ -1,4 +1,6 @@
-const ONBOARDING_KEY = 'student-affairs-steward:onboarding:v1'
+import { storageNamespace } from './siteStorage'
+
+const ONBOARDING_KEY = `${storageNamespace}:onboarding:v1`
 
 export interface OnboardingStorage {
   getItem(key: string): string | null

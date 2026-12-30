@@ -321,6 +321,29 @@ h3 {
   font-size: 10px;
 }
 
+.site-icp {
+  padding: 8px 16px 28px;
+  color: #3e5874;
+  font-size: 13px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.site-icp a {
+  color: inherit;
+  text-underline-offset: 0.18em;
+}
+
+.extraction-limits {
+  display: block;
+  margin-top: 4px;
+  line-height: 1.6;
+}
+
+@media (max-width: 900px) {
+  .site-icp { padding-bottom: calc(var(--mobile-nav-height, 72px) + 16px + env(safe-area-inset-bottom)); }
+}
+
 .content-shell {
   grid-column: 2;
   min-width: 0;

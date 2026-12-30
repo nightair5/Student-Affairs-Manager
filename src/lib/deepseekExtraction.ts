@@ -1,13 +1,22 @@
 import type { IntakeInput, IntakeResult } from './intake'
 import { createIntakeResult } from './intake'
 import type { ParsedSuggestion } from '../types'
-import type { Project, Task } from '../types'
+import { isPublicSite } from './siteStorage'
 import { parseRecognitionResult } from '../recognition/schema'
 import { recognitionToLegacySuggestions } from '../recognition/pipeline'
 import type { RecognitionResult } from '../recognition/types'
-import { RECOGNITION_PROMPT_VERSION } from '../recognition/prompt'
+import { RECOGNITION_MODEL_NAME, RECOGNITION_PROMPT_VERSION } from '../recognition/prompt'
 
 export type SmartExtractionMethod = 'deepseek-v4-flash' | 'local-rules'
+
+export interface ExtractionStatus {
+  configured: boolean
+  model?: string
+  extractionOnly?: boolean
+  message?: string
+  remaining?: number
+  expiresAt?: string
+}
 
 export interface SmartIntakeResult extends IntakeResult {
   method: SmartExtractionMethod
@@ -15,15 +24,17 @@ export interface SmartIntakeResult extends IntakeResult {
 }
 
 export interface DeepSeekExtractionService {
-  status(): Promise<{ configured: boolean; model?: string }>
+  status(): Promise<ExtractionStatus>
   extract(input: IntakeInput): Promise<ParsedSuggestion[]>
-  recognize?(input: IntakeInput, context?: { projects: Project[]; tasks: Task[] }): Promise<RecognitionResult>
+  recognize?(input: IntakeInput): Promise<RecognitionResult>
 }
+
+export class ExtractionServiceError extends Error {}
 
 function serverMessage(value: unknown, fallback: string): string {
   if (typeof value !== 'object' || value === null) return fallback
   const message = (value as { message?: unknown }).message
-  return typeof message === 'string' && message.trim() ? message : fallback
+  return typeof message === 'string' && message.trim() ? message.slice(0, 180) : fallback
 }
 
 export class ProxyDeepSeekExtractionService implements DeepSeekExtractionService {
@@ -32,16 +43,26 @@ export class ProxyDeepSeekExtractionService implements DeepSeekExtractionService
 
   constructor(private readonly endpoint = '/api/deepseek') {}
 
-  async status(): Promise<{ configured: boolean; model?: string }> {
+  async status(): Promise<ExtractionStatus> {
     try {
-      const response = await fetch(`${this.endpoint}/status`, { headers: { Accept: 'application/json' } })
-      if (!response.ok) return { configured: false }
+      const response = await fetch(`${this.endpoint}/status`, {
+        headers: { Accept: 'application/json' }, cache: 'no-store', credentials: 'same-origin',
+        signal: AbortSignal.timeout(8_000),
+      })
       const data: unknown = await response.json()
       if (typeof data !== 'object' || data === null) return { configured: false }
-      const record = data as { configured?: unknown; model?: unknown }
+      const record = data as Record<string, unknown>
+      const extractionOnly = record.extractionOnly === true
       return {
-        configured: record.configured === true,
+        configured: response.ok && record.configured === true
+          && (!isPublicSite || (extractionOnly && record.code === 'READY' && record.model === RECOGNITION_MODEL_NAME)),
         model: typeof record.model === 'string' ? record.model : undefined,
+        extractionOnly,
+        message: !record.configured && typeof record.message === 'string' ? record.message.slice(0, 180) : undefined,
+        remaining: (record.code === 'READY' || record.code === 'OPEN_DAILY_LIMIT' || record.code === 'OPEN_BUDGET_LIMIT') && typeof record.remaining === 'number' && Number.isSafeInteger(record.remaining) && record.remaining >= 0
+          ? record.remaining : undefined,
+        expiresAt: typeof record.expiresAt === 'string' && Number.isFinite(Date.parse(record.expiresAt))
+          ? record.expiresAt : undefined,
       }
     } catch {
       return { configured: false }
@@ -55,31 +76,19 @@ export class ProxyDeepSeekExtractionService implements DeepSeekExtractionService
     return suggestions
   }
 
-  async recognize(input: IntakeInput, context: { projects: Project[]; tasks: Task[] } = { projects: [], tasks: [] }): Promise<RecognitionResult> {
+  async recognize(input: IntakeInput): Promise<RecognitionResult> {
+    if (!input.content.trim() || input.manualSuggestion || /^https?:\/\/\S+$/iu.test(input.content.trim())) {
+      throw new ExtractionServiceError('仅可发送当前通知正文。')
+    }
     const body = {
-        sourceType: input.sourceType,
-        sourceTitle: (input.sourceTitle ?? input.fileName ?? '').slice(0, 160),
-        content: input.content.slice(0, 24_000),
-        referenceTime: (input.now ?? new Date()).toISOString(),
-        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
-        projectCandidates: context.projects.slice(0, 20).map((project) => ({
-          projectId: project.id.slice(0, 100),
-          title: project.title.slice(0, 160),
-          category: project.category,
-          keywords: (project.keywords ?? []).slice(0, 20).map((keyword) => keyword.slice(0, 80)),
-          activeMilestones: project.milestones.filter((milestone) => milestone.status !== '已完成').map((milestone) => milestone.title.slice(0, 100)).slice(0, 6),
-          recentSourceTitles: project.sourceIds.slice(-3).map((title) => title.slice(0, 160)),
-          dateRange: project.milestones.length
-            ? [project.milestones[0].dueAt, project.milestones[project.milestones.length - 1].dueAt]
-            : [],
-        })),
-        existingTasks: context.tasks.filter((task) => task.status !== '已完成').slice(0, 40).map((task) => ({
-          id: task.id.slice(0, 100),
-          projectId: task.projectId?.slice(0, 100) ?? null,
-          title: task.title.slice(0, 160),
-          deadline: task.deadline,
-        })),
-      }
+      sourceType: input.sourceType,
+      sourceTitle: input.sourceTitle === input.fileName ? '' : (input.sourceTitle ?? '').slice(0, 160),
+      content: input.content.slice(0, 24_000),
+      referenceTime: (input.now ?? new Date()).toISOString(),
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
+      projectCandidates: [],
+      existingTasks: [],
+    }
     const serialized = JSON.stringify(body)
     const key = `${RECOGNITION_PROMPT_VERSION}:${requestHash(serialized)}`
     const cached = this.cache.get(key)
@@ -97,21 +106,22 @@ export class ProxyDeepSeekExtractionService implements DeepSeekExtractionService
 
   private async requestRecognition(body: string): Promise<RecognitionResult> {
     const controller = new AbortController()
-    const timeout = globalThis.setTimeout(() => controller.abort(), 50_000)
+    const timeout = globalThis.setTimeout(() => controller.abort(), isPublicSite ? 95_000 : 50_000)
     try {
       const response = await fetch(`${this.endpoint}/extract`, {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body,
         signal: controller.signal,
       })
       const data: unknown = await response.json().catch(() => null)
-      if (!response.ok) throw new Error(serverMessage(data, 'DeepSeek 智能整理暂时不可用'))
+      if (!response.ok) throw new ExtractionServiceError(serverMessage(data, 'DeepSeek 智能整理暂时不可用。'))
       if (typeof data !== 'object' || data === null) throw new Error('DeepSeek 返回了无法识别的结果')
       return parseRecognitionResult((data as { result?: unknown }).result)
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') {
-        throw new Error('DeepSeek 识别超时，原始来源已保存，可稍后重试', { cause: error })
+        throw new ExtractionServiceError('DeepSeek 识别超时，可稍后重试。', { cause: error })
       }
       throw error
     } finally {

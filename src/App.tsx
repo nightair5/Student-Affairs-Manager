@@ -20,7 +20,9 @@ import { syncSharedMaterials } from './lib/sharedMaterials'
 import { confirmedMaterialRequirements, type MaterialRequirements } from './lib/materialRequirements'
 import { snoozeUntilTomorrow, updateTaskWithHistory } from './lib/taskUpdates'
 import { createIntakeResult, type IntakeInput } from './lib/intake'
-import { ProxyDeepSeekExtractionService } from './lib/deepseekExtraction'
+import { ExtractionServiceError, ProxyDeepSeekExtractionService } from './lib/deepseekExtraction'
+import { RECOGNITION_MODEL_NAME } from './recognition/prompt'
+import type { ExtractionDetails, ExtractionState } from './lib/extractionNotice'
 import { createReviewPersistence } from './lib/reviewPersistence'
 import { createReviewWrites } from './lib/reviewWrites'
 import { changeReviewArchive } from './recognition/reviewArchive'
@@ -133,7 +135,8 @@ function App() {
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
   const [selectedDraftId, setSelectedDraftId] = useState<string | null>(null)
   const [notice, setNotice] = useState<{ text: string; undo?: () => void; restore?: string[]; selectionError?: boolean } | null>(null)
-  const [smartExtractionStatus, setSmartExtractionStatus] = useState<'checking' | 'connected' | 'unavailable'>('checking')
+  const [extractionDetails, setExtractionDetails] = useState<ExtractionDetails | null>(null)
+  const smartExtractionStatus: ExtractionState = !extractionDetails ? 'checking' : extractionDetails.configured ? 'connected' : 'unavailable'
   const [notificationPermission, setNotificationPermission] =
     useState<BrowserNotificationPermission>(() => getBrowserNotificationPermission())
   const deliveredNotifications = useRef(new Set<string>())
@@ -185,7 +188,7 @@ function App() {
     if (!workspaceReady) return
     let active = true
     void deepSeekExtractionService.status().then((status) => {
-      if (active) setSmartExtractionStatus(status.configured ? 'connected' : 'unavailable')
+      if (active) setExtractionDetails(status)
     })
     return () => { active = false }
   }, [workspaceReady])
@@ -344,7 +347,7 @@ function App() {
           timezone, projects, tasks,
         })
     const plan = planIntakeRecognition(input, smartExtractionStatus, localRecognition,
-      () => deepSeekExtractionService.recognize(input, { projects, tasks }))
+      () => deepSeekExtractionService.recognize(input))
     const captureRequest = {
       operationId: crypto.randomUUID(),
       sourceType: input.sourceType,
@@ -364,6 +367,15 @@ function App() {
     try {
       const handle = await enqueue(() => capturePersistenceService.beginCapture(captureRequest))
       const recognitionResult = await capturePersistenceService.recognize(handle, plan.execute)
+      if (plan.metadata.provider === 'deepseek' && recognitionResult.modelName === RECOGNITION_MODEL_NAME && extractionDetails?.configured) {
+        const verified = { ...extractionDetails, verified: true, remaining: undefined }
+        setExtractionDetails(verified)
+        if (extractionDetails.extractionOnly) {
+          void deepSeekExtractionService.status().then(status => {
+            setExtractionDetails(current => current === verified ? { ...status, verified: status.configured } : current)
+          })
+        }
+      }
       const saved = await loadReviewWorkspace()
       if (saved) applyWorkspaceView(saved)
       openDraftReview(
@@ -380,8 +392,8 @@ function App() {
         setStorageError(true)
         throw new Error('本机整理未完成，请保留原文并检查本机存储。', { cause: error })
       }
-      setSmartExtractionStatus('unavailable')
-      const reason = error instanceof Error ? error.message : 'DeepSeek 智能整理暂时不可用'
+      const reason = error instanceof ExtractionServiceError ? error.message : '云端整理不可用，请稍后刷新重试。'
+      setExtractionDetails({ configured: false, extractionOnly: extractionDetails?.extractionOnly, message: reason })
       try {
         const canonical = await canonicalWorkspaceRepository.load()
         const failedSource = canonical?.sources.find((source) => source.legacyData?.captureOperationId === captureRequest.operationId)
@@ -395,13 +407,13 @@ function App() {
         await capturePersistenceService.recognize(retry, async () => localRecognition)
         const saved = await loadReviewWorkspace()
         if (saved) applyWorkspaceView(saved)
-        openDraftReview(retry.draftId, '云端整理不可用。原文已保存，请核对本机识别建议。')
+        openDraftReview(retry.draftId, `${reason} 原文已保存，请核对本机识别建议。`)
       } catch {
         const saved = await loadReviewWorkspace().catch(() => null)
         if (saved) applyWorkspaceView(saved)
         setStorageError(true)
         setNotice({ text: `${reason}；来源保存状态需要检查，请勿重复关闭页面。` })
-          throw new Error('本机保存状态需要检查。', { cause: error })
+        throw new Error('本机保存状态需要检查。', { cause: error })
       }
     }
   }
@@ -684,6 +696,7 @@ function App() {
             onShowTasks={() => setCurrentPage('tasks')}
             onShowInbox={() => setCurrentPage('inbox')}
             smartExtractionStatus={smartExtractionStatus}
+            extractionDetails={extractionDetails}
           />
         )
       case 'inbox':
@@ -835,6 +848,7 @@ function App() {
             onClose={() => setIntakeOpen(false)}
             onSubmitIntake={handleIntakeInput}
             smartExtractionStatus={smartExtractionStatus}
+            extractionDetails={extractionDetails}
           />
         </PanelLoadBoundary>
       )}
