@@ -3,6 +3,7 @@ import test from 'node:test'
 import { validateRecognitionQuality } from './recognition-quality.mjs'
 import { mergeRecognitionRepair, RECOGNITION_REPAIR_PATCH_VERSION } from './recognition-repair.mjs'
 import { createWorker } from './worker.mjs'
+import { normalizeRecognitionResult } from './recognition.mjs'
 
 // Synthetic notices only. No listener or network-backed provider is used.
 const source = '评审意见公布日期待定，公布后两天内交反馈。接收地点在前台。'
@@ -29,6 +30,70 @@ const releaseQuestion = ask('q-release', '公布日期')
 const report = result => validateRecognitionQuality(result, source)
 const missing = result => report(result).issues.filter(issue => issue.code === 'MISSING_TIME_AMBIGUITY').map(issue => issue.entityId)
 const merge = (start, candidate, issues = report(start)) => mergeRecognitionRepair(start, candidate, issues, source)
+
+const reference = '2027-03-04T20:00:00Z'
+function noon(text, rawText = '4月6日中午', changes = {}, now = reference, zone = 'Asia/Shanghai') {
+  return normalizeRecognitionResult({ ...base,
+    timePoints: [point('paper', 'submission_deadline', rawText, 'vague')],
+    evidence: [{ id: 'shared', quotedText: rawText }], ...changes,
+  }, text, now, zone).timePoints[0]
+}
+
+test('a uniquely cited noon is a reviewable suggestion with Shanghai calendar boundaries', () => {
+  for (const text of ['场次｜4月6日中午｜交表', '3月8日完成初稿，4月6日中午交定稿。']) {
+    assert.equal(noon(text).normalizedValue, '2027-04-06T12:00:00+08:00')
+  }
+  assert.equal(noon('3月8日，4月6日中午交定稿。').normalizedValue, null)
+  const found = noon('3月8日交提纲。4月6日中午：上传研究笔记。')
+  assert.equal(found.normalizedValue, '2027-04-06T12:00:00+08:00')
+  assert.equal(found.precision, 'exact')
+  assert.equal(found.needsConfirmation, true)
+  assert.equal(found.selected, false)
+  assert.deepEqual(found.evidenceIds, ['shared'])
+  assert.equal(noon('2028年2月29日中午前交记录。', '2028年2月29日中午前', {}, 'invalid').normalizedValue, '2028-02-29T12:00:00+08:00')
+  assert.equal(noon('1月4日中午交记录。', '1月4日中午', {}, '2027-12-31T17:00:00Z').normalizedValue, '2028-01-04T12:00:00+08:00')
+})
+
+test('a bare or partial noon quote never overrides uncertainty or a different clock', () => {
+  for (const text of ['4月6日中午1点交表', '4月6日中午一点交表', '4月6日中午左右交表', '4月6日中午前后交表',
+    '约4月6日中午交表', '4月6日中午交表。后续延期。', '4月6日中午或7日交表', '4月6日中午交表，改为11点',
+    '4月6日中午交表。4月6日中午交档案。', '4月6日中午交表（纽约时间）', '14月6日中午交表', '4月7日中午交表']) {
+    assert.equal(noon(text).normalizedValue, null, text)
+  }
+  for (const raw of ['中午', '2月30日中午', '12月8日中午', '2027年2月29日中午']) assert.equal(noon(raw, raw).normalizedValue, null)
+  const text = '4月6日中午交表。'
+  assert.equal(noon(text, undefined, {}, '2027-03-04T20:00:00').normalizedValue, null)
+  assert.equal(noon(text, undefined, {}, '2027-02-31T20:00:00Z').normalizedValue, null)
+  assert.equal(noon(text, undefined, {}, reference, 'Asia/Tokyo').normalizedValue, null)
+  assert.equal(noon(text, undefined, { evidence: [{ id: 'shared', quotedText: '交表' }] }).normalizedValue, null)
+  assert.equal(noon(text, undefined, { conflicts: [{ message: '时间冲突' }] }).normalizedValue, null)
+  const otherZone = { ...point('paper', 'submission_deadline', '4月6日中午', 'vague'), timezone: 'Asia/Tokyo' }
+  assert.equal(noon(text, undefined, { timePoints: [otherZone] }).normalizedValue, null)
+  const existing = { ...otherZone, timezone: 'Asia/Shanghai', normalizedValue: '2027-04-06T12:30:00+08:00', precision: 'exact' }
+  assert.equal(noon(text, undefined, { timePoints: [existing] }).normalizedValue, existing.normalizedValue)
+})
+
+test('only an unowned public display window with an explicit exemption is removed', () => {
+  const period = '奖项公示期为5月1日至5月6日。'
+  const start = point('from', 'event_start', '5月1日', 'vague')
+  const end = point('to', 'event_end', '5月6日', 'vague')
+  const check = (suffix, changes = {}) => normalizeRecognitionResult({ ...base, sourceSummary: { requiresAction: false },
+    timePoints: [start, end], evidence: [{ id: 'shared', quotedText: period + suffix }], ...changes,
+  }, period + suffix, reference)
+  const exempt = '学生无需办理任何手续。'
+  assert.deepEqual(check(exempt).timePoints, [])
+  assert.deepEqual(check('不要求个人提交或回复。').timePoints, [])
+  assert.equal(check('不要求个人提交或回复。补充材料仍须办理。').timePoints.length, 2)
+  assert.deepEqual(check('本通知无需学生办理事项。').timePoints, [])
+  for (const suffix of ['如有异议可在此期间反映。', '请提交补充材料。', '仍需签字。', '5月1日有说明会。']) {
+    assert.equal(check(exempt + suffix).timePoints.length, 2)
+  }
+  for (const change of [{ sourceSummary: { requiresAction: true } }, { events: [{ title: '说明会', startTimePointTempId: 'from' }] },
+    { timePoints: [start, { ...end, type: 'task_deadline' }] }, { timePoints: [{ ...start, relatedTaskTempIds: ['related'] }, end] },
+    { standaloneTasks: [{ title: '办理手续', evidenceIds: ['shared'] }] }, { evidence: [] }]) {
+    assert.equal(check(exempt, change).timePoints.length, 2)
+  }
+})
 
 test('a venue, channel or eligibility question sharing a citation cannot confirm any time', () => {
   const original = JSON.stringify(base)

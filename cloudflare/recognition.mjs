@@ -305,7 +305,58 @@ function alignActivities({ tasks, standalone, events, points, evidence, source }
   }
 }
 
-export function normalizeRecognitionResult(raw, sourceContent, nowIso) {
+// Match the local parser's noon convention, but leave the inferred minute
+// unchecked. A truncated quote must not hide a clock, qualifier or correction.
+function suggestNoon(point, source, evidence, referenceTime, timezone) {
+  if (point.normalizedValue !== null || point.precision !== 'vague' || timezone !== 'Asia/Shanghai' || point.timezone !== timezone) return
+  const date = /^(?:(\d{4})年)?(\d{1,2})月(\d{1,2})[日号]中午(?:前)?$/u.exec(point.rawText)
+  if (!date || source.split(point.rawText).length !== 2
+      || !point.evidenceIds.some(id => evidence.get(id)?.quote.includes(point.rawText))
+      || /改为|调整|更正|延期|推迟|延至|取消|另行|改至|改到|提前|暂定|原定|时区|当地时间|夏令时|UTC|GMT|美东|东京时间|纽约时间/iu.test(source)
+      || PROMPT_INJECTION_SIGNAL.test(source)) return
+  const line = source.split(/[。；;！!\n]/u).find(s => s.includes(point.rawText))
+  if (!line || /约|前后|左右|大概|大致|可能|或|待定|预计|不是|并非|不在|[?？]|[至到~～—-]\s*\d/u.test(line)) return
+  // A preceding comma can terminate a different assignment, never a choice of two dates.
+  const [prefix, after] = line.split(point.rawText)
+  const before = prefix.split(/[，,]/u).at(-1)
+  if (prefix !== before && !/(?:交|上传|填写|完成|截止)/u.test(prefix.slice(0, prefix.length - before.length))) return
+  if (/[\d年月]\s*$/u.test(before)
+      || !/^前?(?:$|[，,：:、｜|]|交|提交|上传|填写|上交|完成|截止)/u.test(after.trimStart())
+      || /(?:\d+月|[\d一二三四五六七八九十]+[日号点时]|\d+[:：]\d+|[早中下上]午|晚上|凌晨)/u.test(before + after)) return
+  let year = date[1]
+  if (!year) {
+    if (/年/u.test(source) || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/u.test(referenceTime)) return
+    const instant = Date.parse(referenceTime)
+    const referenceDay = referenceTime.slice(0, 10)
+    if (!Number.isFinite(instant) || new Date(referenceDay).toISOString().slice(0, 10) !== referenceDay) return
+    const local = new Date(instant + 8 * 3_600_000)
+    if (Math.abs(local.getUTCMonth() + 1 - Number(date[2])) > 6) return
+    year = String(local.getUTCFullYear())
+  }
+  const day = year + '-' + date[2].padStart(2, '0') + '-' + date[3].padStart(2, '0')
+  if (Number(year) < 1992 || Number(year) > 2099 || !Number.isFinite(Date.parse(day))
+      || new Date(day).toISOString().slice(0, 10) !== day) return
+  Object.assign(point, { normalizedValue: day + 'T12:00:00+08:00', precision: 'exact',
+    isAllDay: false, needsConfirmation: true, selected: false })
+}
+
+// A public display window is not a student's appointment. Only suppress
+// detached event bounds, never a deadline or a conditional appeal window.
+function publicDisplayOnly(points, source, evidence) {
+  const declinedResponse = /(?:^|[，,。；;：:\n])\s*(?:未要求|不要求|无需)(?:个人|学生|同学)(?:提交|确认|回复)(?:或(?:确认|回复|提交))?(?=\s*(?:$|[，,。；;！!\n]))/u
+  const denial = declinedResponse.test(source) ? declinedResponse : /(?:^|[，,。；;：:\n])\s*(?:本(?:通知|消息|公示))?(?:(?:无需|无须|不必|不用)(?:全体)?(?:学生|同学)|(?:全体)?(?:学生|同学)(?:无需|无须|不必|不用))办理(?:任何|相关)?(?:事项|手续)(?=\s*(?:$|[，,。；;！!\n]))/u
+  if (!denial.test(source) || /异议|如有|若|申诉|质疑|反映|反馈|补充|请|但|除外|仍须|还需|另需|办理截止|讲座|会议|培训|说明会|答辩/u.test(source)
+      || PROMPT_INJECTION_SIGNAL.test(source)) return false
+  const remainder = source.replace(denial, '')
+  if (ACTION_VERBS.some(verb => remainder.includes(verb))) return false
+  const periods = source.split(/[。；;！!\n]/u).filter(s => /公示(?:期|时间|自|从|日期|起止)/u.test(s))
+  return periods.length === 1 && points.every(p => ['event_start', 'event_end'].includes(p.type)
+    && !p.relatedTaskTempIds.length && !p.relatedMaterialTempIds.length && p.rawText && periods[0].includes(p.rawText)
+    && source.split(p.rawText).length === 2
+    && p.evidenceIds.some(id => evidence.get(id)?.quote.includes(p.rawText)))
+}
+
+export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone = 'Asia/Shanghai') {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.schemaVersion !== '2.0') return null
   const rawEvidence = Array.isArray(raw.evidence) ? raw.evidence : []
   const evidence = rawEvidence.slice(0, 120).flatMap((item, index) => {
@@ -402,6 +453,11 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso) {
   const explicitActionInSource = ACTION_VERBS.some((verb) => trustedActionContent.includes(verb))
   const informationOnly = sourceSummaryRaw.notificationType === 'information_only' || (sourceSummaryRaw.requiresAction === false && !explicitActionInSource)
   const evidenceById = new Map(evidence.map((item) => [item.id, item]))
+  if (sourceSummaryRaw.requiresAction === false && !allTasks().length && !events.length && !materials.length
+      && timePoints.length && publicDisplayOnly(timePoints, trustedActionContent, evidenceById)) timePoints = []
+  if (!raw.conflicts?.length && !PROMPT_INJECTION_SIGNAL.test(sourceContent)) {
+    for (const point of timePoints) suggestNoon(point, trustedActionContent, evidenceById, nowIso, timezone)
+  }
   for (const task of allTasks()) {
     // Refine a generic predicate only when the cited clause carries the full action.
     const reading = task.actionVerb === '完成' && /^(.{2,70}?)(?:的)?阅读$/u.exec(task.actionObject)

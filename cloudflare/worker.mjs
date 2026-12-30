@@ -665,7 +665,7 @@ async function extractTasks(request, env, fetcher, isRateLimited, acquireConcurr
     } catch {
       return rejectOutput('OUTPUT_JSON')
     }
-    const normalizedResult = normalizeRecognitionResult(parsed, sourceContent, referenceTime)
+    const normalizedResult = normalizeRecognitionResult(parsed, sourceContent, referenceTime, timezone)
     if (!normalizedResult) return rejectOutput('OUTPUT_SCHEMA')
     let validation = validateRecognitionQuality(normalizedResult, sourceContent)
     let result = normalizedResult
@@ -697,7 +697,7 @@ async function extractTasks(request, env, fetcher, isRateLimited, acquireConcurr
           const repairContent = safeText(repairCall.content, 30_000)
           const repairRaw = JSON.parse(repairContent)
           const scopedCandidate = createRecognitionRepairCandidate(normalizedResult, repairRaw, validation)
-          const repairCandidate = scopedCandidate ? normalizeRecognitionResult(scopedCandidate, sourceContent, referenceTime) : null
+          const repairCandidate = scopedCandidate ? normalizeRecognitionResult(scopedCandidate, sourceContent, referenceTime, timezone) : null
           if (!repairCandidate) repair.errorCode = 'REPAIR_INVALID_OUTPUT'
           else {
             result = mergeRecognitionRepair(normalizedResult, repairCandidate, validation, sourceContent)
