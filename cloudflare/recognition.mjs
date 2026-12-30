@@ -1,3 +1,5 @@
+import { alignAttendance } from './attendance.mjs'
+import { guardQuotedTime } from './quoted-time.mjs'
 import { refinePredicate } from './action-predicate.mjs'
 import {
   RECOGNITION_MODEL_NAME,
@@ -123,13 +125,17 @@ function guardAudience(tasks, events, ambiguities, evidence, source) {
   if (PROMPT_INJECTION_SIGNAL.test(source)) return
   const refs = new Map(evidence.map(e => [e.id, e]))
   const sentences = source.split(/[。；;！？\n]/u)
+  const tail = sentences.map(s => s.trim()).filter(Boolean).at(-1)
+  const globalGroup = tail?.match(/^仅(?:限)?(已录用(?:的)?(?:学生|同学|志愿者)|已报名(?:的)?(?:学生|同学|成员)|入围团队|入围选手)(?:执行|参加|参与|办理)$/u)?.[1]
+  const scope = globalGroup && source.length <= 420 && !/其他|所有|全体|其余|除外|并非|无须|不必|无需|取消|更正|改为/u.test(source)
+    && source.split(tail).length === 2 ? tail : null
   for (const entity of [...tasks, ...events]) {
     const quotes = entity.evidenceIds.map(id => refs.get(id)?.quote?.replace(/[。；;！？\n]+$/u, '')).filter(Boolean)
     if (!quotes.length || !quotes.every(quote => source.split(quote).length === 2)) continue
     const relevant = sentences.filter(line => quotes.some(quote => line.includes(quote)))
-    if (relevant.length !== 1 || relevant[0].length > 260) continue
-    const line = relevant[0]
-    const group = line.match(cue)?.[0]
+    if (!scope && (relevant.length !== 1 || relevant[0].length > 260)) continue
+    const line = scope || relevant[0]
+    const group = scope ? globalGroup : line.match(cue)?.[0]
     if (!group || /公示|名单|评选|推荐|选出|投票|提名|联系|告知|负责通知|发给|包括|并非|无需|不必|不用|所有人|全体|其余|其他人/u.test(line)) continue
     entity.selected = false
     const prior = ambiguities.find(a => /适用对象|适用范围|资格条件|受众|参与资格/u.test(a.field)
@@ -188,16 +194,46 @@ function guardChangedDates(conflicts, points, evidence, ambiguities, source) {
   }
 }
 
+// Both deliverables must already exist and have their own literal names.
+// An explicit instruction to create one and attach the other is distinct
+// from a single submission, even when both share one delivery window.
+function creationWithAttachment(task, attached, point, source, cited) {
+  if (!point || point.type !== 'submission_deadline' || point.relatedTaskTempIds.length !== 1
+      || !point.rawText || task.completionCriteria.length || attached.length !== 2
+      || attached.some(m => !m.required || !m.relatedTaskTempIds.includes(task.tempId))
+      || !cited.some(e => e.quote.includes(point.rawText) && point.evidenceIds.includes(e.id))
+      || source.length > 200 || /未|不|无|别|禁止|请勿|暂缓|取消|更正|如果|如需|可选|自愿|选择|或|仅限|另行|分别|[？?]/u.test(source)) return
+  const match = /^(?:请|须|需|务必)?(制作|撰写|绘制|编写)((?:一[张份幅篇])?)([\p{Script=Han}A-Za-z0-9]{2,28})并(附上|附)([\p{Script=Han}A-Za-z0-9]{2,28})[（(](?:提交窗口|提交时间|提交截止|截止时间)[：:]([^（）()]{2,30})[）)]。?$/u.exec(source.trim())
+  if (!match) return
+  const [, first, quantity, left, second, right, due] = match
+  const phrase = first + quantity + left + '并' + second + right
+  if (task.title !== phrase || first !== task.actionVerb || !due.includes(point.rawText)
+      || !cited.some(e => e.quote.includes(phrase)) || left.includes(right) || right.includes(left)
+      || ![left, right].every(name => attached.some(m => m.name === name))
+      || /并|和|与|以及|提交|上传|补交|填写|打印|不得|老师|代为/u.test(left + right)) return
+  return { first, left, second, right, quantity }
+}
+
 // Split only explicit, independent verb-object pairs in a single quoted
 // requirement. Two documents submitted together remain one action.
-function splitObligations(list, materials, tasks, evidence, source, points) {
+function splitObligations(list, materials, tasks, evidence, source, points, events) {
   for (const task of [...list]) {
     if (task.hierarchyType !== 'task' || task.parentTempId || task.dependencyTempIds.length
-        || task.inferenceLevel !== 'explicit' || task.timePointTempIds.length > 0 || tasks.length >= 20 || points.some(p => p.relatedTaskTempIds.includes(task.tempId))
+        || task.inferenceLevel !== 'explicit' || task.timePointTempIds.length > 1 || tasks.length >= 20 || list.length >= 20
         || tasks.some(t => t.parentTempId === task.tempId || t.dependencyTempIds.includes(task.tempId))
         || PROMPT_INJECTION_SIGNAL.test(source)) continue
+    const linked = points.filter(p => p.relatedTaskTempIds.includes(task.tempId))
+    const shared = linked[0]
+    if (linked.length !== task.timePointTempIds.length || (shared && shared.tempId !== task.timePointTempIds[0])) continue
     const cited = task.evidenceIds.map(id => evidence.get(id)).filter(e => e && source.includes(e.quote))
-    const hits = cited.flatMap(ref => {
+    const attached = materials.filter(m => task.materialTempIds.includes(m.tempId) || m.relatedTaskTempIds.includes(task.tempId))
+    const creation = creationWithAttachment(task, attached, shared, source, cited)
+    if (shared && !creation && (shared.type !== 'event_start' || shared.relatedTaskTempIds.length >= 20
+        || !shared.rawText || source.split(shared.rawText).length !== 2
+        || !shared.evidenceIds.some(id => evidence.get(id)?.quote.includes(shared.rawText))
+        || events.length !== 1 || events[0].startTimePointTempId !== shared.tempId
+        || /事先|提前|会前|会后|分别|改为|取消|延期|另行|自愿|截止|无需|不得|免于|不必/u.test(source))) continue
+    const hits = creation ? [creation] : cited.flatMap(ref => {
       if (/无需|无须|不必|不要|不需|不用|未要求|不可|禁止|请勿|已经|取消|另行|自愿|选择|是否|或者|可选|如果|仅限|视情况|如需|暂缓|[？?]/u.test(ref.quote)) return []
       const parts = ref.quote.match(/(出示|携带|带|携|展示|领取|打印)([^，,。；;、\n]{2,36}?)(?:并且|并|，再|、|同时)(提交|上交|递交|交|上传|报告|说明|汇报)([^，,。；;、\n]{2,36})/u)
       if (!parts || source.split(parts[0]).length !== 2) return []
@@ -212,24 +248,29 @@ function splitObligations(list, materials, tasks, evidence, source, points) {
     })
     if (hits.length !== 1) continue
     const { first, left, second, right } = hits[0]
-    const attached = materials.filter(m => task.materialTempIds.includes(m.tempId) || m.relatedTaskTempIds.includes(task.tempId))
     const combined = task.title + task.actionObject
     const has = (object) => combined.includes(object) || attached.some(m => m.name === object)
     if (!has(left) || !has(right) || attached.some(m => m.name !== left && m.name !== right)
         || tasks.some(t => t !== task && [left, right].some(s => (t.title + t.actionObject).includes(s)))) continue
     const id = 'separate-' + task.tempId.slice(0, 86)
-    if (tasks.some(t => t.tempId === id)) continue
+    if ([...tasks, ...events, ...materials, ...points].some(t => t.tempId === id) || evidence.has(id)) continue
     const item = (verb, object, tempId) => ({
       ...task, tempId, title: verb + object, actionVerb: verb, actionObject: object, description: task.description,
       completionCriteria: [], estimatedMinutes: null, materialTempIds: attached.filter(m => m.name === object).map(m => m.tempId),
       evidenceIds: [...task.evidenceIds], selected: false, inferenceLevel: 'strong_inference', userConfirmationRequired: true,
     })
+    if (task.materialTempIds.some(id => !attached.some(m => m.tempId === id))) continue
     const a = item(first, left, task.tempId)
+    if (creation?.quantity) {
+      a.actionObject = creation.quantity + left
+      a.title = first + a.actionObject
+    }
     const b = item(second, right, id)
     for (const m of attached) {
       const owner = m.name === left ? a : b
       m.relatedTaskTempIds = [...new Set(m.relatedTaskTempIds.map(t => t === task.tempId ? owner.tempId : t))]
     }
+    if (shared) shared.relatedTaskTempIds = [...shared.relatedTaskTempIds, b.tempId]
     Object.assign(task, a)
     list.splice(list.indexOf(task) + 1, 0, b)
     tasks.push(b)
@@ -373,11 +414,28 @@ function voluntaryRegistration(tasks, events, points, materials, evidence, sourc
   const optionalEvents = events.filter(event => hasCue(event)
     || (events.length === 1 && tasks.some(t => t.actionVerb === '报名' && t.actionObject === event.title && hasCue(t))))
   for (const event of optionalEvents) event.selected = false
+  // Separate citations can be consecutive clauses of the same statement.
+  // Require the title and the unique scheduled start in the first, and a
+  // literal reference back to this activity in the second.
+  const adjacentChoice = (event, task) => {
+    const start = points.find(p => p.tempId === event.startTimePointTempId && p.type === 'event_start')
+    if (!start?.rawText || source.split(start.rawText).length !== 2 || source.split(event.title).length !== 2
+        || points.some(p => p.type === 'registration_deadline') || /取消|更正|改为|必须|务必|强制|另有/u.test(source)) return false
+    return event.evidenceIds.some(id => {
+      const first = evidence.get(id)?.quote
+      if (!first?.includes(event.title) || !first.includes(start.rawText) || /[；;，,。！？\n]/u.test(first)) return false
+      return task.evidenceIds.some(key => {
+        const second = evidence.get(key)?.quote
+        return /^本(?:次)?(?:活动|讲座|培训|课程)自愿报名$/u.test(second)
+          && (source.includes(first + '，' + second) || source.includes(first + ',' + second))
+      })
+    })
+  }
   for (const task of tasks) {
     if (task.actionVerb !== '报名' || (!hasCue(task) && !optionalEvents.some(e => e.title === task.actionObject))) continue
     task.selected = false
     const event = optionalEvents.find(e => e.title === task.actionObject
-      && e.evidenceIds.some(id => task.evidenceIds.includes(id)))
+      && (e.evidenceIds.some(id => task.evidenceIds.includes(id)) || adjacentChoice(e, task)))
     if (!event || events.length !== 1 || task.parentTempId || task.dependencyTempIds.length || task.timePointTempIds.length
         || task.materialTempIds.length || task.completionCriteria.length || task.hierarchyType !== 'task'
         || tasks.some(t => t.parentTempId === task.tempId || t.dependencyTempIds.includes(task.tempId))
@@ -535,6 +593,9 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone 
     event.evidenceIds.some((id) => task.evidenceIds.includes(id))
       || event.title.includes(task.actionObject)
       || task.actionObject.includes(event.title))
+  if (!informationOnly && !raw.conflicts?.length && !PROMPT_INJECTION_SIGNAL.test(sourceContent)) {
+    alignAttendance({ tasks: currentTasks, events, points: timePoints, materials, evidence: evidenceById, source: trustedActionContent })
+  }
   const voluntary = voluntaryRegistration(currentTasks, events, timePoints, materials, evidenceById, trustedActionContent)
   const keepTask = (task) => {
     if (voluntary.has(task)) return false
@@ -563,11 +624,14 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone 
       return relatedTasks.length === 0 || relatedTasks.some((task) => !RECEIVE_ONLY_VERBS.has(task.actionVerb))
     }).map((material) => ({ ...material, relatedTaskTempIds: material.relatedTaskTempIds.filter((id) => survivingTaskIds.has(id)) }))
     for (const task of survivingTasks) {
-      const predicate = refinePredicate(task, task.evidenceIds.map(id => evidenceById.get(id)?.quote))
+      const predicate = refinePredicate(task, task.evidenceIds.map(id => evidenceById.get(id)?.quote),
+        { source: trustedActionContent, tasks: survivingTasks, materials })
       if (predicate) Object.assign(task, predicate)
     }
     const lists = [standaloneTasks, ...milestones.flatMap(m => [m.tasks, ...m.workPackages.map(w => w.tasks)])]
-    for (const list of lists) splitObligations(list, materials, survivingTasks, evidenceById, trustedActionContent, timePoints)
+    if (!raw.conflicts?.length) {
+      for (const list of lists) splitObligations(list, materials, survivingTasks, evidenceById, trustedActionContent, timePoints, events)
+    }
     alignActivities({ tasks: survivingTasks, standalone: standaloneTasks, events, points: timePoints,
       evidence: evidenceById, source: trustedActionContent })
     for (const task of survivingTasks) survivingTaskIds.add(task.tempId)
@@ -631,6 +695,9 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone 
   const conflicts = informationOnly ? [] : normalizeConflicts(raw.conflicts)
   const ambiguities = informationOnly ? [] : normalizeAmbiguities(raw.ambiguities)
   guardAudience(allTasks(), events, ambiguities, evidence, trustedActionContent)
+  if (!informationOnly && !PROMPT_INJECTION_SIGNAL.test(sourceContent)) {
+    guardQuotedTime({ points: timePoints, conflicts, ambiguities, evidence: evidenceById, source: trustedActionContent })
+  }
   guardChangedDates(conflicts, timePoints, evidenceById, ambiguities, trustedActionContent)
   const taskCount = allTasks().filter((task) => task.hierarchyType === 'task').length
   const subtaskCount = allTasks().filter((task) => task.hierarchyType === 'subtask').length

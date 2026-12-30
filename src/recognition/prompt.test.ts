@@ -7,11 +7,11 @@ import {
   recognitionSystemPrompt,
 } from './prompt'
 
-describe('Recognition 2.6 modular prompt contract', () => {
+describe('Recognition 2.7 modular prompt contract', () => {
   it('keeps schema and model fixed while advancing only the prompt version', () => {
     expect(RECOGNITION_SCHEMA_VERSION).toBe('2.0')
     expect(RECOGNITION_MODEL_NAME).toBe('deepseek-v4-flash')
-    expect(RECOGNITION_PROMPT_VERSION).toBe('recognition-2.6.1')
+    expect(RECOGNITION_PROMPT_VERSION).toBe('recognition-2.7.0')
   })
 
   it('composes eight unique, auditable prompt modules', () => {
@@ -51,6 +51,14 @@ describe('Recognition 2.6 modular prompt contract', () => {
       standaloneTasks: [],
     })
     expect(recognitionSystemPrompt).toContain('只给动作建立相对截止')
+  })
+
+  it('distinguishes eligibility, participation, attendance and independent duties', () => {
+    expect(recognitionSystemPrompt).toContain('资格或日期待核不等于项目归属冲突')
+    expect(recognitionSystemPrompt).toContain('仅出席不建 Task')
+    expect(recognitionSystemPrompt).toContain('不能因为不知道用户资格而漏掉')
+    expect(recognitionSystemPrompt).toContain('所需材料清单不代表另有提交要求')
+    expect(recognitionSystemPrompt).toContain('仅知道开始时间时不能推算结束后期限')
   })
 
   it('requires honest ambiguity instead of false time precision', () => {

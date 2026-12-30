@@ -17,13 +17,62 @@ function direct(clause, verb, object) {
     || end.endsWith('将' + object + verb) || end === object + verb
 }
 
-export function refinePredicate(task, quotes) {
+// A filing deadline can describe the whole procedure, not a second deadline
+// for handing in each document. Keep the existing task, description, materials
+// and references. The inferred scope needs the user's confirmation.
+function filingScope(task, quotes, context) {
+  const { source, tasks, materials } = context ?? {}
+  if (task.actionVerb !== '提交' || task.hierarchyType !== 'task' || task.parentTempId
+      || task.timePointTempIds?.length !== 1 || !task.materialTempIds?.length
+      || tasks?.length !== 1 || tasks[0] !== task || !Array.isArray(materials)
+      || typeof source !== 'string' || source.length > 1200 || quotes.some(q => !source.includes(q))) return null
+  const match = /^([\p{Script=Han}A-Za-z0-9]{2,30}(申请|登记|备案|认证|复核|注册|申报|手续))(?:(?:所需)?材料(?:[（(]([^()（）]+)[）)])?)?$/u.exec(task.actionObject)
+  if (!match) return null
+  const [, subject, kind, details] = match
+  if (!['提交' + subject, '提交' + subject + '材料', '提交' + subject + '所需材料'].includes(task.title)
+      || multiple.test(subject) || /[和与]/u.test(subject)) return null
+
+  const attached = materials.filter(m => task.materialTempIds.includes(m.tempId))
+  if (attached.length !== task.materialTempIds.length
+      || !attached.some(m => m.required && m.name && quotes.some(q => q.includes(m.name)))
+      || (details && !task.description?.includes(details) && details.split(/[、，,及和与]/u)
+        .some(item => !attached.some(m => m.name && item.includes(m.name))))) return null
+
+  const clauses = source.split(/[,，。;；！!\n]/u).map(s => s.trim()).filter(Boolean)
+  const relevant = clauses.filter(c => !materials.some(m => m.required === false && m.name && c.startsWith(m.name)
+    && /^(?:由申请人)?(?:可选|自愿附上|不作强制要求)$/u.test(c.slice(m.name.length))))
+  if (relevant.some(c => unsafe.test(c) || /选择|选做|视情况|[若须应]先|按需|条件|变更|延期|更改|限于|以往|公示|接收|收件/u.test(c)
+      || /交(?!换|流|通)|投递|上传|报送|邮寄|寄送|发送|寄到|发至|材料截止|递送|上报|送达|送往|报至|送至/u.test(c)
+      || /[不未别勿没无已仅拟可尚如由另]|负责|代办|代为|免于|老师|导师|工作人员|办公室|学院审核/u.test(c))) return null
+  if (!quotes.some(q => q.includes(subject))
+      || !relevant.some(c => c.startsWith(subject) && /^(?:(?:所需)?材料|截止|受理至|办理期限|应于)/u.test(c.slice(subject.length)))) return null
+  const windows = relevant.filter(c => /截止|受理至|期限|办结/u.test(c))
+  if (windows.length !== 1 || !quotes.some(q => q.includes(windows[0]))) return null
+  const [deadline] = windows
+  const scope = [subject, kind + '手续', kind].find(s => deadline.startsWith(s)) ?? ''
+  if (relevant.some(c => c !== deadline && !c.startsWith(subject)
+      && !/^(?:各|共)?[一二两三四五六七八九十\d]{1,3}份$/u.test(c)
+      && !attached.some(m => m.name && c.includes(m.name)))) return null
+  const limit = deadline.slice(scope.length)
+  if (!/[\d零〇一二三四五六七八九十]/u.test(limit)
+      || !/^(?:办理期限(?:为|至)?|截止(?:时间)?(?:为|到|至)?|受理至|应于)[\d年月日号点时分周星期零〇一二三四五六七八九十：:./\s-]{2,30}(?:前)?(?:办结)?$/u.test(limit)
+      || (!scope && !limit.startsWith('办理期限')) || (limit.startsWith('应于') && !limit.endsWith('办结'))) return null
+
+  const actionVerb = kind === '申请' ? '完成' : '办理'
+  return { actionVerb, actionObject: subject, title: actionVerb + subject,
+    selected: false, inferenceLevel: 'strong_inference', userConfirmationRequired: true }
+}
+
+export function refinePredicate(task, quotes, context) {
   if (!task || task.inferenceLevel !== 'explicit' || task.selected === false
       || !Array.isArray(quotes) || !quotes.length
       || quotes.some(q => typeof q !== 'string' || !q.trim())) return null
   const { actionVerb: verb, actionObject: object } = task
   if (typeof verb !== 'string' || typeof object !== 'string' || object.length < 2
-      || multiple.test(verb + object) || unsafe.test(object)) return null
+      || unsafe.test(object)) return null
+  const filing = filingScope(task, quotes, context)
+  if (filing) return filing
+  if (multiple.test(verb + object)) return null
 
   const op = formAction.exec(object) || identityAction.exec(object)
   const clauses = new Set(quotes.flatMap(q => q.split(/[,，。;；！!\n]/u)).map(s => s.trim()).filter(s => s.includes(op?.[1] ?? object)))
