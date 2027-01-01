@@ -62,8 +62,11 @@ export async function openWorkspace(
     setItem() { throw new Error('LEGACY_STORAGE_READ_ONLY') },
   })
   if (raw.size && !completeLegacy(raw, legacy)) throw new Error('LEGACY_WORKSPACE_UNREADABLE')
+  // A local walkthrough can start blank without clearing an existing browser or legacy workspace.
+  const blankPreview = typeof window !== 'undefined' && window.location?.hostname === '127.0.0.1'
+    && new URLSearchParams(window.location.search).get('start') === 'empty'
   const initial = legacy.origin === 'fallback'
-    ? createWorkspaceData(demoTasks, demoSources)
+    ? blankPreview ? createWorkspaceData([], []) : createWorkspaceData(demoTasks, demoSources)
     : createWorkspaceData(legacy.tasks, legacy.sources)
   await save(initial)
   if (active()) return initial

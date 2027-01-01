@@ -31,7 +31,7 @@ import type { ParsedSuggestion, Priority, SourceType, TaskCategory } from '../ty
 
 interface IntakePanelProps {
   onClose: () => void
-  onSubmitIntake: (input: IntakeInput) => Promise<void>
+  onSubmitIntake: (input: IntakeInput, reviewOnly?: boolean) => Promise<void>
   smartExtractionStatus: ExtractionState
   extractionDetails?: ExtractionDetails | null
 }
@@ -39,6 +39,7 @@ interface IntakePanelProps {
 type IntakeFileStatus = FileExtractionStatus | 'idle' | 'reading'
 
 export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus, extractionDetails }: IntakePanelProps) {
+  const [reviewOnly, setReviewOnly] = useState(false)
   const notice = extractionNotice(smartExtractionStatus, extractionDetails)
   const [sourceType, setSourceType] = useState<SourceType>('text')
   const [manualMode, setManualMode] = useState(false)
@@ -101,6 +102,7 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus, ex
   }
 
   const processFile = async (file: File) => {
+    if (isParsing) return
     const isImage = file.type.startsWith('image/')
     setSourceType(isImage ? 'image' : 'file')
     setFileName(file.name)
@@ -163,7 +165,7 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus, ex
 
   const handleParse = async (event: FormEvent) => {
     event.preventDefault()
-    if (!canSubmit) return
+    if (!canSubmit || isParsing) return
     setSubmitError('')
     setIsParsing(true)
     try {
@@ -175,7 +177,7 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus, ex
           deadline: manualDeadline,
           estimatedMinutes: manualDuration,
           nextAction: manualNextAction.trim(),
-          description: '由用户手动录入，仍需确认后创建。',
+          description: '由用户手动录入。',
           priority: manualPriority,
           materials: [...new Set(manualMaterials.split(/[，,、]/).map(value => value.trim()).filter(Boolean))],
           evidence: '',
@@ -192,9 +194,9 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus, ex
           content: evidence,
           sourceTitle: '手动任务 · ' + entry.title,
           manualSuggestion: { ...entry, evidence },
-        })
+        }, reviewOnly)
       } else {
-        await onSubmitIntake({ sourceType, content, sourceTitle, fileName, mimeType, fileSize, fileHash, url: linkUrl })
+        await onSubmitIntake({ sourceType, content, sourceTitle, fileName, mimeType, fileSize, fileHash, url: linkUrl }, reviewOnly)
       }
     } catch {
       setSubmitError(manualMode
@@ -227,16 +229,16 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus, ex
       <section ref={panelRef} className="intake-panel" role="dialog" aria-modal="true" aria-labelledby={titleId} onPaste={handlePaste}>
         <header className="intake-header">
           <div>
-            <span className="eyebrow">第 1 步 · 放入原文</span>
+            <span className="eyebrow">录入新事项</span>
             <h2 id={titleId}>把通知原样放进来</h2>
-            <p>不用先整理。下一步会让你核对拆分结果。</p>
+            <p>明确的待办和活动直接加入，时间不清楚的留在草稿里。</p>
           </div>
-          <button className="icon-button" type="button" onClick={onClose} aria-label="关闭录入面板">
+          <button className="icon-button" type="button" onClick={onClose} disabled={isParsing} aria-label="关闭录入面板">
             <X size={20} />
           </button>
         </header>
         <form className="intake-body" onSubmit={handleParse}>
-          <div className="intake-steps" aria-label="录入流程"><span className="active">1 放入原文</span><span>2 核对拆分</span><span>3 回到今日</span></div>
+          <fieldset className="intake-fields" disabled={isParsing}>
           <div className="source-tabs" role="tablist" aria-label="选择来源">
             <button type="button" className={!manualMode && sourceType === 'text' ? 'active' : ''} onClick={() => selectSourceType('text')}>
               <FileText size={17} />粘贴消息
@@ -316,7 +318,7 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus, ex
                 </button>
               </>}
               {linkMessage && <p className={`extraction-state ${linkStatus}`} role={linkStatus === 'error' ? 'alert' : 'status'}>{linkMessage}</p>}
-              <label className="field"><span>网页正文（可核对修改）</span><textarea value={content} onChange={(event) => setContent(event.target.value)} rows={8} placeholder="请粘贴网页正文……" required /><small>请核对原文，确认后才会创建任务。</small></label>
+              <label className="field"><span>网页正文（可核对修改）</span><textarea value={content} onChange={(event) => setContent(event.target.value)} rows={8} placeholder="请粘贴网页正文……" required /><small>可以先修改正文，再点整理。</small></label>
             </>
           )}
           {manualMode && (
@@ -338,15 +340,17 @@ export function IntakePanel({ onClose, onSubmitIntake, smartExtractionStatus, ex
           <div className={`privacy-note ${smartExtractionStatus === 'connected' ? 'cloud-enabled' : 'cloud-unavailable'}`}><Sparkles size={18} /><p>
             <strong>{manualMode ? '本机手动录入' : notice.label}</strong>{' '}
             {manualMode
-              ? ' 本次录入不调用云端模型，确认后才会创建任务。'
+              ? ' 手填内容只保存在本机。'
               : sourceType === 'link' && !content.trim()
                 ? '只有链接时不会调用云端识别，请先粘贴正文。'
                 : notice.send}
             {!manualMode && notice.limits && <span className="extraction-limits">{notice.limits}</span>}
           </p></div>
+          <label className="review-first"><input type="checkbox" disabled={isParsing} checked={reviewOnly} onChange={e => setReviewOnly(e.target.checked)} />先核对，只保存草稿</label>
+          </fieldset>
           <button className="primary-button wide" type="submit" disabled={!canSubmit || isParsing}>
-            {isParsing ? <><LoaderCircle className="spin" size={18} />{manualMode ? '正在保存草稿…' : '正在智能整理…'}</>
-              : manualMode ? <><PenLine size={18} />保存并核对任务</> : <><Sparkles size={18} />整理成待确认任务</>}
+            {isParsing ? <><LoaderCircle className="spin" size={18} />{manualMode ? '正在保存…' : '正在智能整理…'}</>
+              : reviewOnly ? '整理成草稿' : manualMode ? <><PenLine size={18} />保存到日程</> : <><Sparkles size={18} />一键整理并加入日程</>}
           </button>
         </form>
       </section>

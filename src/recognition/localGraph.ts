@@ -9,7 +9,36 @@ import { addExternalTiming } from './externalTiming'
 import { deadlineType } from './localActions'
 import { canRoute } from './deliveryChannel'
 import { timeQuestion } from './uncertainFacts'
-import { scopeNotice } from './noticeScope'
+import { scopeNotice, type ScopedAction } from './noticeScope'
+import { addDateOnlyDays, instantToWallClock } from '../lib/timeSemantics'
+
+// The tokenizer keeps relative words unresolved: they can name a document,
+// a proposed change or a time window. Resolve only a whole-day instruction
+// after the action and its owner are known. Never assign a default clock.
+function explicitDay(input: RecognitionInput, action: ScopedAction, time: ScopedAction['times'][number]) {
+  if (action.times.length !== 1 || action.previousDates?.length || time.proposed || time.precision !== 'relative'
+    || !/^(?:今天|今日|明天|明日|后天|后日)$/u.test(time.rawText)) return time
+  const quote = action.quote.replace(/[ \t]/gu, '')
+  const at = quote.indexOf(time.rawText)
+  if (at < 0 || !/^(?:通知[：:]|提醒[：:]|[\d一二三四五六七八九十]+[.、])?请?(?:大家|全体同学|同学们)?请?(?:务必)?[于在]?$/u.test(quote.slice(0, at))) return time
+  const instruction = quote.slice(at + time.rawText.length).replace(/^(?:请|务必|准时|按时|须|需)/u, '')
+  const title = action.title.replace(/[ \t]/gu, '')
+  const venue = action.location?.replace(/[ \t]/gu, '')
+  if (instruction !== title && !(venue && instruction === '在' + venue + title)) return time
+  const index = input.content.indexOf(action.quote)
+  if (index < 0 || input.content.indexOf(action.quote, index + 1) >= 0) return time
+  // A neighbouring qualifier may be outside the action's evidence span.
+  const before = input.content.slice(Math.max(0, index - 32), index)
+  const after = input.content.slice(index + action.quote.length, index + action.quote.length + 48)
+  const pending = /暂定|未定|未确定|没定|待定|待通知|另行通知|延期|推迟|取消|改期|改为|调整|可能/u
+  const preceding = before.match(/([^，,；;。\n]{1,16})[，,：:]\s*$/u)?.[1]
+  const following = after.match(/^[，,；;。\s]+([^，,；;。\n]{1,24})/u)?.[1]
+  if (/^\s*[？?]/u.test(after) || (preceding && pending.test(preceding))
+    || (following && pending.test(following) && !/[今明后][天日]/u.test(following))) return time
+  const day = instantToWallClock(input.referenceTime, input.timezone).toISOString().slice(0, 10)
+  const normalizedValue = addDateOnlyDays(day, '今明后'.indexOf(time.rawText[0]))
+  return { ...time, normalizedValue, precision: 'date_only' as const, isAllDay: true, needsConfirmation: false }
+}
 
 /** Build every relationship from the same scoped action. Never import guessed dates
  * from the legacy preview parser or assign a time to an unrelated task. */
@@ -115,7 +144,8 @@ export function localGraph(input: RecognitionInput) {
     const conflict = action.times.length > 1 && !range
     const timePointTempIds: string[] = []
     const problem = clockConflict(action.quote, input.timezone, isEvent, range)
-    const mentions = !isEvent && range ? action.times.slice(1) : action.times.slice(0, 2)
+    const mentions = (!isEvent && range ? action.times.slice(1) : action.times.slice(0, 2))
+      .map(time => selected && !problem ? explicitDay(input, action, time) : time)
     for (const [index, original] of mentions.entries()) {
       const time = problem ? holdForReview(original) : original
       const tempId = 'time-' + (timePoints.length + 1)
