@@ -1,3 +1,4 @@
+import { displayedTaskMinutes } from '../lib/taskDuration'
 import { selectionFromDraftItems, type DomainCommitSelection } from '../domain/v2/domainCommit'
 import { isDateOnly, parseBusinessDateTime } from '../lib/timeSemantics'
 import type { DraftItem, ParsedSuggestion } from '../types'
@@ -23,7 +24,7 @@ function changedFields(result: RecognitionResult, task: TaskSuggestionV2, edit: 
   if (edit.description !== task.description) changes.description = edit.description
   if (edit.category !== (result.projectSuggestion?.category.value ?? '其他')) changes.category = edit.category
   if (edit.nextAction !== task.actionVerb + task.actionObject) changes.nextAction = edit.nextAction
-  if (edit.estimatedMinutes !== (task.estimatedMinutes ?? 30)) changes.estimatedMinutes = edit.estimatedMinutes
+  if (edit.estimatedMinutes !== displayedTaskMinutes(task.estimatedMinutes)) changes.estimatedMinutes = edit.estimatedMinutes
   const firstPoint = result.timePoints.find((point) => point.tempId === task.timePointTempIds[0])
   const matchesOriginal = firstPoint?.normalizedValue === edit.deadline
     || reviewTaskTimePoints(result, task.tempId).some((point) => isDeadline(point) && point.normalizedValue === edit.deadline)

@@ -1,3 +1,4 @@
+import { displayedTaskMinutes } from '../lib/taskDuration'
 import type { ParsedSuggestion, Project, SourceType, Task, TaskCategory } from '../types'
 import { flagExistingTasks, reviewRepeats } from './repeatedActions'
 import { createLocalStages } from './localStages'
@@ -251,7 +252,7 @@ export function recognitionToLegacySuggestions(result: RecognitionResult): Parse
       title: task.title,
       category: result.projectSuggestion?.category.value ?? '其他',
       deadline: point?.normalizedValue ?? '',
-      estimatedMinutes: task.estimatedMinutes ?? 30,
+      estimatedMinutes: displayedTaskMinutes(task.estimatedMinutes),
       nextAction: `${task.actionVerb}${task.actionObject}`,
       description: task.description,
       priority: task.prioritySuggestion === 'urgent' || task.prioritySuggestion === 'high' ? '高' : task.prioritySuggestion === 'low' ? '低' : '中',

@@ -1,3 +1,4 @@
+import { displayedTaskMinutes } from '../../lib/taskDuration'
 import type {
   CourseBlock,
   Event as LegacyEvent,
@@ -180,7 +181,7 @@ export function workspaceV8ToLegacyView(workspace: WorkspaceV8): WorkspaceData {
       category: legacy.category ?? (item.legacyData?.category as LegacyTask['category'] | undefined) ?? '其他',
       status: legacyTaskStatus(item.status),
       deadline,
-      estimatedMinutes: item.estimatedMinutes ?? 60,
+      estimatedMinutes: displayedTaskMinutes(item.estimatedMinutes),
       nextAction: item.nextAction ?? item.title,
       description: item.description ?? '',
       priority: legacyPriority(item.legacyData?.priority ?? item.legacyData?.prioritySuggestion ?? legacy.priority),
@@ -428,7 +429,8 @@ export function mergeLegacyViewIntoWorkspaceV8(workspace: WorkspaceV8, view: Wor
         description: edited.description || null,
         nextAction: edited.nextAction || null,
         status: edited.status === '已完成' ? 'completed' : edited.status === '进行中' ? 'in_progress' : 'todo',
-        estimatedMinutes: edited.estimatedMinutes,
+        estimatedMinutes: edited.estimatedMinutes === displayedTaskMinutes(item.estimatedMinutes)
+          ? item.estimatedMinutes : edited.estimatedMinutes,
         manualPriority: edited.manualPriority ?? null,
         snoozedUntil: edited.snoozedUntil ?? null,
         dependencyIds: edited.dependencyIds ?? [],

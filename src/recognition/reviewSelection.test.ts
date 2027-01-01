@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { buildDomainCommitPlan, commitDomainPlan } from '../domain/v2/domainCommit'
 import { createGoldenWorkspaceV8 } from '../domain/v2/fixtures'
-import { workspaceV8ToLegacyView } from '../domain/v2/legacyView'
+import { mergeLegacyViewIntoWorkspaceV8, workspaceV8ToLegacyView } from '../domain/v2/legacyView'
 import { CanonicalWorkspaceRepository, MemoryWorkspaceRecordStore } from '../domain/v2/repository'
 import type { WorkspaceV8 } from '../domain/v2/types'
 import type { RecognitionResult, TaskSuggestionV2, TimePointSuggestionV2 } from './types'
@@ -93,6 +93,25 @@ describe('review selections before a v8 domain commit', () => {
     const view = workspaceV8ToLegacyView(saved)
     expect(view.events[0]).toMatchObject({ title: '答辩', startAt: '2026-04-12T14:00:00+08:00', endAt: '2026-04-12T16:00:00+08:00' })
     expect(view.drafts[0].items.map((item) => item.status)).toEqual(['已确认', '待确认'])
+    expect(items[0].suggestion.estimatedMinutes).toBe(30)
+    expect(view.tasks[0].estimatedMinutes).toBe(items[0].suggestion.estimatedMinutes)
+    view.tasks[0].title = '提交新版报名表'
+    expect(mergeLegacyViewIntoWorkspaceV8(saved, view).tasks[0].estimatedMinutes).toBeNull()
+    view.tasks[0].estimatedMinutes = 45
+    expect(mergeLegacyViewIntoWorkspaceV8(saved, view).tasks[0].estimatedMinutes).toBe(45)
+  })
+
+  it.each([30, 45, 120])('retains an explicit %i minute estimate through review and an unrelated edit', minutes => {
+    const original = fixture()
+    original.standaloneTasks[0].estimatedMinutes = minutes
+    const { workspace, result, items } = pending(original)
+    expect(items[0].suggestion.estimatedMinutes).toBe(minutes)
+    const plan = buildDomainCommitPlan(workspace, 'review', reviewSelection(result, items), now)
+    expect(plan.create.tasks[0].estimatedMinutes).toBe(minutes)
+    const saved = { ...workspace, tasks: plan.create.tasks }
+    const view = workspaceV8ToLegacyView(saved)
+    view.tasks[0].title = '另存的任务名'
+    expect(mergeLegacyViewIntoWorkspaceV8(saved, view).tasks[0].estimatedMinutes).toBe(minutes)
   })
 
   it('supports an event-only notice with an explicit start and no stated end', () => {
