@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { guardQuotedTime } from './quoted-time.mjs'
+import { normalizeRecognitionResult } from './recognition.mjs'
 
 const change = '申请截止由5月19日提前至5月16日12:30'
 const relative = '听完后第二天中午前提交笔记'
@@ -160,9 +161,48 @@ test('a later date with matching timezone supports reviewable same-day values wi
   assert.ok(input.points.slice(0, 2).every(t => t.needsConfirmation && !t.selected && t.evidenceIds.includes('line-2')))
 })
 
+test('a prefilled same-day guess is still an inference and cannot reuse an unrelated calendar option', () => {
+  const input = reverse()
+  Object.assign(input.points[0], { normalizedValue: '2027-04-03T18:30:00+08:00', selected: true,
+    precision: 'exact', needsConfirmation: false })
+  const unrelated = { id: 'room', field: '地点', message: '当日在哪个教室？', options: ['甲', '乙'], evidenceIds: ['line-0'] }
+  const group = { id: 'group', field: '日期', message: '同日和当日指哪一天？',
+    options: ['2027-04-03', '其他日期'], evidenceIds: ['line-0', 'line-1'] }
+  const raw = { schemaVersion: '2.0', sourceSummary: { requiresAction: true }, timePoints: input.points,
+    evidence: [...input.evidence.values()], ambiguities: [unrelated, group,
+      { id: 'upload', field: '上传截止时间', message: '当日的日期未确定。', options: ['2027-04-03T18:30:00+08:00'], evidenceIds: ['line-0'] }] }
+  const normalize = r => normalizeRecognitionResult(r, input.source, '2027-04-03T11:12:00+08:00')
+  const result = normalize(raw)
+  const again = normalize(result)
+  assert.deepEqual(again.timePoints, result.timePoints)
+  assert.deepEqual(again.ambiguities, result.ambiguities)
+  assert.deepEqual(result.timePoints.slice(0, 2).map(p => p.normalizedValue),
+    ['2027-06-05T18:30:00+08:00', '2027-06-05T11:20:00+08:00'])
+  assert.ok(result.timePoints.slice(0, 2).every(p => p.needsConfirmation && !p.selected))
+  assert.deepEqual(result.ambiguities[0], unrelated)
+  assert.deepEqual(result.ambiguities[1], { ...group, options: ['其他日期'] })
+  assert.deepEqual(result.ambiguities.slice(2).map(a => a.evidenceIds), [['line-0', 'line-2'], ['line-1', 'line-2']])
+  assert.ok(result.ambiguities.every(a => !a.options.some(s => s.includes('2027-04-03'))))
+})
+
+test('a missing month cannot become a suggested calendar option or affect an unrelated prompt', () => {
+  const input = agenda([['2号10:00领取材料', '2号10:00', '2027-03-02T10:00:00+08:00']])
+  input.ambiguities = [{ id: 'x', field: '日期', message: '月份待查', options: ['3月2日', '其他日期', '9:00-11:00'], evidenceIds: ['line-0'] }]
+  guardQuotedTime(input)
+  assert.deepEqual(input.ambiguities[0].options, ['其他日期', '9:00-11:00'])
+  assert.equal(input.points[0].normalizedValue, null)
+})
+
 test('never inherit a different timezone, uncertain day, competing date or cross-paragraph date', () => {
   for (const edit of [
     i => { i.timezone = 'Asia/Tokyo' },
+    i => {
+      for (const p of i.points.slice(0, 2)) p.normalizedValue = '2027-04-03T10:00:00+09:00'
+    },
+    i => {
+      for (const p of i.points.slice(0, 2)) p.normalizedValue = '2027-04-03T10:00:00+08:00'
+      i.source += '，也可能在6月8日'
+    },
     i => { i.points[2].timezone = 'UTC' },
     i => { i.points[2].normalizedValue = '2027-06-05T09:15:00+09:00' },
     i => { i.points[2].normalizedValue = '2027-06-03T09:15:00+08:00' },

@@ -1,6 +1,6 @@
 import { alignAttendance, guardMeetingDetails } from './attendance.mjs'
 import { guardQuotedTime } from './quoted-time.mjs'
-import { refinePredicate, isFormFiling, retainWorkingForm, suggestUnlinkedDelivery } from './action-predicate.mjs'
+import { refinePredicate, isFormFiling, isApplicationFiling, retainWorkingForm, suggestUnlinkedDelivery } from './action-predicate.mjs'
 import {
   RECOGNITION_MODEL_NAME,
   RECOGNITION_PROMPT_VERSION,
@@ -118,9 +118,37 @@ function deadlineRole(point, tasks, evidence) {
   return submission ? 'submission_deadline' : point.type
 }
 
+// Keep the audience local to the cited hand-in. A general instruction for the
+// class can appear immediately before or after the one for participants.
+function participantClause(task, quotes, source) {
+  if (!SUBMISSION_VERBS.has(task.actionVerb) || !task.actionObject) return null
+  const duty = task.actionVerb + task.actionObject
+  if (source.split(duty).length !== 2 || !quotes.some(quote => quote.includes(duty))) return null
+  const clause = source.split(/[，,。；;！？\n]/u).find(part => part.includes(duty))?.trim()
+  if (!clause || clause.length > 180 || /全体|所有|无需|不必|不用|取消|更正|改为|负责通知|告知|他人/u.test(clause)) return null
+  const group = clause.match(/^(?:仅限|仅|请)?(参加者|参与者|参加活动的同学|参与活动的同学)(?=另须|须|需|请|应|务必|于|在|：|:)/u)?.[1]
+  return group ? { line: clause, group } : null
+}
+
+// A date or material may also belong to a mandatory task. Model responses
+// sometimes include just one direction of a relationship.
+function uncheckExclusiveDetails(restricted, tasks, events, materials, points) {
+  const eventTimes = new Set(events.flatMap(e => [e.startTimePointTempId, e.endTimePointTempId]))
+  const exclusive = (item, field) => {
+    const ids = new Set(item.relatedTaskTempIds)
+    for (const task of tasks) if (task[field].includes(item.tempId)) ids.add(task.tempId)
+    return ids.size > 0 && [...ids].every(id => restricted.has(id))
+  }
+  for (const item of materials) if (exclusive(item, 'materialTempIds')) item.selected = false
+  for (const point of points) {
+    if (!eventTimes.has(point.tempId) && exclusive(point, 'timePointTempIds')) point.selected = false
+  }
+}
+
 // An explicit task can still be aimed at a group whose membership the app
 // cannot know. Only apply the restriction to work in that same cited sentence.
-function guardAudience(tasks, events, ambiguities, evidence, source) {
+function guardAudience(tasks, events, ambiguities, evidence, source, materials, points) {
+  const restricted = new Set()
   const cue = /(?:候选人|候选者|获选者|入围者|入围团队|入围选手|进入复赛的团队|中签者|获奖者|已录用(?:的)?(?:学生|同学|志愿者)|已报名(?:的)?(?:学生|同学|成员)|已完成[^。；\n]{1,14}的同学)(?=的|请|均|需要|务必|须|应|注意|可|在|于|执行|[：:，,、。；\n]|$)/u
   if (PROMPT_INJECTION_SIGNAL.test(source)) return
   const refs = new Map(evidence.map(e => [e.id, e]))
@@ -133,11 +161,13 @@ function guardAudience(tasks, events, ambiguities, evidence, source) {
     const quotes = entity.evidenceIds.map(id => refs.get(id)?.quote?.replace(/[。；;！？\n]+$/u, '')).filter(Boolean)
     if (!quotes.length || !quotes.every(quote => source.split(quote).length === 2)) continue
     const relevant = sentences.filter(line => quotes.some(quote => line.includes(quote)))
-    if (!scope && (relevant.length !== 1 || relevant[0].length > 260)) continue
-    const line = scope || relevant[0]
-    const group = scope ? globalGroup : line.match(cue)?.[0]
-    if (!group || /公示|名单|评选|推荐|选出|投票|提名|联系|告知|负责通知|发给|包括|并非|无需|不必|不用|所有人|全体|其余|其他人/u.test(line)) continue
+    const local = participantClause(entity, quotes, source)
+    if (!local && !scope && (relevant.length !== 1 || relevant[0].length > 260)) continue
+    const line = local?.line || scope || relevant[0]
+    const group = local?.group || (scope ? globalGroup : line.match(cue)?.[0])
+    if (!group || (!local && /公示|名单|评选|推荐|选出|投票|提名|联系|告知|负责通知|发给|包括|并非|无需|不必|不用|所有人|全体|其余|其他人/u.test(line))) continue
     entity.selected = false
+    if (local) restricted.add(entity.tempId)
     const prior = ambiguities.find(a => /适用对象|适用范围|资格条件|受众|参与资格/u.test(a.field)
       && (a.message.includes(group) || a.evidenceIds.some(id => refs.get(id)?.quote.includes(group))))
     if (prior || ambiguities.length >= 30) continue
@@ -153,6 +183,7 @@ function guardAudience(tasks, events, ambiguities, evidence, source) {
     if (ref) ambiguities.push({ id, field: '适用对象', message: '通知提到了“' + group + '”，请核对自己是否属于这一范围。',
       options: [], evidenceIds: [ref.id] })
   }
+  if (restricted.size) uncheckExclusiveDetails(restricted, tasks, events, materials, points)
 }
 
 // The model can refer to an attendance task that is not in the final task
@@ -176,9 +207,42 @@ function reviewDependencies(tasks, ambiguities) {
   return unresolved
 }
 
+// If the model only quoted the two dates, restore the immediately preceding
+// subject of a change notice. Neither its deadline nor its selection changes.
+function citeRescheduledWork(tasks, pair, citations, evidence, source, entries) {
+  if (entries.length >= 120 || PROMPT_INJECTION_SIGNAL.test(source)) return
+  const [old, revised] = [...pair].sort((a, b) => source.indexOf(a.rawText) - source.indexOf(b.rawText))
+  const matched = tasks.filter(t => pair.every(p => p.relatedTaskTempIds.includes(t.tempId)))
+  if (matched.length !== 1) return
+  const task = matched[0]
+  const subject = task.actionObject
+  if (!subject || subject.length < 2 || subject.length > 48 || source.split(subject).length !== 2
+      || task.evidenceIds.length >= 20 || task.evidenceIds.some(id => evidence.get(id)?.quote.includes(subject))
+      || !citations.every(c => task.evidenceIds.includes(c.id))
+      || !task.timePointTempIds.includes(revised.tempId) || task.timePointTempIds.includes(old.tempId)) return
+  const line = source.split(/[。；;！？\n]/u).find(s => s.startsWith(subject))
+  const heading = line?.split(/[，,：:]/u)[0]
+  if (!heading || source.split(old.rawText).length !== 2 || source.split(revised.rawText).length !== 2
+      || !/^[，,：:\s]+$/u.test(line.slice(heading.length, line.indexOf(old.rawText)))
+      || !/^[，,：:\s]+$/u.test(line.slice(line.indexOf(old.rawText) + old.rawText.length, line.indexOf(revised.rawText)))
+      || !/^(?:延期|推迟|提前|改期)(?:了|啦)?$/u.test(heading.slice(subject.length))
+      || line.indexOf(old.rawText) <= heading.length || line.indexOf(revised.rawText) <= line.indexOf(old.rawText)) return
+  const existing = [...evidence.values()].find(e => e.quote === heading)
+  const id = existing?.id || 'rescheduled-' + task.tempId.slice(0, 80)
+  if (!existing && evidence.has(id)) return
+  if (!existing) {
+    const ref = { id, quote: heading, quotedText: heading, sourceId: 'pending-source',
+      field: 'title', extractionMethod: 'ai', confidence: 0.8 }
+    evidence.set(id, ref)
+    entries.push(ref)
+  }
+  task.evidenceIds.push(id)
+}
+
 // Use both the linked pair and its quoted change statement. Chronological order
 // alone is unsafe: a deadline can move forward as well as back.
-function guardChangedDates(conflicts, points, evidence, ambiguities, source) {
+function guardChangedDates(conflicts, points, entries, ambiguities, source, tasks) {
+  const evidence = new Map(entries.map(e => [e.id, e]))
   for (const conflict of conflicts) {
     const pair = points.filter(p => p.type.endsWith('_deadline') && conflict.entityTempIds.includes(p.tempId))
     if (pair.length !== 2 || !pair[0].relatedTaskTempIds.some(id => pair[1].relatedTaskTempIds.includes(id))) continue
@@ -193,6 +257,7 @@ function guardChangedDates(conflicts, points, evidence, ambiguities, source) {
     const old = pair.filter(p => statement.indexOf(p.rawText) >= 0 && beforeChange(p)
       && statement.indexOf(p.rawText) === statement.lastIndexOf(p.rawText))
     const resolved = old.length === 1 && pair.some(p => p !== old[0] && statement.indexOf(p.rawText) + p.rawText.length > marker)
+    if (resolved) citeRescheduledWork(tasks, pair, citations, evidence, source, entries)
     const uncertain = resolved ? old : pair
     for (const point of uncertain) {
       point.needsConfirmation = true
@@ -469,6 +534,18 @@ function voluntaryRegistration(tasks, events, points, materials, evidence, sourc
   return redundant
 }
 
+function countedDiscussionPrompt(task, materials, evidence, source) {
+  if (task.actionVerb !== '准备' || task.inferenceLevel !== 'explicit'
+      || !/^(?:[1-9]\d?|[一二三四五六七八九十两]{1,3})[条个道](?:讨论|交流|访谈|采访)问题$/u.test(task.actionObject)
+      || materials.some(m => m.name === task.actionObject || m.relatedTaskTempIds.includes(task.tempId))) return false
+  const action = task.actionVerb + task.actionObject
+  if (source.split(action).length !== 2 || !task.evidenceIds.some(id => evidence.get(id)?.quote.includes(action))) return false
+  const sentence = source.split(/[。；;！?？\n]/u).find(line => line.includes(action))
+  const lead = sentence?.split(action)[0]
+  return Boolean(lead && /请|须|需|务必|应|要求/u.test(lead)
+    && !/不|未|无|勿|没有|取消|自愿|并非|选择|可选|如果|有兴趣|如有|暂缓|禁止|是否|可以|已(?:经)?准备/u.test(sentence))
+}
+
 function channelOrNull(value) {
   const name = text(value, 100)
   return /^(?:上传|上交|提交|交付|发送|报送|递交|交|提供|填写|未说明|未指定|未提及|不详|未知|待定)$/u.test(name) ? null : name || null
@@ -584,8 +661,12 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone 
       task.actionVerb = '阅读'
       task.actionObject = reading[1]
     }
-    if (task.materialTempIds.length > 0 || !DELIVERABLE_CREATION_VERBS.has(task.actionVerb) || !DELIVERABLE_NOUN.test(task.actionObject)) continue
+    if (task.materialTempIds.length > 0 || !DELIVERABLE_CREATION_VERBS.has(task.actionVerb)) continue
+    const questions = !raw.conflicts?.length && !PROMPT_INJECTION_SIGNAL.test(sourceContent)
+      && countedDiscussionPrompt(task, materials, evidenceById, trustedActionContent)
+    if (!questions && !DELIVERABLE_NOUN.test(task.actionObject)) continue
     const tempId = `material-from-${task.tempId}`
+    if (materials.length >= 60 || materials.some(m => m.tempId === tempId)) continue
     materials.push({
       tempId,
       name: task.actionObject,
@@ -597,7 +678,7 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone 
       relatedTaskTempIds: [task.tempId],
       evidenceIds: [...task.evidenceIds],
       confidence: task.confidence,
-      selected: task.evidenceIds.length > 0,
+      selected: !questions && task.evidenceIds.length > 0,
     })
     task.materialTempIds = [tempId]
   }
@@ -615,7 +696,7 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone 
       || event.title.includes(task.actionObject)
       || task.actionObject.includes(event.title))
   if (!informationOnly && !raw.conflicts?.length && !PROMPT_INJECTION_SIGNAL.test(sourceContent)) {
-    alignAttendance({ tasks: currentTasks, events, points: timePoints, materials, evidence: evidenceById, source: trustedActionContent })
+    alignAttendance({ tasks: currentTasks, events, points: timePoints, materials, evidence: evidenceById, source: trustedActionContent, timezone })
   }
   const voluntary = voluntaryRegistration(currentTasks, events, timePoints, materials, evidenceById, trustedActionContent)
   const keepTask = (task) => {
@@ -663,7 +744,7 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone 
     }
     for (const task of survivingTasks) {
       const predicate = refinePredicate(task, task.evidenceIds.map(id => evidenceById.get(id)?.quote),
-        { source: trustedActionContent, tasks: survivingTasks, materials })
+        { source: trustedActionContent, tasks: survivingTasks, materials, reviewable: canLink && !raw.conflicts?.length })
       if (predicate) Object.assign(task, predicate)
     }
     const lists = [standaloneTasks, ...milestones.flatMap(m => [m.tasks, ...m.workPackages.map(w => w.tasks)])]
@@ -681,6 +762,12 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone 
       let type = eventTimeIds.has(timePoint.tempId) ? timePoint.type : deadlineRole(timePoint, relatedTasks, relatedEvidenceText)
       if (!raw.conflicts?.length && !eventTimeIds.has(timePoint.tempId) && type === 'task_deadline'
           && isFormFiling(timePoint, relatedTasks, trustedActionContent, evidenceById)) type = 'submission_deadline'
+      if (canLink && !raw.conflicts?.length && !eventTimeIds.has(timePoint.tempId) && type === 'registration_deadline'
+          && isApplicationFiling(timePoint, { tasks: survivingTasks, materials, points: timePoints,
+            source: trustedActionContent, evidence: evidenceById })) {
+        type = 'submission_deadline'
+        timePoint.selected = false
+      }
       let rawText = timePoint.rawText
       if (rawText && sourceContent.includes(`${rawText}前`) && !rawText.endsWith('前')) rawText = `${rawText}前`
       const normalizedValue = timePoint.precision === 'date_only' && typeof timePoint.normalizedValue === 'string'
@@ -738,11 +825,11 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone 
     guardMeetingDetails({ tasks: allTasks(), events, points: timePoints, ambiguities,
       evidence: new Map(evidence.map(e => [e.id, e])), source: trustedActionContent })
   }
-  guardAudience(allTasks(), events, ambiguities, evidence, trustedActionContent)
+  guardAudience(allTasks(), events, ambiguities, evidence, trustedActionContent, materials, timePoints)
   if (!informationOnly && !PROMPT_INJECTION_SIGNAL.test(sourceContent)) {
     guardQuotedTime({ points: timePoints, conflicts, ambiguities, evidence: evidenceById, source: trustedActionContent, timezone })
   }
-  guardChangedDates(conflicts, timePoints, evidenceById, ambiguities, trustedActionContent)
+  guardChangedDates(conflicts, timePoints, evidence, ambiguities, trustedActionContent, allTasks())
   const missingDependency = reviewDependencies(allTasks(), ambiguities)
   const taskCount = allTasks().filter((task) => task.hierarchyType === 'task').length
   const subtaskCount = allTasks().filter((task) => task.hierarchyType === 'subtask').length

@@ -63,13 +63,38 @@ function filingScope(task, quotes, context) {
     selected: false, inferenceLevel: 'strong_inference', userConfirmationRequired: true }
 }
 
+// Completing a named person's signature requirement is not the same as
+// signing on their behalf. Keep the full object and require human review.
+function completionScope(task, quotes, context) {
+  const name = task.actionObject, source = context?.source
+  if (!context?.reviewable || task.actionVerb !== '办理' || task.title !== '办理' + name
+      || task.parentTempId || task.hierarchyType !== 'task' || task.timePointTempIds?.length !== 1
+      || typeof source !== 'string' || source.length > 480 || unsafe.test(source) || multiple.test(name)
+      || /代办|代签|代为|委托|负责(?!人签字)|转告|更改|变更|延期|暂定|可能|签过|已签|已核验|[无非不未勿]/u.test(source)) return null
+  const lines = source.split(/[,，。；;！!\n]/u).map(s => s.trim()).filter(Boolean)
+  const sign = /^(?:指导老师|辅导员|班主任|导师|负责人|监护人)签字$/u.test(name) && source.split(name).length === 2
+    && lines.find(line => line.startsWith(name)
+      && /^(?:要|须|需|应)(?:于|在)[\d年月日号周星期一二三四五六七今明当同点时分：:]{2,26}前办(?:理|好|妥|结)?$/u.test(line.slice(name.length)))
+  // A window location alone does not establish a personal obligation.
+  const verify = /^([\p{Script=Han}A-Za-z0-9]{0,24}(?:学生|同学|学员|新生|候选人|申请人|成员|志愿者))的?((?:线上|在线|现场)?身份核验)(?:入口|窗口|通道)(?:将)?(?:于|在)[\d年月日号点时分：:]{2,26}关闭[，,](?:逾期|超时)(?:视为|自动)?(?:放弃|失效|作废)。?$/u.exec(source)
+  const cited = sign || (verify && [verify[1] + verify[2], verify[1] + '的' + verify[2]].includes(name) && source.replace(/。$/u, ''))
+  if (!cited || source.split(cited).length !== 2 || !quotes.some(q => q.includes(cited) && source.includes(q))) return null
+  // The signature is explicitly required. Inferring a duty from the closing
+  // window is weaker, even if the model originally selected that action.
+  return { actionVerb: '完成', actionObject: name, title: '完成' + name,
+    selected: false, inferenceLevel: sign ? task.inferenceLevel : 'strong_inference', userConfirmationRequired: true }
+}
+
 export function refinePredicate(task, quotes, context) {
-  if (!task || task.inferenceLevel !== 'explicit' || task.selected === false
+  if (!task || task.inferenceLevel !== 'explicit'
       || !Array.isArray(quotes) || !quotes.length
       || quotes.some(q => typeof q !== 'string' || !q.trim())) return null
   const { actionVerb: verb, actionObject: object } = task
   if (typeof verb !== 'string' || typeof object !== 'string' || object.length < 2
       || unsafe.test(object)) return null
+  const completion = completionScope(task, quotes, context)
+  if (completion) return completion
+  if (task.selected === false) return null
   const filing = filingScope(task, quotes, context)
   if (filing) return filing
   if (multiple.test(verb + object)) return null
@@ -102,6 +127,29 @@ export function refinePredicate(task, quotes, context) {
   }
 
   return null
+}
+
+// An application intake is distinct from signing up for an event. Require
+// one procedure, one intake window and a directly cited list of its materials.
+export function isApplicationFiling(point, { tasks, materials, points, source, evidence }) {
+  if (tasks.length !== 1 || points.length !== 1 || points[0] !== point || source.length > 480
+      || point.type !== 'registration_deadline' || point.needsConfirmation || !point.normalizedValue
+      || !point.rawText || point.relatedTaskTempIds.length !== 1 || point.relatedMaterialTempIds.length
+      || unsafe.test(source) || /报名|组队|审核|评审|提交|邮寄|上传|另行|延期|变更|不再|参考|示例|作废|范例/u.test(source)) return false
+  const [task] = tasks, name = task.actionObject
+  if (!/^[\p{Script=Han}A-Za-z0-9]{2,30}申请$/u.test(name) || !['办理', '完成'].includes(task.actionVerb)
+      || task.title !== task.actionVerb + name || task.hierarchyType !== 'task' || task.parentTempId
+      || task.inferenceLevel === 'optional_suggestion' || task.tempId !== point.relatedTaskTempIds[0]
+      || task.timePointTempIds.length !== 1 || task.timePointTempIds[0] !== point.tempId) return false
+  const lines = source.split(/[。；;\n]/u).map(s => s.trim()).filter(Boolean)
+  const list = lines.find(s => s.startsWith(name) && /^(?:所需)?材料(?:包括|为|[：:])/u.test(s.slice(name.length)))
+  const end = lines.find(s => /^(?:申请|申请材料)受理至(?:\d{4}年)?\d{1,2}月\d{1,2}[日号](?:\d{1,2}[:：]\d{2})?$/u.test(s))
+  if (lines.length !== 2 || !end || !list || /截止|受理至|期限|\d+月\d+日|\d[:：]\d/u.test(list)
+      || ![end, end.split('受理至')[1]].includes(point.rawText)
+      || !point.evidenceIds.some(id => task.evidenceIds.includes(id) && evidence.get(id)?.quote.includes(end))) return false
+  return task.evidenceIds.some(id => evidence.get(id)?.quote.includes(list) && materials.some(m => m.required
+    && task.materialTempIds.includes(m.tempId) && m.relatedTaskTempIds.includes(task.tempId)
+    && m.evidenceIds.includes(id) && list.slice(name.length).includes(m.name)))
 }
 
 // A deadline for filling out the actual form is a filing deadline. Checking,
