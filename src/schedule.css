@@ -160,3 +160,20 @@
 .removed-events > div { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; }
 .removed-events button { flex: none; min-height: 44px; }
 .removed-events small { display: block; margin-top: 4px; }
+
+.calendar-agenda .agenda-time { font-size: 16px; font-variant-numeric: tabular-nums; }
+.calendar-agenda .agenda-copy { flex: 1; overflow-wrap: anywhere; }
+.calendar-agenda .agenda-copy strong { font-size: 16px; }
+.calendar-agenda .agenda-copy small, .calendar-agenda .calendar-agenda-more {
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.calendar-agenda .agenda-item > svg { flex: none; }
+.schedule-section > .section-heading h2 { flex-shrink: 0; }
+@media (max-width: 820px) {
+  .schedule-section > .section-heading { align-items: flex-start; gap: 8px; }
+  .schedule-section > .section-heading > svg { flex: none; margin-top: 4px; }
+  .schedule-section > .section-heading > div { flex-wrap: wrap; gap: 8px; }
+  .schedule-section > .section-heading p { flex: 1 0 100%; margin: 0; line-height: 1.65; }
+}
