@@ -57,12 +57,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (!file || !/^\/var\/lib\/sa-e2-acceptance-[a-z0-9-]+\/ledger\.json$/u.test(file)) throw new Error('PREVIEW_LEDGER_REQUIRED')
   const port = Number(rawPort)
   const command = process.argv[2]
-  if (command === 'extend-1300' || command === 'extend-1600') {
-    const { extendEvaluationLimit, extendEvaluationLimitTo1600 } = await import('./extend-evaluation.mjs')
-    const extend = command === 'extend-1600' ? extendEvaluationLimitTo1600 : extendEvaluationLimit
+  if (['extend-1300', 'extend-1600', 'extend-1800'].includes(command)) {
+    const { extendEvaluationLimit, extendEvaluationLimitTo1600, extendEvaluationLimitTo1800 } = await import('./extend-evaluation.mjs')
+    const extend = command === 'extend-1800' ? extendEvaluationLimitTo1800
+      : command === 'extend-1600' ? extendEvaluationLimitTo1600 : extendEvaluationLimit
     console.log(JSON.stringify(extend(file)))
   } else {
-    const budget = createBoundedFlashFetch({ file, maxCalls: 1600, limitMicroCny: 30_000_000, initialize: command === 'init' })
+    const budget = createBoundedFlashFetch({ file, maxCalls: 1800, limitMicroCny: 30_000_000, initialize: command === 'init' })
     if (command === 'serve') {
       budget.summary()
       makePreview({ apiKey: process.env.DEEPSEEK_API_KEY, revision, port, budget }).listen(port, '127.0.0.1')

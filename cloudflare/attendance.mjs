@@ -5,9 +5,13 @@ const separateWork = /提交|上传|领取|发放|准备|交接|携带|出示|�
 const eventName = /^[\p{Script=Han}A-Za-z0-9]{1,36}(?:说明会|见面会|座谈会|交流会|报告会|培训会|宣讲会|会议|培训|讲座|答辩|开幕式|闭幕式|集合)$/u
 const signSuffix = /^(?:[，,、]\s*)?(?:并|并且)?(?:完成)?签到$/u
 
-function attendanceClause(task, point, quote, source) {
+function attendanceClause(task, point, quote, source, timezone) {
   const name = task.actionObject
-  if (!eventName.test(name) || /参加|出席|签到|[和及或并]/u.test(name)
+  // These nouns stand alone only after an explicit attendance verb. Do not
+  // extend the separate rules for associating materials or deadlines.
+  if (!eventName.test(name) && (!/^(?:讲座|说明会|答辩|培训|会议|班会|例会|座谈会|宣讲会|报告会|交流会|见面会|开幕式|闭幕式)$/u.test(name)
+      || timezone !== 'Asia/Shanghai' || !matchesClock(point, point.rawText))) return
+  if (/参加|出席|签到|[和及或并]/u.test(name)
       || !quote || quote.length > 240 || !/(?:^|\D)(?:[01]?\d|2[0-3])[:：][0-5]\d$/u.test(point.rawText)
       || !quote.includes(point.rawText)
       || source.split(quote).length !== 2 || source.split(point.rawText).length !== 2
@@ -48,6 +52,50 @@ function matchesClock(point, token) {
     && raw.slice(2).every((part, i) => Number(part) === Number(iso[i + 2]))
 }
 
+// A single model row can contain attendance plus a material duty. Only
+// reinterpret that row when the original sentence, item and clock agree.
+function citedOnsiteDuty(task, event, points, materials, evidence, source, timezone) {
+  if (timezone !== 'Asia/Shanghai' || materials.length !== 1 || task.materialTempIds.length !== 1
+      || task.completionCriteria.length || task.evidenceIds.length !== 1 || task.timePointTempIds.length !== 1
+      || task.timePointTempIds[0] !== event.startTimePointTempId || /[并或和及与]|参加|出席/u.test(event.title)) return
+  const [material] = materials
+  const [id] = task.evidenceIds
+  const sameQuote = item => item.evidenceIds.length === 1 && item.evidenceIds[0] === id
+  const line = source.trim().replace(/[。！!]$/u, '')
+  const quote = evidence.get(id)?.quote
+  if (!material.required || material.tempId !== task.materialTempIds[0] || material.relatedTaskTempIds.length !== 1
+      || material.relatedTaskTempIds[0] !== task.tempId || !sameQuote(material) || !sameQuote(event)
+      || ![line, source.trim()].includes(quote) || source.split(event.title).length !== 2) return
+  const [before, after] = line.split(event.title)
+  const lead = /^(?:请(?:大家|同学们)?|务必|须)?(?:于|在)?((?:\d{4}年)?\d{1,2}月\d{1,2}[日号]\s*\d{1,2}[:：]\d{2})(?:\s*(?:至|到|[-–—~～])\s*((?:(?:\d{4}年)?\d{1,2}月\d{1,2}[日号]\s*)?\d{1,2}[:：]\d{2}))?(参加|出席)$/u.exec(before)
+  const duty = /^[，,]?并(?:且)?(?:现场)?(携带|出示|领取|提交|上交|递交|报送|上传)([\p{Script=Han}A-Za-z0-9]{2,32})$/u.exec(after)
+  if (!lead || !duty) return
+  const [, from, until, attendanceVerb] = lead
+  const [, verb, object] = duty
+  if (task.actionVerb !== attendanceVerb || task.actionObject !== event.title + after
+      || ![task.actionVerb + task.actionObject, task.actionVerb + event.title].includes(task.title)
+      || object !== material.name || /[并或和及与后再]|另行|参加|出席|提交|上传|领取|出示|携带|签到|签字|归还|转交|代交|代领|前往/u.test(object)) return
+  const start = points.find(p => p.tempId === event.startTimePointTempId)
+  if (start?.type !== 'event_start' || !sameQuote(start) || !matchesClock(start, from)
+      || start.relatedTaskTempIds.length !== 1 || start.relatedTaskTempIds[0] !== task.tempId
+      || start.relatedMaterialTempIds.some(mid => mid !== material.tempId)) return
+  if (until) {
+    const end = points.find(p => p.tempId === event.endTimePointTempId)
+    if (points.length !== 2 || end?.type !== 'event_end' || end.tempId === start.tempId || !sameQuote(end)
+        || end.relatedTaskTempIds.length || end.relatedMaterialTempIds.length || end.rawText !== until) return
+    // A bare end clock is local to this explicit same-day range. Compare
+    // against the reported value only. Never write a computed date.
+    const token = /月/u.test(until) ? until : from.replace(/\d{1,2}[:：]\d{2}$/u, '') + until
+    if (!matchesClock({ ...end, rawText: token }, token)
+        || start.normalizedValue.slice(0, 10) !== end.normalizedValue.slice(0, 10)
+        || Date.parse(end.normalizedValue) <= Date.parse(start.normalizedValue)) return
+  } else if (event.endTimePointTempId || points.length !== 1 || !/^(携带|出示|领取)$/u.test(verb)) return
+  Object.assign(task, { title: verb + object, actionVerb: verb, actionObject: object,
+    inferenceLevel: 'strong_inference', userConfirmationRequired: true, selected: false })
+  material.selected = false
+  return true
+}
+
 // Only a single instruction to the same person can connect the two actions.
 // Match the whole notice so that a short citation cannot hide a different actor.
 function alignDelivery(tasks, event, points, materials, evidence, source, timezone) {
@@ -59,9 +107,11 @@ function alignDelivery(tasks, event, points, materials, evidence, source, timezo
   const duties = tasks.filter(t => !attendance.includes(t))
   if (duties.length !== 1) return
   const [task] = duties
-  if (!eventName.test(event.title) || event.inferenceLevel !== 'explicit' || event.endTimePointTempId
+  if (!eventName.test(event.title) || event.inferenceLevel !== 'explicit'
       || task.inferenceLevel !== 'explicit' || task.hierarchyType !== 'task' || task.parentTempId
       || task.dependencyTempIds.length || unsafe.test(task.description) || source.length > 200) return
+  if (tasks.length === 1 && citedOnsiteDuty(task, event, points, materials, evidence, source, timezone)) return
+  if (event.endTimePointTempId) return
   const parts = source.trim().split(event.title)
   if (parts.length !== 2) return
   const lead = /^(?:请(?:大家|同学们)?|务必|须)?(?:于|在)?((?:\d{4}年)?\d{1,2}月\d{1,2}[日号]\s*\d{1,2}[:：]\d{2})?(参加|出席)$/u.exec(parts[0])
@@ -187,7 +237,7 @@ export function alignAttendance({ tasks, events, points, materials, evidence, so
           || e.evidenceIds.includes(task.evidenceIds[0]) || e.title.includes(task.actionObject)
           || task.actionObject.includes(e.title))) continue
     const ref = evidence.get(task.evidenceIds[0])
-    const match = attendanceClause(task, point, ref?.quote, source)
+    const match = attendanceClause(task, point, ref?.quote, source, timezone)
     if (!match || (match.checkIn && tasks.some(t => t !== task && /签到/u.test(t.title + t.actionObject)))) continue
     addEvent(task, point, ref, task.actionObject, match.location)
     if (match.checkIn) {

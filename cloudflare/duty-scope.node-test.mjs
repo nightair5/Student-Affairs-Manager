@@ -435,6 +435,8 @@ test('a pending reviewer schedule and a direct preparation instruction have sepa
     assert.equal(current.events[0].selected, false)
     assert.equal(current.events[0].startTimePointTempId, current.timePoints[0].tempId)
     assert.equal(current.ambiguities.length, 1)
+    assert.equal(current.ambiguities[0].field, '审核时间')
+    assert.match(current.ambiguities[0].message, /学院.*近日.*审核实习报告.*没有给出个人准备截止时间/u)
     assert.ok(!validateRecognitionQuality(current, source).issues.some(i => i.severity === 'error'))
   }
   for (const wrong of [article.replace('报告', '提纲'), article.replace('审核', '不审核'), '取消' + article,

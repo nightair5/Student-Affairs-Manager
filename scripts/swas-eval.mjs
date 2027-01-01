@@ -43,7 +43,7 @@ export function qualityDecision(metrics, evaluate, dataset, full, stopped = fals
 }
 
 export function parsePreviewArgs(args, env = process.env) {
-  const allowed = new Set(['provider', 'origin', 'endpoint', 'expected-prompt', 'transport', 'label', 'dataset', 'limit', 'case-ids', 'delay-ms', 'resume'])
+  const allowed = new Set(['provider', 'origin', 'endpoint', 'expected-prompt', 'transport', 'label', 'dataset', 'limit', 'case-ids', 'delay-ms', 'resume', 'scope'])
   const options = Object.create(null)
   for (const arg of args) {
     const match = /^--([a-z-]+)=(.+)$/u.exec(arg)
@@ -71,7 +71,9 @@ export function parsePreviewArgs(args, env = process.env) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > total || (ids.length && limit !== ids.length)) throw new Error('Explicit bounded case count required')
   if (dataset !== 'generalization' && (ids.length || limit !== total)) throw new Error('Partial or selected regression runs are not eligible')
   if (!Number.isSafeInteger(delayMs) || delayMs < 8000 || delayMs > 3600000) throw new Error('Use at least an 8 second interval')
-  return { provider, origin, endpoint, label, dataset, transport, resume: resume === 'true', ids, limit, delayMs }
+  const paired = options.scope === 'paired-regression'
+  if (options.scope !== undefined && (!paired || dataset === 'generalization')) throw new Error('Expected the full golden and holdout pair')
+  return { provider, origin, endpoint, label, dataset, transport, resume: resume === 'true', ids, limit, delayMs, paired }
 }
 
 function hash(bytes) {
@@ -92,6 +94,7 @@ export async function candidateInfo(gateVersion) {
     'cloudflare/recognition-repair.mjs', 'cloudflare/complexity-router.mjs',
     'src/recognition/e2/gates.ts', 'src/recognition/e2/scoring.ts',
     'src/recognition/prompt.ts', 'src/recognition/schema.ts', 'package-lock.json',
+    'src/recognition/promptModules.ts', 'server/flash-ledger.mjs', 'server/swas-preview.mjs',
     'scripts/run-recognition-e2.mjs', 'scripts/swas-eval.mjs',
   ]
   const git = (...args) => execFileSync('git', args, { encoding: 'utf8', windowsHide: true }).trim()
@@ -129,7 +132,7 @@ export async function checkPreview(config, revision, fetcher) {
 function settled(state) {
   return state?.paused === false && state.canDispatch === true && state.reservedMicroCny === 0
     && [state.calls, state.settledCalls, state.inputTokens, state.outputTokens, state.settledMicroCny].every(n => Number.isSafeInteger(n) && n >= 0)
-    && state.settledCalls === state.calls && state.calls < 1600 && state.settledMicroCny < 30_000_000
+    && state.settledCalls === state.calls && state.calls < 1800 && state.settledMicroCny < 30_000_000
     && state.settledMicroCny === state.inputTokens * 2 + state.outputTokens * 8
 }
 
@@ -143,12 +146,12 @@ function oneSettlement(before, after) {
 
 // Keep every error in the original sequence. Only an isolated, fully settled development
 // response can be followed by the next unseen input. No attempt is ever repeated.
-export function stopReason(dataset, results, revision) {
+export function stopReason(dataset, results, revision, collectingPair = false) {
   for (const [index, item] of results.entries()) {
     if (item.status === 'ok') continue
     const receipt = item.invalidResponse
     const delta = oneSettlement(receipt?.before, receipt?.after)
-    if (dataset !== 'generalization' || item.status !== 'invalid_output' || receipt?.http !== 502
+    if ((!collectingPair && dataset !== 'generalization') || item.status !== 'invalid_output' || receipt?.http !== 502
         || receipt.code !== 'INVALID_AI_RESPONSE' || receipt.revision !== revision
         || !delta || Object.entries(delta).some(([key, value]) => receipt.delta?.[key] !== value)) return 'UNCONFIRMED_OR_TERMINAL_FAILURE'
     if (results[index - 1]?.status === 'invalid_output') return 'CONSECUTIVE_INVALID_OUTPUT'
@@ -189,7 +192,7 @@ export async function runPreviewCase(config, fixture, { scoreRecognitionCase, pa
     const code = typeof reason === 'string' && /^[A-Z0-9_]{1,60}$/u.test(reason) ? reason : 'REQUEST_FAILED'
     const invalid = ['INVALID_AI_RESPONSE', 'INVALID_RECOGNITION_RESULT', 'INVALID_AI_OUTPUT'].includes(code)
     const item = fail(invalid ? 'invalid_output' : 'request_failure', response.status + ' ' + code)
-    if (config.dataset === 'generalization' && response.status === 502 && code === 'INVALID_AI_RESPONSE'
+    if ((config.dataset === 'generalization' || config.paired) && response.status === 502 && code === 'INVALID_AI_RESPONSE'
         && (payload.error === undefined || payload.error === code) && audit?.revision && settled(audit.before)) {
       const { revision, before } = audit
       const diagnostic = ['OUTPUT_LENGTH', 'OUTPUT_JSON', 'OUTPUT_SCHEMA'].includes(payload.diagnostic) ? payload.diagnostic : null
@@ -233,21 +236,40 @@ export async function writeJson(file, data) {
 // One claim per billable request. A crash between dispatch and durable receipt never authorizes a resend.
 export async function openBatch(config, candidate, freeze, cases, root = process.cwd()) {
   const { dataset, label, resume, endpoint, origin, transport, provider, delayMs, limit } = config
+  const paired = config.paired === true
+  if (paired && (!['golden', 'holdout'].includes(dataset) || config.ids?.length || limit !== datasets[dataset][3]
+      || cases.length !== limit || freeze.count !== limit)) throw new Error('Paired regression requires both full sets')
   const rootDir = await realpath(root)
   let base = rootDir
-  for (const part of ['.evaluation-cache', 'swas', label]) {
+  for (const part of ['.evaluation-cache', paired ? 'paired-regression' : 'swas', label]) {
     base = path.join(base, part)
     await mkdir(base, { recursive: true })
     if (await realpath(base) !== base) throw new Error('Evaluation cache path is redirected')
   }
   const identity = { format: 2, candidate, label, provider, origin, endpoint, transport, delayMs, interval: 'start-to-start' }
+  if (paired) identity.scope = 'paired-regression'
   const identityHash = hash(JSON.stringify(identity))
   const prerequisites = []
-  for (const name of Object.keys(datasets)) {
+  let notBefore
+  // The standalone pair can measure both sets even when the first misses a metric.
+  // Its summaries are never eligible as prerequisites for the three-stage gate.
+  for (const name of paired ? ['golden', 'holdout'] : Object.keys(datasets)) {
     if (name === dataset) break
     const prior = await optionalRead(path.join(base, name, 'summary.json'))
-    if (prior?.run?.identityHash !== identityHash || !prior.decision?.passed || prior.metrics?.sampleCount !== datasets[name][3]) {
+    const matched = paired ? prior?.decision?.scope === 'PAIRED_REGRESSION' && prior.decision.complete
+      && !prior.stopReason && prior.decision.eligible === false && prior.decision.passed === false : prior?.decision?.passed
+    if (prior?.run?.identityHash !== identityHash || !matched || prior.metrics?.sampleCount !== datasets[name][3]) {
       throw new Error('Missing matching full pass for ' + name)
+    }
+    if (paired) {
+      const checkpoint = await optionalRead(path.join(base, name, 'checkpoint.json'))
+      if (!checkpoint || checkpoint.results?.length !== datasets[name][3] || checkpoint.manifestHash !== prior.run.manifestHash
+          || checkpoint.resultsSha256 !== hash(JSON.stringify(checkpoint.results))
+          || checkpoint.resultsSha256 !== prior.run.resultsSha256 || stopReason(name, checkpoint.results, candidate.revision, true)) {
+        throw new Error('Incomplete paired checkpoint')
+      }
+      notBefore = checkpoint.lastStartedAt
+      if (!Number.isFinite(Date.parse(notBefore))) throw new Error('Invalid paired dispatch time')
     }
     prerequisites.push({ dataset: name, summarySha256: hash(JSON.stringify(prior)) })
   }
@@ -269,13 +291,13 @@ export async function openBatch(config, candidate, freeze, cases, root = process
   }
   const results = existing?.results ?? []
   const startedAt = existing?.startedAt ?? new Date().toISOString()
-  let lastStartedAt = existing?.lastStartedAt
+  let lastStartedAt = existing?.lastStartedAt ?? notBefore
   if (results.length && (!Number.isFinite(Date.parse(lastStartedAt)) || lastStartedAt !== results.at(-1).dispatchedAt)) throw new Error('Invalid previous dispatch time')
   let activeIndex = null
   return {
     directory, identityHash, manifestHash, results, startedAt,
     async claim(index, preflight) {
-      if (activeIndex !== null || index !== results.length || index >= limit || stopReason(dataset, results, candidate.revision)) throw new Error('Blocked or incomplete prior execution')
+      if (activeIndex !== null || index !== results.length || index >= limit || stopReason(dataset, results, candidate.revision, paired)) throw new Error('Blocked or incomplete prior execution')
       if (lastStartedAt) {
         const earliest = Date.parse(lastStartedAt) + delayMs
         while (Date.now() < earliest) await sleep(earliest - Date.now())

@@ -21,6 +21,28 @@ function eligibleEntries(result: RecognitionResult, text: string) {
     .filter(issue => issue.severity === 'error').map(issue => issue.entityId))
   const conflicts = result.conflicts.filter(issue => issue.requiresDecision && issue.type !== 'project_match')
   const points = new Map(result.timePoints.map(point => [point.tempId, point]))
+  // An action and its date can be cited separately. A shared heading must not
+  // transfer a warning anchored to one action onto every sibling in the notice.
+  const owners = new Map<string, Set<string>>()
+  for (const entry of [...tasksOf(result), ...result.events]) {
+    const times = 'actionVerb' in entry ? reviewTaskTimePoints(result, entry.tempId)
+      : [points.get(entry.startTimePointTempId ?? ''), points.get(entry.endTimePointTempId ?? '')]
+    const refs = [...entry.evidenceIds, ...times.flatMap(point => point?.evidenceIds ?? [])]
+    for (const id of refs) {
+      const entries = owners.get(id) ?? new Set<string>()
+      entries.add(entry.tempId)
+      owners.set(id, entries)
+    }
+  }
+  const unresolved = new Set<string>()
+  for (const note of result.ambiguities) {
+    if (!/提交要求|交付推断|暂定时间|时间含义|适用条件/u.test(note.field)) continue
+    const cited = note.evidenceIds.flatMap(id => owners.get(id) ?? [])
+    const specific = cited.filter(entries => entries.size === 1)
+    for (const entries of specific.length ? specific : cited) {
+      for (const id of entries) unresolved.add(id)
+    }
+  }
   const supported = (entry: { tempId: string; evidenceIds: string[] }) =>
     !invalid.has(entry.tempId) && entry.evidenceIds.every(id => !invalid.has(id))
     && !conflicts.some(issue => issue.entityTempIds.includes(entry.tempId)
@@ -37,8 +59,7 @@ function eligibleEntries(result: RecognitionResult, text: string) {
   function explicit(entry: EventSuggestion | TaskSuggestionV2) {
     return entry.inferenceLevel === 'explicit' && entry.selected !== false && entry.confidence >= minimumConfidence
       && !!entry.title.trim() && supported(entry) && !reviewAudience(result, entry.evidenceIds)
-      && !result.ambiguities.some(note => /提交要求|交付推断|暂定时间|时间含义|适用条件/u.test(note.field)
-        && note.evidenceIds.includes(entry.evidenceIds[0]))
+      && !unresolved.has(entry.tempId)
   }
 
   return {

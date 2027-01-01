@@ -33,7 +33,7 @@ import { planIntakeRecognition } from './lib/intakeRecognition'
 import { markOnboardingComplete } from './lib/onboarding'
 import { commitDirectSchedule, directScheduleBatches, undoDirectSchedule, type DirectScheduleBatch } from './domain/v2/directScheduleUndo'
 import { removedEventIds, setEventRemoved } from './domain/v2/directEventRemoval'
-import { eventPreparation, type EventPreparation } from './lib/eventPreparation'
+import { currentPreparations, preparationLinks } from './lib/eventPreparation'
 import { ScheduleResults } from './components/ScheduleResults'
 import { CapturePersistenceService } from './domain/v2/capture'
 import { CanonicalWorkspaceRepository } from './domain/v2/repository'
@@ -74,7 +74,7 @@ async function loadReviewWorkspace() {
     ...view,
     ...confirmedContext(persisted),
     removedIds: persisted ? removedEventIds(persisted) : new Set<string>(),
-    preparations: persisted ? eventPreparation(persisted) : new Map<string, EventPreparation>(),
+    preparationLinks: persisted ? preparationLinks(persisted) : new Map(),
     scheduleBatches: persisted ? directScheduleBatches(persisted) : [],
     requirementsByMaterial: confirmedMaterialRequirements(persisted),
     channelsByMaterial: new Map(persisted?.materials.flatMap(material =>
@@ -136,7 +136,8 @@ function App() {
   const [workPackages, setWorkPackages] = useState<WorkPackage[]>([])
   const [events, setEvents] = useState<Event[]>([])
   const [removedIds, setRemovedIds] = useState<ReadonlySet<string>>(() => new Set())
-  const [preparations, setPreparations] = useState<ReadonlyMap<string, EventPreparation>>(() => new Map())
+  const [links, setLinks] = useState<ReturnType<typeof preparationLinks>>(() => new Map())
+  const preparations = useMemo(() => currentPreparations(links, tasks), [links, tasks])
   // Keep every accepted event for provenance and draft disposition, even after removal.
   const activeEvents = useMemo(() => events.filter(event => !removedIds.has(event.id)), [events, removedIds])
   const [migrationLog, setMigrationLog] = useState<MigrationRecord[]>([])
@@ -178,10 +179,10 @@ function App() {
   const persistEdits = useCallback(() => persistence.save(workspace, { tasks, sources, drafts, projects }),
     [drafts, persistence, projects, sources, tasks, workspace])
 
-  const applyWorkspaceView = useCallback((saved: WorkspaceData & { removedIds?: ReadonlySet<string>; preparations?: ReadonlyMap<string, EventPreparation>; scheduleBatches?: DirectScheduleBatch[]; venueChecks?: ReadonlyMap<string, string>; eventNotes?: ReadonlyMap<string, string>; stageLabels?: ReadonlyMap<string, string>; channelsByMaterial?: ReadonlyMap<string, string>; requirementsByMaterial?: ReadonlyMap<string, MaterialRequirements> }) => {
+  const applyWorkspaceView = useCallback((saved: WorkspaceData & { removedIds?: ReadonlySet<string>; preparationLinks?: ReturnType<typeof preparationLinks>; scheduleBatches?: DirectScheduleBatch[]; venueChecks?: ReadonlyMap<string, string>; eventNotes?: ReadonlyMap<string, string>; stageLabels?: ReadonlyMap<string, string>; channelsByMaterial?: ReadonlyMap<string, string>; requirementsByMaterial?: ReadonlyMap<string, MaterialRequirements> }) => {
     persistence.loaded(saved)
     setRemovedIds(saved.removedIds ?? new Set())
-    setPreparations(saved.preparations ?? new Map())
+    setLinks(saved.preparationLinks ?? new Map())
     setScheduleBatches(saved.scheduleBatches ?? [])
     setVenueChecks(saved.venueChecks ?? new Map())
     setEventNotes(saved.eventNotes ?? new Map())
@@ -210,6 +211,30 @@ function App() {
     })
     return () => { active = false }
   }, [workspaceReady])
+
+  useEffect(() => {
+    if (!workspaceReady || extractionDetails?.configured !== false || intakeOpen) return
+    let active = true
+    let checking = false
+    // A failed request is already saved via local rules. Probe only the status
+    // endpoint and never change the disclosed destination of an in-progress paste.
+    const canRefresh = () => active && !submitting.current
+      && !document.querySelector<HTMLTextAreaElement>('.quick-capture textarea')?.value.trim()
+    const refresh = async () => {
+      if (checking || !canRefresh()) return
+      checking = true
+      const status = await deepSeekExtractionService.status()
+      checking = false
+      if (canRefresh()) setExtractionDetails(current => current === extractionDetails ? status : current)
+    }
+    window.addEventListener('online', refresh)
+    window.addEventListener('focus', refresh)
+    return () => {
+      active = false
+      window.removeEventListener('online', refresh)
+      window.removeEventListener('focus', refresh)
+    }
+  }, [workspaceReady, extractionDetails, intakeOpen])
 
   useEffect(() => {
     let active = true
@@ -405,7 +430,7 @@ function App() {
       const updated = { ...event, updatedAt: target.updatedAt }
       setEvents(current => current.map(item => item.id === event.id ? updated : item))
       setRemovedIds(removedNow)
-      setPreparations(eventPreparation(saved))
+      setLinks(preparationLinks(saved))
       setScheduleBatches(directScheduleBatches(saved))
       setNotice(removed
         ? { text: '已删除这场活动，其他安排和准备事项已保留。', removedEvent: updated }
