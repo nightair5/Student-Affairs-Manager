@@ -18,10 +18,21 @@ describe('demo parser', () => {
     expect(result.evidence).toContain('课程作业说明.pdf')
   })
 
+  it('resolves omitted years from the supplied clock and preserves explicit years across New Year', () => {
+    const line = '8月3日18:00提交报名表；8月5日20:30交作品初稿'
+    const dates = (now: Date) => createSuggestions(line, 'text', undefined, now).map(item => item.deadline)
+    expect(dates(new Date(2026, 11, 31, 23, 59))).toEqual(['2026-08-03T18:00', '2026-08-05T20:30'])
+    expect(dates(new Date(2027, 0, 1))).toEqual(['2027-08-03T18:00', '2027-08-05T20:30'])
+    expect(createSuggestion('2026年8月3日18:00提交报名表', 'text', undefined, new Date(2027, 0, 1)).deadline)
+      .toBe('2026-08-03T18:00')
+  })
+
   it('splits multiple dates into independent suggestions with local evidence', () => {
     const results = createSuggestions(
       '8月3日18:00提交比赛报名表；8月5日20:30交作品初稿；8月8日上午9点参加答辩。',
       'text',
+      undefined,
+      new Date(2026, 7, 1, 8),
     )
 
     expect(results).toHaveLength(3)
@@ -39,6 +50,8 @@ describe('demo parser', () => {
     const results = createSuggestions(
       '8月12日上午9点参加课程汇报，下午3点提交论文，晚上8点回复老师。',
       'text',
+      undefined,
+      new Date(2026, 7, 1, 8),
     )
 
     expect(results).toHaveLength(3)
@@ -58,6 +71,8 @@ describe('demo parser', () => {
     const results = createSuggestions(
       '9月1日上午9点开项目会 9月2日14:00提交材料',
       'text',
+      undefined,
+      new Date(2026, 7, 1, 8),
     )
 
     expect(results).toHaveLength(2)
