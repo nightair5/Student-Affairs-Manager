@@ -1,4 +1,4 @@
-import { extendEvaluationLimit, extendEvaluationLimitTo1600, extendEvaluationLimitTo1800 } from './extend-evaluation.mjs'
+import { extendEvaluationLimit, extendEvaluationLimitTo1600, extendEvaluationLimitTo1800, extendEvaluationLimitTo2000 } from './extend-evaluation.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -126,6 +126,57 @@ test('1800 attempts preserve the exact 1589-call checkpoint, price ceiling and p
   assert.equal((await budget.fetch(url, init)).status, 200)
   assert.equal((await budget.fetch(url, init)).status, 403)
   assert.equal(budget.summary().calls, 1800)
+})
+
+test('2000 attempts retain every receipt and the 30 CNY ceiling under the original lock', async t => {
+  const { options } = setup(t, { maxCalls: 1800 })
+  const before = { ...JSON.parse(readFileSync(options.file)), calls: 1765, settledCalls: 1765,
+    inputTokens: 6619999, outputTokens: 1603106, settledMicroCny: 26064846 }
+  const save = x => writeFileSync(options.file, JSON.stringify(x))
+  const extend = () => extendEvaluationLimitTo2000(options.file)
+  for (const delta of [{ paused: true }, { calls: 1766, pending: { inFlight: 2_145_152 } },
+    { limitMicroCny: 31_000_000 }, { inputTokens: 6620003, outputTokens: 1603105 }]) {
+    save({ ...before, ...delta })
+    assert.throws(extend)
+    assert.deepEqual(JSON.parse(readFileSync(options.file)), { ...before, ...delta })
+  }
+  save(before)
+  assert.equal(extend().calls, 1765)
+  assert.deepEqual(JSON.parse(readFileSync(options.file + '.before-2000')), before)
+  assert.deepEqual(JSON.parse(readFileSync(options.file)), { ...before, maxCalls: 2000 })
+  assert.throws(extend)
+  const budget = createBoundedFlashFetch({ ...options, maxCalls: 2000 })
+  save({ ...before, maxCalls: 2000, calls: 1999, settledCalls: 1999 })
+  assert.equal((await budget.fetch(url, init)).status, 200)
+  assert.equal((await budget.fetch(url, init)).status, 403)
+})
+
+test('only bounded night evaluations can reserve at off-peak prices and settle at peak', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2027-01-01T19:59:59+08:00') })
+  const { adapter, options } = setup(t, { maxCalls: 2000 })
+  const state = { ...JSON.parse(readFileSync(options.file)), calls: 1900, settledCalls: 1900,
+    inputTokens: 14000000, settledMicroCny: 28_000_000 }
+  const save = x => writeFileSync(options.file, JSON.stringify(x))
+  save(state)
+  assert.equal(adapter.summary().canDispatch, false)
+  t.mock.timers.tick(1000)
+  assert.equal(adapter.summary().canDispatch, true)
+  for (const v of ['字'.repeat(23000), ' '.repeat(66000)]) {
+    assert.equal((await adapter.fetch(url, { ...init, body: init.body.replace('check', v) })).status, 403)
+  }
+  assert.equal(adapter.summary().calls, 1900)
+  assert.equal((await adapter.fetch(url, init)).status, 200)
+  assert.equal(adapter.summary().settledMicroCny, 28_000_160)
+  save({ ...state, inputTokens: 14463713, settledMicroCny: 28_927_426 })
+  assert.equal((await adapter.fetch(url, init)).status, 403)
+  save(state)
+  const interrupted = createBoundedFlashFetch({ ...options, fetcher: async () => Response.json({}) })
+  assert.equal((await interrupted.fetch(url, init)).status, 403)
+  t.mock.timers.tick(10 * 3600 * 1000)
+  assert.equal(adapter.summary().reservedMicroCny, 1_072_576)
+  assert.equal(adapter.summary().canDispatch, false)
+  save(state)
+  assert.equal(adapter.summary().canDispatch, false)
 })
 
 test('1600 attempts require the exact 1270-call checkpoint, one lock and a fresh backup', async t => {

@@ -11,7 +11,7 @@ describe('Recognition 2.8 modular prompt contract', () => {
   it('keeps schema and model fixed while advancing only the prompt version', () => {
     expect(RECOGNITION_SCHEMA_VERSION).toBe('2.0')
     expect(RECOGNITION_MODEL_NAME).toBe('deepseek-v4-flash')
-    expect(RECOGNITION_PROMPT_VERSION).toBe('recognition-2.8.1')
+    expect(RECOGNITION_PROMPT_VERSION).toBe('recognition-2.8.2')
   })
 
   it('composes eight unique, auditable prompt modules', () => {
@@ -70,6 +70,8 @@ describe('Recognition 2.8 modular prompt contract', () => {
     expect(recognitionSystemPrompt).toContain('不归为 information_only')
     expect(recognitionSystemPrompt).toContain('自愿或推断项均写 selected=false')
     expect(recognitionSystemPrompt).toContain('仅一次交多份并列附件仍只建一项')
+    expect(recognitionSystemPrompt).toContain('不能把活动 ID 当成任务前置')
+    expect(recognitionSystemPrompt).toContain('连续的同日时刻分别引用日期和时分')
   })
 
   it('requires honest ambiguity instead of false time precision', () => {

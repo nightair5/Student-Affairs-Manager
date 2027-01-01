@@ -40,6 +40,76 @@ async function capture(content: string, result: RecognitionResult = parse(conten
 }
 
 describe('direct scheduling of a newly submitted notice', () => {
+  it.each(['适用对象', '时间冲突'])('isolates a targeted %s on an event from a separate action under a neutral heading', async field => {
+    const content = '活动通知。1月18日提交申请。1月19日参加答辩。'
+    const result = parse(content)
+    result.modelName = 'simulated'
+    const [task] = tasksOf(result)
+    const [event] = result.events
+    const heading = 'shared-notice'
+    result.evidence.push({ id: heading, sourceId: 'pending-source', field: 'title', quote: '活动通知', quotedText: '活动通知' })
+    const evidenceIds = [heading, ...event.evidenceIds]
+    task.evidenceIds.unshift(heading)
+    event.evidenceIds.unshift(heading)
+    if (field === '适用对象') {
+      result.ambiguities.push({ id: 'audience', field, message: '请核对答辩资格', options: [], evidenceIds })
+    } else {
+      result.conflicts.push({ id: 'dates', type: 'deadline', message: '答辩时间冲突', entityTempIds: [], requiresDecision: true, evidenceIds })
+    }
+    const { run } = await capture(content, result)
+    const { plan, remaining } = run()
+    expect(remaining).toBe(1)
+    expect(plan?.create).toMatchObject({ tasks: [{ title: '提交申请' }], events: [] })
+    evidenceIds.splice(1)
+    expect((await capture(content, result)).run().plan).toBeNull()
+    result.evidence.push({ id: 'clock-only', sourceId: 'pending-source', field: 'deadline', quote: '1月19日', quotedText: '1月19日' })
+    const start = result.timePoints.find(point => point.tempId === event.startTimePointTempId)!
+    start.evidenceIds = [...start.evidenceIds, 'clock-only']
+    evidenceIds.push('clock-only')
+    expect((await capture(content, result)).run().plan).toBeNull()
+  })
+
+  it('keeps a dated submission when its independent result announcement is undated and reverse-linked', async () => {
+    const content = '1月18日前提交申请。结果另行公布。'
+    const result = parse('1月18日前提交申请。')
+    const [task] = tasksOf(result)
+    const point = {
+      ...result.timePoints[0], tempId: 'release', type: 'result_announcement' as const, rawText: '另行公布',
+      normalizedValue: null, needsConfirmation: true, precision: 'vague' as const, relatedTaskTempIds: [task.tempId],
+      relatedMaterialTempIds: [], evidenceIds: ['release-ref'], selected: false, isAllDay: false,
+    }
+    result.evidence.push({ id: 'release-ref', sourceId: 'pending-source', field: 'description',
+      quote: '结果另行公布', quotedText: '结果另行公布' })
+    result.timePoints.push(point)
+    result.ambiguities.push({ id: 'release-time', field: '结果公布日期', message: '请核对日期', evidenceIds: ['release-ref'], options: [] })
+    const { run, canonical } = await capture(content, result)
+    const before = structuredClone(canonical)
+    const { plan } = run()
+    expect(plan?.create).toMatchObject({
+      tasks: [{ title: '提交申请' }], timePoints: [{ normalizedValue: '2027-01-18' }],
+    })
+    expect(plan?.acceptedEntityTempIds).not.toContain(point.tempId)
+    expect(canonical).toEqual(before)
+    expect((await capture('名单公布后，' + content, result)).run().plan).toBeNull()
+    point.selected = true
+    expect((await capture(content, result)).run().plan).toBeNull()
+    point.selected = false
+    task.timePointTempIds.push(point.tempId)
+    expect((await capture(content, result)).run().plan).toBeNull()
+  })
+
+  it('never narrows a restriction on a shared role heading to an individual action', async () => {
+    const content = '入围团队通知。1月18日提交申请。1月19日参加答辩。'
+    const result = parse(content)
+    result.modelName = 'simulated'
+    const heading = 'scope'
+    result.evidence.push({ id: heading, sourceId: 'pending-source', field: 'title', quote: '入围团队通知', quotedText: '入围团队通知' })
+    for (const entry of [...tasksOf(result), ...result.events]) entry.evidenceIds.unshift(heading)
+    result.ambiguities.push({ id: 'scope-review', field: '适用对象', message: '请核对资格', options: [],
+      evidenceIds: [heading, ...result.events[0].evidenceIds] })
+    expect((await capture(content, result)).run().plan).toBeNull()
+  })
+
   it.each(['适用条件', '暂定时间'])('checks secondary evidence for %s without blocking a shared heading', async field => {
     const content = '通知。1月18日提交申请。1月19日参加答辩。'
     const result = parse(content)

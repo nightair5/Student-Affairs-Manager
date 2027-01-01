@@ -19,7 +19,7 @@
     "deploy:cloudflare": "npm run build && npm run cloudflare:check && wrangler deploy",
     "lint": "eslint .",
     "typecheck": "tsc -b --pretty false",
-    "test": "vitest run && node --test scripts/recognition-e2-dataset-freeze.mjs && node --test server/server-tests.mjs && node --test cloudflare/worker-tests.mjs && npm --prefix functions test && node --test server/flash-ledger.node-test.mjs server/swas-preview.node-test.mjs server/public-server-tests.mjs cloudflare/action-predicate.node-test.mjs cloudflare/evidence-guard.node-test.mjs cloudflare/explicit-duty.node-test.mjs cloudflare/attendance.node-test.mjs cloudflare/attendance-duties.node-test.mjs cloudflare/quoted-time.node-test.mjs cloudflare/duty-scope.node-test.mjs cloudflare/project-scope.node-test.mjs scripts/swas-eval.node-test.mjs",
+    "test": "vitest run && node --test scripts/recognition-e2-dataset-freeze.mjs && node --test server/server-tests.mjs && node --test cloudflare/worker-tests.mjs && npm --prefix functions test && node --test server/flash-ledger.node-test.mjs server/swas-preview.node-test.mjs server/public-server-tests.mjs cloudflare/action-predicate.node-test.mjs cloudflare/evidence-guard.node-test.mjs cloudflare/explicit-duty.node-test.mjs cloudflare/attendance.node-test.mjs cloudflare/attendance-duties.node-test.mjs cloudflare/quoted-time.node-test.mjs cloudflare/compound-duty.node-test.mjs cloudflare/time-links.node-test.mjs cloudflare/duty-scope.node-test.mjs cloudflare/project-scope.node-test.mjs scripts/swas-eval.node-test.mjs",
     "eval:recognition": "vitest run src/recognition/evaluation.test.ts",
     "eval:recognition:e2": "node scripts/run-recognition-e2.mjs"
   },

@@ -23,6 +23,12 @@ export function extendEvaluationLimitTo1800(file) {
   })
 }
 
+export function extendEvaluationLimitTo2000(file) {
+  return applyExtension(file, 1800, 2000, {
+    calls: 1765, inputTokens: 6619999, outputTokens: 1603106, settledMicroCny: 26064846,
+  })
+}
+
 function applyExtension(file, oldLimit, maxCalls, checkpoint) {
   const previous = { file, maxCalls: oldLimit, limitMicroCny: 30_000_000 }
   const lock = file + '.lock'

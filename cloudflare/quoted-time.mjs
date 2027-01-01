@@ -116,16 +116,35 @@ function missingMonth(points, evidence, line, ambiguities) {
     const local = clocks.length === 1 && cited(point, evidence, line, clocks[0][0])
     if (!own && (!local || line.indexOf(local.quote) < day.index)) continue
     if (!point.rawText.includes(day[0]) && !local) continue
-    if (point.normalizedValue && Number(String(point.normalizedValue).slice(8, 10)) !== Number(day[1])) continue
+    // A guessed day inconsistent with the heading is not a second date.
+    // Keep the literal heading and clock instead of letting that guess stand.
     const refs = local && local.id !== heading.id ? [local.id, heading.id] : [heading.id]
     Object.assign(point, { normalizedValue: null, precision: 'vague', isAllDay: false })
     askDate(point, refs, ambiguities, '原文只写了“' + day[0] + '”，请核对“' + point.rawText + '”对应的月份。', true)
   }
 }
 
-function laterDate(points, evidence, line, ambiguities, timezone) {
+function alignAgenda(points, evidence, line, ambiguities, timezone) {
   if (timezone !== 'Asia/Shanghai' || /时区|当地时间|夏令时|UTC|GMT|美东|东京时间|纽约时间|[?？]|可能|预计|暂定|约|或者|改为|更正|延至|取消|另行|另有|另外|另一|其他|分别为|不在|不再|并非|不是|不同日|非同日|非当日|如果|无需|不必|待定/iu.test(line)) return
   const dates = [...line.matchAll(dateToken)]
+  // For a list of independently dated deadlines, do not match by calendar
+  // order. A literal year, date and clock in a unique citation can correct a
+  // swapped ISO value without inferring any missing component.
+  if (dates.length > 1 && !/左右|前后|改期|变更|推迟|至|[~～—-]|原定|延期|或|跨天|到\d|另定/u.test(line)) {
+    for (const p of points) {
+      if (!p.type.endsWith('_deadline') || !p.selected || p.needsConfirmation || p.precision !== 'exact'
+          || p.timezone !== timezone || typeof p.normalizedValue !== 'string' || !p.normalizedValue.endsWith('+08:00')) continue
+      const date = dates.find(d => d[1] && d[4] && (d[0] === p.rawText || d[0] + '前' === p.rawText))
+      if (!date || line.split(date[0]).length !== 2 || !/^20\d\d$/u.test(date[1])
+          || Number(date[4]) > 23 || Number(date[5]) > 59) continue
+      const ref = cited(p, evidence, line, p.rawText)
+      if (!ref || [...ref.quote.matchAll(dateToken)].length !== 1) continue
+      const day = date[1] + '-' + date[2].padStart(2, '0') + '-' + date[3].padStart(2, '0')
+      if (Number.isFinite(Date.parse(day)) && new Date(day).toISOString().slice(0, 10) === day) {
+        p.normalizedValue = day + 'T' + date[4].padStart(2, '0') + ':' + date[5] + ':00+08:00'
+      }
+    }
+  }
   if (dates.length !== 1 || !dates[0][4] || (line.match(/\d+[日号月]/gu) || []).length !== 2) return
   const date = dates[0]
   const anchors = points.filter(p => p.type.endsWith('_deadline') && p.timezone === timezone && !p.needsConfirmation
@@ -145,9 +164,21 @@ function laterDate(points, evidence, line, ambiguities, timezone) {
     if (matches.length !== 1) continue
     const [phrase, hour, minute] = matches[0]
     const ref = cited(point, evidence, line, phrase)
-    if (!ref || line.split(phrase).length !== 2 || line.indexOf(phrase) > date.index
+    if (!ref || line.split(phrase).length !== 2
         || [...ref.quote.matchAll(clock)].length !== 1 || /左右|前后|大概|大约|推迟|待定|至|到[0-9]|[~～—-]/u.test(ref.quote)) continue
     const value = day + 'T' + hour.padStart(2, '0') + ':' + minute + ':00+08:00'
+    if (line.indexOf(phrase) > date.index) {
+      // A following “同日” points back to the one dated entry. Do not
+      // promote an unchecked item or confuse a shift into the next day.
+      if (!anchor.selected || /次晚|隔天|前日|第二日|次晨|翌晨|当晚|上午|下午|早上|晚上|中午|夜里|之前一天|延后|推迟|跨天|北京时间以外/u.test(line)
+          || /[一二三四五六七八九十]+[月日号]/u.test(line)
+          || !/^(?:同日|当日)\s*\d{1,2}[:：]\d\d前?$/u.test(point.rawText)
+          || !line.includes(point.rawText) || !ref.quote.includes(point.rawText)) continue
+      const ids = [...new Set([...point.evidenceIds, dateRef.id])]
+      if (ids.length > 20) continue
+      Object.assign(point, { normalizedValue: value, precision: 'exact', isAllDay: false, evidenceIds: ids })
+      continue
+    }
     Object.assign(point, { normalizedValue: value, precision: 'exact', isAllDay: false })
     askDate(point, [ref.id, dateRef.id], ambiguities, '请核对“' + phrase + '”是否与后文“' + date[0] + '”在同一天。', false)
   }
@@ -190,13 +221,54 @@ function beforeNextSession(point, tasks, evidence, source, ambiguities) {
     options: [], evidenceIds: [ref.id] })
 }
 
+// A venue still to be announced is not a second meeting. “Prepare now”
+// gives an action, not a personal deadline. Remove only isolated non-dates
+// with an exact, unambiguous quote and no other owner. Keep the source.
+function discardNonDates(points, tasks, events, evidence, source, ambiguities) {
+  for (const point of [...points]) {
+    if (point.precision !== 'vague' || point.normalizedValue !== null || !point.needsConfirmation
+        || point.selected || point.evidenceIds.length !== 1 || !point.rawText
+        || events.some(e => e.startTimePointTempId === point.tempId || e.endTimePointTempId === point.tempId)) continue
+    const [id] = point.evidenceIds
+    const quote = evidence.get(id)?.quote
+    if (!quote?.includes(point.rawText) || source.split(quote).length !== 2) continue
+    const { left, right } = surrounding(source, quote)
+    if (/[?？]|改为|延期|取消|无需|假如|如果|暂不|并非|未定时间/u.test(left + quote + right)) continue
+    const owners = tasks.filter(t => t.timePointTempIds.includes(point.tempId) || point.relatedTaskTempIds.includes(t.tempId))
+    if (point.type === 'event_start' && !owners.length && !point.relatedTaskTempIds.length
+        && !point.relatedMaterialTempIds.length && /^(?:具体|活动|会议)?(?:教室|地点|会场|场地)(?:另行通知|待通知|另行公布|待定)$/u.test(quote)
+        && (!left.trim() || /[，,]$/u.test(left.trim())) && !right.trim()
+        && ambiguities.some(a => a.evidenceIds.includes(id) && /地点|场地|教室|会场/u.test(a.field) && !/时间|日期/u.test(a.field))) {
+      points.splice(points.indexOf(point), 1)
+      continue
+    }
+    if (point.type !== 'task_deadline' || owners.length !== 1 || point.relatedTaskTempIds.length !== 1
+        || !/^(?:请|大家|请大家)?现在先(?:把|将)?[^，。！？；\s]{1,30}(?:准备好|整理好|备好)$/u.test(quote)
+        || !point.rawText.includes('现在') || /[年月日号点时分周天前后\d]|期限|截止|之内|以前|务必|必须/u.test(left + quote + right)) continue
+    const [task] = owners
+    if (task.tempId !== point.relatedTaskTempIds[0] || task.timePointTempIds.length !== 1
+        || task.inferenceLevel !== 'explicit' || !task.actionObject || !quote.includes(task.actionObject)
+        || !task.evidenceIds.includes(id) || !/^(?:准备|整理|备好)$/u.test(task.actionVerb)
+        || point.relatedMaterialTempIds.some(m => !task.materialTempIds.includes(m))) continue
+    points.splice(points.indexOf(point), 1)
+    task.timePointTempIds = []
+    for (const note of [...ambiguities]) {
+      if (note.evidenceIds.length === 1 && note.evidenceIds[0] === id && /^(?:准备|整理|任务)?截止时间$/u.test(note.field)
+          && note.message.includes(quote) && /未给出|未写明|没有明确/u.test(note.message)) {
+        ambiguities.splice(ambiguities.indexOf(note), 1)
+      }
+    }
+  }
+}
+
 export function guardQuotedTime({ points, conflicts, ambiguities, evidence, source, timezone, tasks, events }) {
+  if (!conflicts.length && tasks && events) discardNonDates(points, tasks, events, evidence, source, ambiguities)
   if (events?.length === 0 && tasks?.length && points.length === 1 && !conflicts.length) {
     beforeNextSession(points[0], tasks, evidence, source, ambiguities)
   }
   const line = source.trim()
   if (line && line.length <= 250 && !conflicts.length && !/[。！!\n]/u.test(line.replace(/[。！!]+$/u, '')) && !otherAnchor.test(line)) {
-    if (/\d月/u.test(line)) laterDate(points, evidence, line, ambiguities, timezone)
+    if (/\d月/u.test(line)) alignAgenda(points, evidence, line, ambiguities, timezone)
     else missingMonth(points, evidence, line, ambiguities)
   }
   for (const conflict of conflicts) {

@@ -333,3 +333,126 @@ export function guardMeetingDetails({ tasks, events, points, ambiguities, eviden
   guardVenue(events[0], ambiguities, evidence, source)
   guardHostStart(events[0], tasks, points, evidence, source)
 }
+
+const disputedDuty = /取消|改期|改为|更正|延期|推迟|暂停|暂缓|暂定|待定|另行|自愿|可选|可自行|可不|可以|建议|选择|愿意|有意|如果|如需|若|或|仅限|只限|通过后|入选|报名成功|已报名|报名后|示例|举例|参考|代为|老师|主办方|工作人员|负责|禁止|不|无需|无须|勿|未|免于|[?？]/u
+
+function citesDuty(item, phrase, evidence, source) {
+  return item.evidenceIds.some(id => {
+    const quote = evidence.get(id)?.quote
+    return quote?.includes(phrase) && source.includes(quote)
+  })
+}
+
+// "参加培训，请携带学生证" describes one occasion, not a task that must
+// finish before the card can be brought. Only resolve a literal event ID
+// backed by the same start, the same unique adjacent action and the object.
+function alignCarry({ tasks, events, points, materials, evidence, source }) {
+  if (events.length !== 1) return
+  const [event] = events
+  const start = points.find(p => p.tempId === event.startTimePointTempId)
+  if (!event.selected || event.inferenceLevel !== 'explicit' || !start?.selected
+      || start.type !== 'event_start' || !start.normalizedValue || start.needsConfirmation
+      || !['exact', 'date_only'].includes(start.precision) || !start.rawText
+      || !citesDuty(start, start.rawText, evidence, source)
+      || [...tasks, ...materials, ...points].some(row => row.tempId === event.tempId)) return
+  const anchor = ['参加', '出席'].map(verb => verb + event.title.replace(/^(参加|出席)/u, ''))
+    .find(text => source.split(text).length === 2 && citesDuty(event, text, evidence, source))
+  if (!anchor) return
+  const [before, after] = source.split(anchor)
+  if (!before.split(/[。；;！\n]/u).at(-1).includes(start.rawText)) return
+  const match = /^(?:[，,。](?:并|同时)?|并)(?:请|须|需|务必){0,2}(携带|出示|带上|自带)([\p{Script=Han}A-Za-z0-9]{2,24})(?=[。；;！\n]|$)/u.exec(after)
+  if (!match) return
+  const [, verb, object] = match
+  const phrase = verb + object
+  if (source.split(phrase).length !== 2 || /并|后再|然后|以及|由|时再/u.test(object)) return
+  const owners = tasks.filter(t => t.actionObject === object && t.actionVerb === verb)
+  const items = materials.filter(m => m.name === object)
+  if (owners.length !== 1 || items.length !== 1) return
+  const [task] = owners
+  const [material] = items
+  if (task.selected && task.inferenceLevel === 'explicit' && task.parentTempId === null
+      && task.dependencyTempIds.length === 1 && task.dependencyTempIds[0] === event.tempId
+      && task.timePointTempIds.length === 1 && task.timePointTempIds[0] === start.tempId
+      && start.relatedTaskTempIds.includes(task.tempId)
+      && task.materialTempIds.length === 1 && task.materialTempIds[0] === material.tempId
+      && material.required && material.selected && material.relatedTaskTempIds.includes(task.tempId)
+      && citesDuty(task, phrase, evidence, source) && citesDuty(material, object, evidence, source)) {
+    task.dependencyTempIds = []
+  }
+}
+
+// A combined model row can conceal a second explicit action. Keep the
+// quoted verbs, split material ownership and preserve the one shared due
+// date. A list of items to submit together is still one task.
+function separateCitedActions({ tasks, standalone, events, points, materials, evidence, source }) {
+  if (events.length || tasks.length >= 20 || standalone.length >= 20) return
+  for (const task of [...standalone]) {
+    if (tasks.length >= 20 || task.parentTempId || task.hierarchyType !== 'task'
+        || task.inferenceLevel !== 'explicit' || !task.selected || task.completionCriteria.length
+        || ![1, 2].includes(task.materialTempIds.length) || task.timePointTempIds.length > 1 || task.dependencyTempIds.length
+        || tasks.some(t => t.parentTempId === task.tempId || t.dependencyTempIds.includes(task.tempId))) continue
+    const linked = materials.filter(m => task.materialTempIds.includes(m.tempId) || m.relatedTaskTempIds.includes(task.tempId))
+    if (linked.length !== task.materialTempIds.length || linked.some(m => !m.required || !m.selected || !task.materialTempIds.includes(m.tempId)
+        || m.relatedTaskTempIds.length !== 1 || m.relatedTaskTempIds[0] !== task.tempId)) continue
+    // A required document may have been extracted with its own instruction
+    // but no owner. Only a unique, literal adjacent verb can claim it.
+    const orphan = linked.length === 1
+    if (orphan) {
+      const free = materials.filter(m => !m.relatedTaskTempIds.length && m.required && m.selected
+        && m.name !== linked[0].name && !tasks.some(t => t.materialTempIds.includes(m.tempId)))
+      if (free.length !== 1 || task.actionObject !== linked[0].name
+          || source.indexOf(free[0].name) <= source.indexOf(linked[0].name)) continue
+      linked.push(free[0])
+    }
+    if (linked.some(m => !/^[\p{Script=Han}A-Za-z0-9]{2,32}$/u.test(m.name)
+        || !citesDuty(m, m.name, evidence, source))) continue
+    const [left, right] = [...linked].sort((a, b) => source.indexOf(a.name) - source.indexOf(b.name))
+    if (left.tempId === right.tempId || linked.some(m => source.split(m.name).length !== 2
+        || tasks.some(t => t !== task && (t.title.includes(m.name) || t.materialTempIds.includes(m.tempId))))) continue
+    const first = task.actionVerb
+    if (!/^(填写|填报|签署|签字|打印|下载|撰写|准备|制作|上传|提交)$/u.test(first)) continue
+    const head = first + left.name
+    const index = source.indexOf(head)
+    if (index < 0 || !task.actionObject.includes(left.name) || (!orphan && !task.actionObject.includes(right.name))) continue
+    const end = source.indexOf(right.name) + right.name.length
+    const middle = source.slice(index + head.length, end - right.name.length)
+    const second = /^(?:[，,]?(?:并且|并|同时|并同时)|、)(上传|提交|签署|填写|打印|发送|递交|上交|携带|出示)$/u.exec(middle)?.[1]
+    if (!second || second === first || !/^(?:[。；;！\n]|$)/u.test(source.slice(end))) continue
+    if (orphan) {
+      if (!citesDuty(task, head, evidence, source) || !citesDuty(right, second + right.name, evidence, source)) continue
+    } else if (!citesDuty(task, source.slice(index, end), evidence, source)) continue
+    const lead = source.slice(0, index).split(/[。；;！\n]/u).at(-1)
+    const links = points.filter(p => p.relatedTaskTempIds.includes(task.tempId))
+    const [due] = links
+    if (orphan && points.some(p => p !== due && p.relatedMaterialTempIds.includes(right.tempId))) continue
+    if (links.length !== task.timePointTempIds.length || (due && (due.tempId !== task.timePointTempIds[0]
+        || !due.selected || due.needsConfirmation || due.relatedTaskTempIds.length !== 1
+        || !['submission_deadline', 'task_deadline'].includes(due.type) || !due.normalizedValue
+        || !due.rawText || !citesDuty(due, due.rawText, evidence, source)
+        || !lead.includes(due.rawText) || !lead.endsWith('前')))) continue
+    const prefix = due ? lead.slice(0, lead.indexOf(due.rawText)) : lead
+    if (!/^(?:请|同学们请|各位同学请|学生须|请大家|请同学们|须|务必)?(?:于|在)?$/u.test(prefix)
+        || (due && ![due.rawText, due.rawText + '前'].includes(lead.slice(prefix.length)))) continue
+    const tempId = 'duty-' + task.tempId.slice(0, 90)
+    if ([...tasks, ...points, ...materials].some(t => t.tempId === tempId) || evidence.has(tempId)) continue
+    const extra = { ...task, tempId, title: second + right.name, actionVerb: second, actionObject: right.name,
+      dependencyTempIds: [], completionCriteria: [],
+      timePointTempIds: [...task.timePointTempIds], evidenceIds: [...(orphan ? right : task).evidenceIds],
+      materialTempIds: [right.tempId], estimatedMinutes: null }
+    if (orphan) {
+      extra.description = extra.title
+      extra.confidence = Math.min(task.confidence, right.confidence)
+    }
+    Object.assign(task, { title: head, actionObject: left.name, materialTempIds: [left.tempId], estimatedMinutes: null })
+    right.relatedTaskTempIds = [tempId]
+    if (due) due.relatedTaskTempIds.push(tempId)
+    standalone.splice(standalone.indexOf(task) + 1, 0, extra)
+    tasks.push(extra)
+  }
+}
+
+export function alignCompoundDuties(context) {
+  if (disputedDuty.test(context.source)) return
+  alignCarry(context)
+  separateCitedActions(context)
+}

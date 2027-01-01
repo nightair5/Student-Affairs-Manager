@@ -1,5 +1,5 @@
 import { reviewProjectScope } from './project-scope.mjs'
-import { alignAttendance, guardMeetingDetails } from './attendance.mjs'
+import { alignAttendance, alignCompoundDuties, guardMeetingDetails } from './attendance.mjs'
 import { guardQuotedTime } from './quoted-time.mjs'
 import { refinePredicate, isFormFiling, isApplicationFiling, retainWorkingForm, suggestUnlinkedDelivery } from './action-predicate.mjs'
 import {
@@ -893,6 +893,8 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone 
     }
     const lists = [standaloneTasks, ...milestones.flatMap(m => [m.tasks, ...m.workPackages.map(w => w.tasks)])]
     if (!raw.conflicts?.length) {
+      if (canLink && !milestones.length) alignCompoundDuties({ tasks: survivingTasks, standalone: standaloneTasks,
+        events, points: timePoints, materials, evidence: evidenceById, source: trustedActionContent })
       for (const list of lists) splitObligations(list, materials, survivingTasks, evidenceById, trustedActionContent, timePoints, events)
     }
     alignActivities({ tasks: survivingTasks, standalone: standaloneTasks, events, points: timePoints,

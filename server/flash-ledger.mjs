@@ -8,6 +8,15 @@ const maxInput = 1_048_576
 const maxOutput = 6000
 const peak = (input, output) => input * 2 + output * 8
 const reserve = peak(maxInput, maxOutput)
+// Flash off-peak rates are half the uncached peak (pricing checked 2027-01-01).
+// Restrict the exception to the 2,000-call evaluation account, plain short
+// prompts, and the interior of the Beijing night window, well away from 09:00.
+// Receipts, including all past usage, continue to be charged at peak.
+const nightReserve = reserve / 2
+function evaluationNight() {
+  const hour = (new Date().getUTCHours() + 8) % 24
+  return hour >= 20 || hour < 6
+}
 const endpoint = 'https://api.deepseek.com/chat/completions'
 const count = n => Number.isSafeInteger(n) && n >= 0
 const blocked = () => Response.json({ code: 'MODEL_BUDGET_CLOSED' }, { status: 403 })
@@ -40,6 +49,8 @@ function persist(file, state) {
 
 export function createBoundedFlashFetch({ file, maxCalls, limitMicroCny, fetcher = fetch, initialize = false }) {
   if (!isAbsolute(file) || !count(maxCalls) || !count(limitMicroCny)) throw new Error('INVALID_LEDGER_CONFIG')
+  const evaluation = maxCalls === 2000 && limitMicroCny === 30_000_000
+  const nextReserve = () => evaluation && evaluationNight() ? nightReserve : reserve
   function read() {
     const st = lstatSync(file)
     if (!st.isFile() || (process.platform !== 'win32' && (st.mode & 0o077))) throw new Error('UNSAFE_LEDGER')
@@ -50,8 +61,8 @@ export function createBoundedFlashFetch({ file, maxCalls, limitMicroCny, fetcher
       || data.settledMicroCny !== peak(data.inputTokens, data.outputTokens)
       || !data.pending || typeof data.pending !== 'object' || Array.isArray(data.pending)
       || data.settledCalls + Object.keys(data.pending).length !== data.calls
-      || !Object.values(data.pending).every(v => v === reserve)
-      || data.settledMicroCny + Object.keys(data.pending).length * reserve > limitMicroCny) throw new Error('INVALID_LEDGER')
+      || !Object.values(data.pending).every(v => v === reserve || (evaluation && v === nightReserve))
+      || data.settledMicroCny + Object.values(data.pending).reduce((a, b) => a + b, 0) > limitMicroCny) throw new Error('INVALID_LEDGER')
     return data
   }
   function change(fn, first = false) {
@@ -69,24 +80,31 @@ export function createBoundedFlashFetch({ file, maxCalls, limitMicroCny, fetcher
     } finally { closeSync(fd); unlinkSync(lock) }
   }
   if (initialize) change(() => {}, true)
-  const summarize = (data) => {
+  const summarize = (data, needed = nextReserve()) => {
     const { calls, inputTokens, outputTokens, settledCalls, settledMicroCny } = data
-    const reservedMicroCny = Object.keys(data.pending).length * reserve
+    const reservedMicroCny = Object.values(data.pending).reduce((a, b) => a + b, 0)
     // A restart while a request was outstanding requires review. Never resend it.
     const paused = data.paused || reservedMicroCny > 0
     return { calls, inputTokens, outputTokens, settledCalls, settledMicroCny, reservedMicroCny, paused,
-      canDispatch: !paused && calls < maxCalls && settledMicroCny + reservedMicroCny + reserve <= limitMicroCny }
+      canDispatch: !paused && calls < maxCalls && settledMicroCny + reservedMicroCny + needed <= limitMicroCny }
   }
   return {
     summary: () => summarize(read()),
     async fetch(input, init) {
       if (!allowed(input, init)) return blocked()
+      const held = nextReserve()
+      if (held === nightReserve) {
+        if (typeof init.body !== 'string' || Buffer.byteLength(init.body, 'utf8') > 65_536) return blocked()
+        const body = JSON.parse(init.body)
+        if (body.messages.some(m => Object.keys(m).length !== 2)
+          || Object.keys(body.thinking).length !== 1 || Object.keys(body.response_format).length !== 1) return blocked()
+      }
       const id = randomUUID()
       try {
         const accepted = change(data => {
-          if (!summarize(data).canDispatch) return false
+          if (!summarize(data, held).canDispatch || held !== nextReserve()) return false
           data.calls++
-          data.pending[id] = reserve
+          data.pending[id] = held
           return true
         })
         if (!accepted) return blocked()
@@ -100,7 +118,7 @@ export function createBoundedFlashFetch({ file, maxCalls, limitMicroCny, fetcher
         if (!count(incoming) || !count(outgoing) || incoming > maxInput || outgoing > maxOutput
           || incoming + outgoing === 0) throw new Error('MISSING_RECEIPT')
         change(data => {
-          if (data.pending[id] !== reserve) throw new Error('UNKNOWN_RESERVATION')
+          if (data.pending[id] !== held || data.settledMicroCny + peak(incoming, outgoing) > limitMicroCny) throw new Error('UNKNOWN_RESERVATION')
           delete data.pending[id]
           data.settledCalls++
           data.inputTokens += incoming

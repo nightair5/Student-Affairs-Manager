@@ -262,8 +262,9 @@ test('the SWAS client only accepts preflight below both approved limits', async 
     Response.json({ ...preview, budget: { ...budget, calls, settledCalls: calls } }))
   assert.equal((await status(1299)).calls, 1299)
   for (const calls of [1300, 1301, 1599, 1600, 1601, 1799]) assert.equal((await status(calls)).calls, calls)
-  await assert.rejects(status(1800))
-  await assert.rejects(status(1801))
+  for (const calls of [1800, 1801, 1999]) assert.equal((await status(calls)).calls, calls)
+  await assert.rejects(status(2000))
+  await assert.rejects(status(2001))
   await assert.rejects(checkPreview(config, revision, async () => Response.json({
     ...preview, budget: { ...budget, inputTokens: 15_000_000, outputTokens: 0, settledMicroCny: 30_000_000 },
   })))

@@ -24,7 +24,9 @@ function eligibleEntries(result: RecognitionResult, text: string) {
   // An action and its date can be cited separately. A shared heading must not
   // transfer a warning anchored to one action onto every sibling in the notice.
   const owners = new Map<string, Set<string>>()
+  const actionRefs = new Set<string>()
   for (const entry of [...tasksOf(result), ...result.events]) {
+    for (const id of entry.evidenceIds) actionRefs.add(id)
     const times = 'actionVerb' in entry ? reviewTaskTimePoints(result, entry.tempId)
       : [points.get(entry.startTimePointTempId ?? ''), points.get(entry.endTimePointTempId ?? '')]
     const refs = [...entry.evidenceIds, ...times.flatMap(point => point?.evidenceIds ?? [])]
@@ -34,6 +36,19 @@ function eligibleEntries(result: RecognitionResult, text: string) {
       owners.set(id, entries)
     }
   }
+  // A shared generic title is context when the same warning also cites a
+  // distinct action. Keep headings naming a role, date or condition in scope.
+  const headings = new Set(result.evidence.filter(ref => ref.field === 'title'
+    && !invalid.has(ref.id) && (owners.get(ref.id)?.size ?? 0) > 1
+    && /^(?:活动|课程|比赛|会议|项目|申请|报名|讲座|赛事|工作|日程)?(?:通知|公告|安排|提醒)$/u
+      .test((ref.quotedText || ref.quote || '').trim())).map(ref => ref.id))
+  function scoped<T extends { evidenceIds: string[] }>(note: T): T {
+    if (!note.evidenceIds.some(id => headings.has(id))
+      || !note.evidenceIds.some(id => actionRefs.has(id) && !invalid.has(id) && owners.get(id)?.size === 1)) return note
+    return { ...note, evidenceIds: note.evidenceIds.filter(id => !headings.has(id)) }
+  }
+  const audience = { ...result, ambiguities: result.ambiguities.map(scoped) }
+  const scopedConflicts = conflicts.map(scoped)
   const unresolved = new Set<string>()
   for (const note of result.ambiguities) {
     if (!/提交要求|交付推断|暂定时间|时间含义|适用条件/u.test(note.field)) continue
@@ -45,7 +60,7 @@ function eligibleEntries(result: RecognitionResult, text: string) {
   }
   const supported = (entry: { tempId: string; evidenceIds: string[] }) =>
     !invalid.has(entry.tempId) && entry.evidenceIds.every(id => !invalid.has(id))
-    && !conflicts.some(issue => issue.entityTempIds.includes(entry.tempId)
+    && !scopedConflicts.some(issue => issue.entityTempIds.includes(entry.tempId)
       || (!issue.entityTempIds.length && (!issue.evidenceIds.length || issue.evidenceIds.some(id => entry.evidenceIds.includes(id)))))
 
   function clearTime(point?: TimePointSuggestionV2) {
@@ -58,15 +73,36 @@ function eligibleEntries(result: RecognitionResult, text: string) {
 
   function explicit(entry: EventSuggestion | TaskSuggestionV2) {
     return entry.inferenceLevel === 'explicit' && entry.selected !== false && entry.confidence >= minimumConfidence
-      && !!entry.title.trim() && supported(entry) && !reviewAudience(result, entry.evidenceIds)
+      && !!entry.title.trim() && supported(entry) && !reviewAudience(audience, entry.evidenceIds)
       && !unresolved.has(entry.tempId)
+  }
+
+  // An unchecked, undated publication of results can have a reverse link
+  // to a submission with its own due date. Require separate source sentences
+  // and a self-contained instruction, never a result-relative deadline.
+  function separateAnnouncement(task: TaskSuggestionV2, point: TimePointSuggestionV2, due?: TimePointSuggestionV2) {
+    if (!due || !due.rawText.trim() || !task.timePointTempIds.includes(due.tempId)
+      || point.type !== 'result_announcement' || point.selected !== false || !point.needsConfirmation
+      || point.normalizedValue || !supported(point) || task.timePointTempIds.includes(point.tempId)
+      || point.evidenceIds.some(id => task.evidenceIds.includes(id) || due.evidenceIds.includes(id))) return false
+    const sentences = text.split(/[。；;！？\n]+/u).map(line => line.trim()).filter(Boolean)
+    const instruction = sentences.filter(line => line.includes(task.actionVerb) && line.includes(task.actionObject))
+    if (instruction.length !== 1 || !instruction[0].includes(due.rawText)
+      || /(?:公布|公示|发布|确认|通知|结果|名单|入围|录取|通过|获选|中签|收到|如果|若|之后|以后)/u.test(instruction[0])) return false
+    return result.evidence.some(ref => {
+      const quote = (ref.quotedText || ref.quote || '').replace(/[。；;！\n]+$/u, '').trim()
+      return point.evidenceIds.includes(ref.id) && sentences.includes(quote)
+        && /(?:结果|名单).{0,12}(?:公布|发布|公示)$/u.test(quote)
+    })
   }
 
   return {
     task(task: TaskSuggestionV2, validEndpoints: ReadonlySet<string>) {
       if (!explicit(task) || !task.actionVerb.trim() || !task.actionObject.trim()) return false
       const dates = reviewTaskTimePoints(result, task.tempId)
-      if (!dates.every(clearTime) || dates.filter(isDeadline).length > 1) return false
+      const deadlines = dates.filter(isDeadline)
+      if (deadlines.length > 1 || !dates.every(point => clearTime(point)
+        || separateAnnouncement(task, point, deadlines[0]))) return false
       if (task.timePointTempIds.some(id => {
         const point = points.get(id)
         if (point?.type === 'event_start' || point?.type === 'event_end') {
