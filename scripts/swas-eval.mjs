@@ -129,7 +129,7 @@ export async function checkPreview(config, revision, fetcher) {
 function settled(state) {
   return state?.paused === false && state.canDispatch === true && state.reservedMicroCny === 0
     && [state.calls, state.settledCalls, state.inputTokens, state.outputTokens, state.settledMicroCny].every(n => Number.isSafeInteger(n) && n >= 0)
-    && state.settledCalls === state.calls && state.calls < 1200 && state.settledMicroCny < 30_000_000
+    && state.settledCalls === state.calls && state.calls < 1300 && state.settledMicroCny < 30_000_000
     && state.settledMicroCny === state.inputTokens * 2 + state.outputTokens * 8
 }
 

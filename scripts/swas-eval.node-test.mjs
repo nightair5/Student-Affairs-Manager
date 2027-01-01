@@ -256,3 +256,14 @@ test('per-request claims prevent accidental replays and resume rejects changed c
   await writeFile(file, '{')
   await assert.rejects(resume(), /Unreadable/)
 })
+
+test('the SWAS client only accepts preflight below both approved limits', async () => {
+  const status = calls => checkPreview(config, revision, async () =>
+    Response.json({ ...preview, budget: { ...budget, calls, settledCalls: calls } }))
+  assert.equal((await status(1299)).calls, 1299)
+  await assert.rejects(status(1300))
+  await assert.rejects(status(1301))
+  await assert.rejects(checkPreview(config, revision, async () => Response.json({
+    ...preview, budget: { ...budget, inputTokens: 15_000_000, outputTokens: 0, settledMicroCny: 30_000_000 },
+  })))
+})

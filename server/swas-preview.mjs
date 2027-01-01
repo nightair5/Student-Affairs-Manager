@@ -56,11 +56,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const { SAM_EVAL_LEDGER: file, SAM_EVAL_REVISION: revision, SAM_EVAL_PORT: rawPort } = process.env
   if (!file || !/^\/var\/lib\/sa-e2-acceptance-[a-z0-9-]+\/ledger\.json$/u.test(file)) throw new Error('PREVIEW_LEDGER_REQUIRED')
   const port = Number(rawPort)
-  const budget = createBoundedFlashFetch({ file, maxCalls: 1200, limitMicroCny: 30_000_000, initialize: process.argv[2] === 'init' })
+  if (process.argv[2] === 'extend-1300') {
+    const { extendEvaluationLimit } = await import('./extend-evaluation.mjs')
+    extendEvaluationLimit(file)
+  }
+  const budget = createBoundedFlashFetch({ file, maxCalls: 1300, limitMicroCny: 30_000_000, initialize: process.argv[2] === 'init' })
   if (process.argv[2] === 'serve') {
     budget.summary()
     makePreview({ apiKey: process.env.DEEPSEEK_API_KEY, revision, port, budget }).listen(port, '127.0.0.1')
-  } else if (['init', 'summary'].includes(process.argv[2])) {
+  } else if (['init', 'summary', 'extend-1300'].includes(process.argv[2])) {
     console.log(JSON.stringify(budget.summary()))
   } else throw new Error('EXPECTED_INIT_SERVE_OR_SUMMARY')
 }

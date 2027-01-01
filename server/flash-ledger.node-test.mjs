@@ -1,3 +1,4 @@
+import { extendEvaluationLimit } from './extend-evaluation.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -60,4 +61,33 @@ test('concurrent reservations cannot cross the hard cap', async t => {
   const results = await Promise.all([adapter.fetch(url, init), adapter.fetch(url, init)])
   assert.deepEqual(results.map(r => r.status), [200, 403])
   assert.equal(adapter.summary().settledCalls, 1)
+})
+
+test('the authorized one-time extension preserves the old account and rejects extra calls', async t => {
+  const { options } = setup(t, { maxCalls: 1200 })
+  const snapshot = { ...JSON.parse(readFileSync(options.file)), calls: 965, settledCalls: 965,
+    inputTokens: 3432908, outputTokens: 888225, settledMicroCny: 13971616 }
+  const save = value => writeFileSync(options.file, JSON.stringify(value))
+  for (const delta of [{ calls: 964, settledCalls: 964 }, { paused: true }, { limitMicroCny: 31_000_000 },
+    { calls: 966, pending: { unresolved: 2_145_152 } }]) {
+    save({ ...snapshot, ...delta })
+    assert.throws(() => extendEvaluationLimit(options.file))
+    assert.deepEqual(JSON.parse(readFileSync(options.file)), { ...snapshot, ...delta })
+  }
+  save(snapshot)
+  writeFileSync(options.file + '.lock', '')
+  assert.throws(() => extendEvaluationLimit(options.file))
+  rmSync(options.file + '.lock')
+  assert.equal(extendEvaluationLimit(options.file).calls, 965)
+  assert.deepEqual(JSON.parse(readFileSync(options.file + '.before-1300')), snapshot)
+  const extended = { ...snapshot, maxCalls: 1300 }
+  assert.deepEqual(JSON.parse(readFileSync(options.file)), extended)
+  assert.throws(() => extendEvaluationLimit(options.file))
+  assert.throws(() => createBoundedFlashFetch(options).summary())
+  save({ ...extended, calls: 1299, settledCalls: 1299 })
+  const budget = createBoundedFlashFetch({ ...options, maxCalls: 1300 })
+  assert.equal((await budget.fetch(url, init)).status, 200)
+  assert.equal((await budget.fetch(url, init)).status, 403)
+  assert.equal(budget.summary().calls, 1300)
+  assert.equal(budget.summary().settledMicroCny, snapshot.settledMicroCny + 160)
 })
