@@ -614,6 +614,39 @@ function channelOrNull(value) {
   return /^(?:上传|上交|提交|交付|发送|报送|递交|交|提供|填写|未说明|未指定|未提及|不详|未知|待定)$/u.test(name) ? null : name || null
 }
 
+// If the source itself names a reviewer and an explicit document preparation
+// instruction, keep their dates separate even when the model omitted evidence.
+// Only a closed two-sentence notice is eligible. Do not accept generated text
+// as a quote, a deadline, or a commitment to attend.
+function pendingDocumentReview(raw, source, evidence, last, object) {
+  const parts = source.trim().replace(/[。！!]$/u, '').split(/[。；;！!\n]/u)
+  if (parts.length !== 2 || parts[1].trim() !== last || raw.timePoints?.length || raw.events?.length
+      || raw.materials?.length || raw.standaloneTasks?.length || raw.tasks?.length
+      || raw.ambiguities?.length || raw.ignoredContent?.length || evidence.length > 118) return
+  const statement = parts[0].trim()
+  const review = /^(导师|老师|学院|专家组|评委会)(?:说|将|拟)?(近期|近日|这几天)(?:会|将|统一|集中)?(复核|审核|评审|核查)([\p{Script=Han}A-Za-z0-9]{2,30})[，,](?:具体)?(?:哪天|日期|时间)(?:待通知|另行通知|等群里通知|尚未确定)$/u.exec(statement)
+  if (!review || review[4] !== object || /不|未|无|检查后|作废|代替|否决|忽略|保密/u.test(object)) return
+  const ids = ['prep-action', 'prep-document', 'review-start', 'host-review', 'review-date', 'prep-wording', 'review-wording']
+  if (evidence.some(e => ids.includes(e.id)) || new Set(evidence.map(e => e.id)).size !== evidence.length) return
+  const quote = (id, phrase, field) => {
+    const prior = evidence.find(e => e.quote === phrase)
+    if (prior) return prior.id
+    evidence.push({ id, quote: phrase, quotedText: phrase, field, sourceId: 'pending-source', extractionMethod: 'ai', confidence: 0.8 })
+    return id
+  }
+  const action = quote('prep-wording', last, 'requirement')
+  const reviewId = quote('review-wording', statement, 'event')
+  const event = { evidenceIds: [reviewId], selected: false, confidence: 0.7 }
+  return { action, schedule: {
+    timePoints: [{ ...event, tempId: 'review-start', type: 'event_start', rawText: review[2], normalizedValue: null,
+      needsConfirmation: true, precision: 'vague', relatedTaskTempIds: [], relatedMaterialTempIds: [] }],
+    events: [{ ...event, tempId: 'host-review', title: review[1] + review[3] + object,
+      inferenceLevel: 'strong_inference', description: statement, startTimePointTempId: 'review-start' }],
+    ambiguities: [{ id: 'review-date', field: '复核或评审日期', message: '具体日期还没确定，请等通知后核对。',
+      evidenceIds: [reviewId], options: [] }],
+  } }
+}
+
 // A contradictory "information only" flag can erase an explicit preparation
 // instruction. Require an independently quoted final sentence, the same words
 // in the action reason and a concrete document. Do not infer a deadline from
@@ -631,9 +664,10 @@ function citedPreparation(raw, source, evidence, summary) {
   if (!object || !/(?:说明|报告|表格|计划书|申请表|证明|清单|提纲|初稿|记录|材料|文件)$/u.test(object)
       || /或者|以及|同时|并|再|与|和|提交|上交|交给|上传|领取|转告|老师|导师|由|代为|[年月日号点时]前/u.test(object)
       || !summary.actionReason.includes(last) || source.split(last).length !== 2) return
+  const review = pendingDocumentReview(raw, source, evidence, last, object)
   const refs = evidence.filter(e => e.quote.replace(/[。！!]$/u, '') === last)
-  if (refs.length !== 1 || (new Set(evidence.map(e => e.id))).size !== evidence.length) return
-  const action = refs[0].id
+  if (!review && (refs.length !== 1 || (new Set(evidence.map(e => e.id))).size !== evidence.length)) return
+  const action = review?.action ?? refs[0].id
   const tasks = raw.standaloneTasks || raw.tasks || []
   const materials = raw.materials || []
   if (!Array.isArray(tasks) || !Array.isArray(materials) || tasks.length > 1 || materials.length > 1) return
@@ -651,6 +685,7 @@ function citedPreparation(raw, source, evidence, summary) {
   const link = { evidenceIds: [action], selected: false, confidence: 0.7 }
   return {
     sourceSummary: { ...summary, notificationType: 'uncertain' },
+    ...review?.schedule,
     standaloneTasks: [{ ...link, tempId: 'prep-action', title: '准备' + object, actionVerb: '准备', actionObject: object,
       description: last, inferenceLevel: 'strong_inference', materialTempIds: ['prep-document'] }],
     materials: [{ ...link, tempId: 'prep-document', name: object, required: true, relatedTaskTempIds: ['prep-action'] }],
@@ -905,6 +940,11 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone 
       milestone.tasks = milestone.tasks.map(normalizeTaskReferences)
       milestone.workPackages.forEach((workPackage) => { workPackage.tasks = workPackage.tasks.map(normalizeTaskReferences) })
     })
+    // A missing attachment ID may have prevented the earlier ownership check.
+    // Retry only the local link check after the invalid references are removed.
+    if (canLink && !workingForm && !raw.conflicts?.length && materials.length < 40) {
+      retainWorkingForm({ ...context, tasks: allTasks(), materials })
+    }
   }
   // A short heading can carry the only mention of the object in a notice.
   // Keep the original excerpt too. Require a unique heading, a cited action in

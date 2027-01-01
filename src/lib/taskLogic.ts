@@ -131,7 +131,7 @@ export function calculateTaskPriority(
     score += 8
     reasons.push('已经开始，优先收尾')
   }
-  if (task.priority === '高') reasons.push('你设为高优先级')
+  if (task.priority === '高') reasons.push('当前为高优先级')
   if (typeof task.manualPriority === 'number' && Number.isFinite(task.manualPriority)) {
     score += Math.max(-100, Math.min(100, task.manualPriority))
     reasons.push('包含你的手动排序调整')

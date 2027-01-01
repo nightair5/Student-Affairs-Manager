@@ -20,6 +20,14 @@ describe('deadline precision on today and task cards', () => {
     ...demoTasks[0], deadline, status: '待开始', riskFlags: [], dependencies: [], materials: [],
   })
 
+  it('reports high priority without attributing a suggested value to the user', () => {
+    const item: Task = { ...task('2026-03-08'), priority: '高', manualPriority: undefined }
+    const reasons = calculateTaskPriority(item, [item], new Date(2026, 1, 2)).reasons
+    expect(reasons).toContain('当前为高优先级')
+    expect(reasons).not.toContain('你设为高优先级')
+    expect(reasons).not.toContain('包含你的手动排序调整')
+  })
+
   it('only considers an untimed date overdue after its local calendar day', () => {
     const item = task('2026-03-08')
     for (const now of [new Date(2026, 2, 8, 0, 1), new Date(2026, 2, 8, 23, 59)]) {

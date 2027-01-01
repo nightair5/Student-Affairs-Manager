@@ -197,6 +197,9 @@ test('retain a working form without assuming what the signature certifies or los
   assert.deepEqual(form.relatedTaskTempIds, [first.tempId])
   assert.deepEqual(result.standaloneTasks[1].materialTempIds, [])
   assert.deepEqual(normalizeRecognitionResult(result, src, ref).materials, result.materials)
+  const orphan = check('', { standaloneTasks: [{ ...first, materialTempIds: ['missing'] }, last] })
+  assert.deepEqual(orphan.materials, result.materials)
+  assert.deepEqual(orphan.standaloneTasks[0].materialTempIds, [form.tempId])
   assert.equal(check('该表仅供参考。').materials.length, 0)
   assert.equal(check('', { standaloneTasks: [first] }).materials.length, 0)
   assert.equal(check('', { standaloneTasks: [first, last, { ...first, tempId: 'dup', actionObject: '其他审批单' }] }).materials.length, 0)
@@ -408,4 +411,37 @@ test('a quoted document preparation can survive a contradictory information-only
   for (const bad of [{ evidence: [] }, { sourceSummary: { ...base.sourceSummary, requiresAction: false } },
     { sourceSummary: { ...base.sourceSummary, actionReason: '无需办理' } }, { evidence: [evidence('e', '实习提纲')] },
     { standaloneTasks: [task('提交', '实习提纲')] }]) assert.deepEqual(parse({ ...base, ...bad }).standaloneTasks, [])
+})
+
+test('a pending reviewer schedule and a direct preparation instruction have separate verbatim sources', () => {
+  const article = '学院近日将审核实习报告，具体日期待通知'
+  const ask = '请同学们先准备好实习报告'
+  const source = article + '；' + ask + '。'
+  const raw = {
+    schemaVersion: '2.0', projectMatch: { decision: 'standalone_task' },
+    sourceSummary: { notificationType: 'information_only', requiresAction: true, actionReason: '明确写有' + ask },
+  }
+  const result = normalizeRecognitionResult(raw, source, ref)
+  for (const current of [result, normalizeRecognitionResult(result, source, ref)]) {
+    assert.deepEqual(current.evidence.map(e => e.quote), [ask, article])
+    assert.ok(current.evidence.every(e => source.includes(e.quote)))
+    assert.deepEqual(current.standaloneTasks.map(t => t.title), ['准备实习报告'])
+    assert.equal(current.standaloneTasks[0].selected, false)
+    assert.deepEqual(current.standaloneTasks[0].timePointTempIds, [])
+    assert.equal(current.materials[0].name, '实习报告')
+    assert.equal(current.materials[0].selected, false)
+    assert.equal(current.timePoints[0].normalizedValue, null)
+    assert.equal(current.timePoints[0].needsConfirmation, true)
+    assert.equal(current.events[0].selected, false)
+    assert.equal(current.events[0].startTimePointTempId, current.timePoints[0].tempId)
+    assert.equal(current.ambiguities.length, 1)
+    assert.ok(!validateRecognitionQuality(current, source).issues.some(i => i.severity === 'error'))
+  }
+  for (const wrong of [article.replace('报告', '提纲'), article.replace('审核', '不审核'), '取消' + article,
+    article.replace('近日', '明天'), article + '，仅供参考']) {
+    const response = normalizeRecognitionResult(raw, wrong + '；' + ask + '。', ref)
+    assert.deepEqual(response.events, [])
+    assert.deepEqual(response.standaloneTasks, [])
+  }
+  assert.deepEqual(normalizeRecognitionResult({ ...raw, evidence: [evidence('review-start', article)] }, source, ref).events, [])
 })
