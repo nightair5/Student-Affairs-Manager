@@ -87,7 +87,7 @@ export function Sidebar({
 
       <div className="sidebar-note">
         <span className="status-dot" />
-        <div><strong>已在此设备自动保存</strong><p>同一浏览器与站点地址下可恢复；识别结果确认后才入库。</p></div>
+        <div><strong>已在此设备自动保存</strong><p>整理后可在本机查看，换设备不会自动同步。</p></div>
       </div>
     </aside>
 

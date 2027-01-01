@@ -1,0 +1,133 @@
+import type { WorkspaceV8 } from '../domain/v2/types'
+import { isDateOnly, isValidTimeZone, parseBusinessDateTime } from '../lib/timeSemantics'
+import type { Event, ExtractionDraft, RecognitionFeedbackRecord } from '../types'
+import { pendingEvents } from './eventDisposition'
+import { validateRecognitionQuality } from './qualityValidator'
+import { reviewAudience } from './reviewAudience'
+import { buildReviewPlan, reviewPlanInput } from './reviewCommit'
+import { isDeadline, reviewTaskTimePoints, tasksOf } from './reviewFacts'
+import { reviewSelection } from './reviewSelection'
+import type { EventSuggestion, RecognitionResult, TaskSuggestionV2, TimePointSuggestionV2 } from './types'
+
+type DirectResult = { plan: ReturnType<typeof buildReviewPlan> | null; remaining: number; reason: string }
+
+// Match the existing low-confidence boundary in the review screen.
+const minimumConfidence = 0.55
+
+// Validate the source version, never a title or a shortened source preview.
+// A broken citation or a disputed deadline affects only its own dependants.
+function eligibleEntries(result: RecognitionResult, text: string) {
+  const invalid = new Set(validateRecognitionQuality(result, text).issues
+    .filter(issue => issue.severity === 'error').map(issue => issue.entityId))
+  const conflicts = result.conflicts.filter(issue => issue.requiresDecision && issue.type !== 'project_match')
+  const points = new Map(result.timePoints.map(point => [point.tempId, point]))
+  const supported = (entry: { tempId: string; evidenceIds: string[] }) =>
+    !invalid.has(entry.tempId) && entry.evidenceIds.every(id => !invalid.has(id))
+    && !conflicts.some(issue => issue.entityTempIds.includes(entry.tempId)
+      || (!issue.entityTempIds.length && (!issue.evidenceIds.length || issue.evidenceIds.some(id => entry.evidenceIds.includes(id)))))
+
+  function clearTime(point?: TimePointSuggestionV2) {
+    if (!point?.normalizedValue || point.selected === false || point.needsConfirmation
+      || !supported(point) || point.confidence < minimumConfidence) return false
+    if (point.precision === 'date_only') return point.isAllDay && isDateOnly(point.normalizedValue)
+    return point.precision === 'exact' && !point.isAllDay && isDateOnly(point.normalizedValue.slice(0, 10))
+      && isValidTimeZone(point.timezone) && !!parseBusinessDateTime(point.normalizedValue, point.timezone)
+  }
+
+  function explicit(entry: EventSuggestion | TaskSuggestionV2) {
+    return entry.inferenceLevel === 'explicit' && entry.selected !== false && entry.confidence >= minimumConfidence
+      && !!entry.title.trim() && supported(entry) && !reviewAudience(result, entry.evidenceIds)
+      && !result.ambiguities.some(note => /提交要求|交付推断|暂定时间|时间含义|适用条件/u.test(note.field)
+        && note.evidenceIds.includes(entry.evidenceIds[0]))
+  }
+
+  return {
+    task(task: TaskSuggestionV2) {
+      if (!explicit(task) || !task.actionVerb.trim() || !task.actionObject.trim()) return false
+      const dates = reviewTaskTimePoints(result, task.tempId)
+      if (!dates.every(clearTime) || dates.filter(isDeadline).length > 1) return false
+      if (task.timePointTempIds.some(id => {
+        const point = points.get(id)
+        return !point || (isDeadline(point) && !dates.includes(point))
+      })) return false
+      return result.materials.every(material => material.selected === false
+        || !material.relatedTaskTempIds.includes(task.tempId) || supported(material))
+    },
+    event(event: EventSuggestion) {
+      return explicit(event) && !!event.startTimePointTempId && clearTime(points.get(event.startTimePointTempId))
+        && (!event.endTimePointTempId || clearTime(points.get(event.endTimePointTempId)))
+    },
+  }
+}
+
+// Only the explicit "整理并加入" action for a fresh capture calls this function.
+// The original draft and its unticked items remain available for optional editing.
+export function directSchedulePlan(
+  canonical: WorkspaceV8, draft: ExtractionDraft, events: Event[], feedback: RecognitionFeedbackRecord[],
+): DirectResult {
+  const available = pendingEvents(draft, events, feedback)
+  const pending = draft.items.filter(item => item.status === '待确认')
+  const total = pending.length + available.length
+  const stop = (reason: string): DirectResult => ({ plan: null, remaining: total, reason })
+  const record = canonical.extractionDrafts.find(item => item.id === draft.id)
+  const run = canonical.recognitionRuns.find(item => item.id === record?.recognitionRunId)
+  const source = canonical.sources.find(item => item.id === draft.sourceId)
+  const version = canonical.sourceVersions.find(item => item.id === run?.sourceVersionId)
+  if (!record?.result || record.status !== 'needs_review' || record.commitOperationIds.length
+    || run?.status !== 'succeeded' || source?.status !== 'needs_review' || record.legacyData?.directScheduleUndoneAt
+    || record.acceptedEntityTempIds.length || record.rejectedEntityTempIds.length
+    || !version?.rawText || version.sourceId !== draft.sourceId || version.id !== source.currentVersionId
+    || draft.updatedAt !== record.updatedAt || draft.status !== '待确认') {
+    return stop('这份通知已有变化，保留原有安排。')
+  }
+  if (!total) return stop('原文已保存，未识别到明确的待办或活动。')
+
+  const result = record.result
+  const eligible = eligibleEntries(result, version.rawText)
+  // Preserve endpoint ordering and all other batch review checks. A bad end
+  // time must not prevent an unrelated event from going onto the calendar.
+  const validEvents = new Set(reviewSelection(result, []).eventTempIds)
+  const selectedEvents = result.events.filter(event => validEvents.has(event.tempId)
+    && available.some(item => item.tempId === event.tempId) && eligible.event(event))
+  const review = { ...draft, recognitionResult: { ...result, events: selectedEvents } }
+  const accepted = new Set<string>()
+  const select = (id?: string) => reviewPlanInput({
+    ...review, items: pending.filter(item => item.suggestion.id === id || accepted.has(item.suggestion.id)),
+  }, events, undefined, feedback)
+  // Resolve parents and prerequisites first. Missing links, cycles and
+  // unresolved material choices stay in the draft without blocking siblings.
+  const candidates = tasksOf(result).filter(task => eligible.task(task)
+    && pending.some(item => item.selected !== false && item.suggestion.id === task.tempId))
+  let changed
+  do {
+    changed = false
+    for (const task of candidates) {
+      if (accepted.has(task.tempId) || (task.parentTempId && !accepted.has(task.parentTempId))
+        || task.dependencyTempIds.some(id => !accepted.has(id))) continue
+      if (!select(task.tempId).selection) continue
+      accepted.add(task.tempId)
+      changed = true
+    }
+  } while (changed && accepted.size < candidates.length)
+
+  const { selection } = select()
+  if (!selection || !(selection.taskTempIds.length || selection.eventTempIds.length)) {
+    return stop('原文已保存，尚未确定的事项留在草稿中。')
+  }
+  // An existing or ambiguous project match is never permission to merge.
+  const isolated = result.projectMatch.decision === 'existing_project' ? {
+    ...canonical, extractionDrafts: canonical.extractionDrafts.map(item => item === record
+      ? { ...item, result: { ...result, projectMatch: { ...result.projectMatch, decision: 'standalone_task' as const, matchedProjectId: null } } }
+      : item),
+  } : canonical
+  // Only typed entries have user-provided next actions and categories. Never
+  // promote display defaults from the legacy form into the factual graph.
+  if (run.provider !== 'manual') selection.taskOverrides = {}
+  try {
+    const plan = buildReviewPlan(isolated, draft.id, selection)
+    const remaining = total - plan.create.tasks.length - plan.create.events.length
+    return { plan, remaining, reason: remaining ? '其余事项留在草稿中，可随时补充。' : '' }
+  } catch {
+    return stop('事项之间的关联需要核对，原文和草稿已保存。')
+  }
+}

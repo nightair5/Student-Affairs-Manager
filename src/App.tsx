@@ -30,7 +30,9 @@ import { clearReviewDependency } from './recognition/reviewDependencies'
 import { buildManualEntry } from './recognition/manualEntry'
 import { buildLocalRecognition } from './recognition/pipeline'
 import { planIntakeRecognition } from './lib/intakeRecognition'
-import { markOnboardingComplete, shouldShowOnboarding } from './lib/onboarding'
+import { markOnboardingComplete } from './lib/onboarding'
+import { commitDirectSchedule, directScheduleBatches, undoDirectSchedule, type DirectScheduleBatch } from './domain/v2/directScheduleUndo'
+import { ScheduleResults } from './components/ScheduleResults'
 import { CapturePersistenceService } from './domain/v2/capture'
 import { CanonicalWorkspaceRepository } from './domain/v2/repository'
 import { createReviewCommitLoader } from './recognition/reviewCommitLoader'
@@ -69,6 +71,7 @@ async function loadReviewWorkspace() {
   return {
     ...view,
     ...confirmedContext(persisted),
+    scheduleBatches: persisted ? directScheduleBatches(persisted) : [],
     requirementsByMaterial: confirmedMaterialRequirements(persisted),
     channelsByMaterial: new Map(persisted?.materials.flatMap(material =>
       material.submissionChannel ? [[material.id, material.submissionChannel] as const] : [])),
@@ -110,6 +113,10 @@ export function WorkspaceOpening({ state }: { state: OpeningState }) {
 function App() {
   const [persistence] = useState(() => createReviewPersistence(canonicalWorkspaceRepository, view => workspaceRepository.save(view)))
   const [currentPage, setCurrentPage] = useState<PageId>('today')
+  const [scheduleBatches, setScheduleBatches] = useState<DirectScheduleBatch[]>([])
+  const [receipt, setReceipt] = useState<{ draftId: string; message: string } | null>(null)
+  const [calendarDay, setCalendarDay] = useState<string>()
+  const [organizing, setOrganizing] = useState(false)
   const [venueChecks, setVenueChecks] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [eventNotes, setEventNotes] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [stageLabels, setStageLabels] = useState<ReadonlyMap<string, string>>(() => new Map())
@@ -163,8 +170,9 @@ function App() {
   const persistEdits = useCallback(() => persistence.save(workspace, { tasks, sources, drafts, projects }),
     [drafts, persistence, projects, sources, tasks, workspace])
 
-  const applyWorkspaceView = useCallback((saved: WorkspaceData & { venueChecks?: ReadonlyMap<string, string>; eventNotes?: ReadonlyMap<string, string>; stageLabels?: ReadonlyMap<string, string>; channelsByMaterial?: ReadonlyMap<string, string>; requirementsByMaterial?: ReadonlyMap<string, MaterialRequirements> }) => {
+  const applyWorkspaceView = useCallback((saved: WorkspaceData & { scheduleBatches?: DirectScheduleBatch[]; venueChecks?: ReadonlyMap<string, string>; eventNotes?: ReadonlyMap<string, string>; stageLabels?: ReadonlyMap<string, string>; channelsByMaterial?: ReadonlyMap<string, string>; requirementsByMaterial?: ReadonlyMap<string, MaterialRequirements> }) => {
     persistence.loaded(saved)
+    setScheduleBatches(saved.scheduleBatches ?? [])
     setVenueChecks(saved.venueChecks ?? new Map())
     setEventNotes(saved.eventNotes ?? new Map())
     setStageLabels(saved.stageLabels ?? new Map())
@@ -199,7 +207,6 @@ function App() {
       .then(saved => {
         if (!active || !saved) return
         applyWorkspaceView(saved)
-        setGuideOpen(shouldShowOnboarding())
         setOpening('ready')
       })
       .catch((error: unknown) => {
@@ -217,7 +224,7 @@ function App() {
     if (!workspaceReady) return
     const openIntake = (event: KeyboardEvent) => {
       if (
-        event.key.toLowerCase() === 'n' &&
+        !submitting.current && event.key.toLowerCase() === 'n' &&
         !event.ctrlKey &&
         !event.metaKey &&
         !event.altKey &&
@@ -334,7 +341,68 @@ function App() {
     setNotice({ text: message })
   }
 
-  const handleIntakeInput = async (input: IntakeInput) => {
+  const finishCapture = async (draftId: string, reviewOnly: boolean, message: string) => {
+    const captured = await loadReviewWorkspace()
+    const draft = captured?.drafts.find(row => row.id === draftId)
+    if (!captured || !draft) throw new Error('CAPTURE_READBACK_FAILED')
+    if (reviewOnly) {
+      applyWorkspaceView(captured)
+      openDraftReview(draftId, message || '已保存原文，可以按需调整。')
+      return
+    }
+    // Only the explicit one-click action for this new capture grants permission.
+    // Never process older drafts on load, navigation, retry or autosave.
+    let note = message
+    try {
+      const [{ directSchedulePlan }, snapshot] = await Promise.all([
+        import('./recognition/directSchedulePlan'), canonicalWorkspaceRepository.load(),
+      ])
+      if (!snapshot) throw new Error('WORKSPACE_V8_NOT_INITIALIZED')
+      const { plan, reason } = directSchedulePlan(snapshot, draft, captured.events, captured.recognitionFeedback)
+      if (plan) {
+        await commitDirectSchedule(canonicalWorkspaceRepository, plan, snapshot)
+        const previous = new Set(captured.tasks.filter(t => t.status !== '已完成').map(t => t.title))
+        const previousEvents = new Set(captured.events.map(event => event.title))
+        if (plan.create.tasks.some(t => previous.has(t.title)) || plan.create.events.some(e => previousEvents.has(e.title))) {
+          note += '发现同名安排，这次已单独添加，原安排不变。'
+        }
+      } else note += reason || '没有找到能直接添加的安排。'
+    } catch {
+      note += '未能自动添加，原文和识别结果已保留。'
+    }
+    const saved = await loadReviewWorkspace()
+    if (!saved) throw new Error('SCHEDULE_READBACK_FAILED')
+    applyWorkspaceView(saved)
+    setNotice(null)
+    setSelectedDraftId(null)
+    setIntakeOpen(false)
+    setReceipt({ draftId, message: note })
+    setCurrentPage('today')
+  }
+
+  const undoBatch = async (draftId: string) => {
+    if (submitting.current) return
+    submitting.current = true
+    setConfirming(true)
+    try {
+      await enqueue(persistEdits)
+      await enqueue(() => undoDirectSchedule(canonicalWorkspaceRepository, draftId))
+      const saved = await loadReviewWorkspace()
+      if (!saved) throw new Error('SCHEDULE_READBACK_FAILED')
+      applyWorkspaceView(saved)
+      setReceipt(null)
+      setNotice({ text: '已撤销这次添加，原文和建议仍在待确认中。' })
+    } catch (error) {
+      setNotice({ text: error instanceof Error && error.message === 'DIRECT_SCHEDULE_CHANGED'
+        ? '这批安排已修改或被其他事项引用，已保留你的更改。'
+        : '无法核实撤销结果，请刷新后查看。' })
+    } finally {
+      submitting.current = false
+      setConfirming(false)
+    }
+  }
+
+  const organize = async (input: IntakeInput, reviewOnly: boolean) => {
     const localResult = createIntakeResult(input)
     const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'
     const localRecognition = input.manualSuggestion
@@ -344,7 +412,10 @@ function App() {
           sourceTitle: input.sourceTitle ?? input.fileName ?? localResult.source.title,
           content: input.content,
           referenceTime: input.now ?? new Date(),
-          timezone, projects, tasks,
+          timezone, projects,
+          // An intentional new batch can have the same title as an earlier notice.
+          // Keep in-notice conflicts and show cross-batch matches in the receipt.
+          tasks: reviewOnly ? tasks : [],
         })
     const plan = planIntakeRecognition(input, smartExtractionStatus, localRecognition,
       () => deepSeekExtractionService.recognize(input))
@@ -364,10 +435,12 @@ function App() {
       },
       now: input.now?.toISOString(),
     }
+    const handle = await enqueue(() => capturePersistenceService.beginCapture(captureRequest))
+    let draftId = handle.draftId
+    let message = ''
     try {
-      const handle = await enqueue(() => capturePersistenceService.beginCapture(captureRequest))
-      const recognitionResult = await capturePersistenceService.recognize(handle, plan.execute)
-      if (plan.metadata.provider === 'deepseek' && recognitionResult.modelName === RECOGNITION_MODEL_NAME && extractionDetails?.configured) {
+      const result = await capturePersistenceService.recognize(handle, plan.execute)
+      if (plan.metadata.provider === 'deepseek' && result.modelName === RECOGNITION_MODEL_NAME && extractionDetails?.configured) {
         const verified = { ...extractionDetails, verified: true, remaining: undefined }
         setExtractionDetails(verified)
         if (extractionDetails.extractionOnly) {
@@ -376,50 +449,42 @@ function App() {
           })
         }
       }
-      const saved = await loadReviewWorkspace()
-      if (saved) applyWorkspaceView(saved)
-      openDraftReview(
-        handle.draftId,
-        input.manualSuggestion
-          ? '已保存手填内容，请核对后加入任务。'
-          : plan.metadata.provider === 'local-rules'
-            ? '原文已保存在本机，请核对本机识别建议。'
-            : `${recognitionResult.modelName} 已生成可编辑建议，请核对后加入任务。`,
-      )
     } catch (error) {
-      if (input.manualSuggestion) throw new Error('手动任务暂未完成保存，请保留填写内容并检查本机存储。', { cause: error })
-      if (plan.metadata.provider !== 'deepseek') {
-        setStorageError(true)
-        throw new Error('本机整理未完成，请保留原文并检查本机存储。', { cause: error })
-      }
-      const reason = error instanceof ExtractionServiceError ? error.message : '云端整理不可用，请稍后刷新重试。'
+      if (plan.metadata.provider !== 'deepseek') throw error
+      const reason = error instanceof ExtractionServiceError ? error.message : '云端整理暂不可用。'
       setExtractionDetails({ configured: false, extractionOnly: extractionDetails?.extractionOnly, message: reason })
-      try {
-        const canonical = await canonicalWorkspaceRepository.load()
-        const failedSource = canonical?.sources.find((source) => source.legacyData?.captureOperationId === captureRequest.operationId)
-        if (!failedSource) throw new Error('CAPTURE_SOURCE_NOT_FOUND_AFTER_FAILURE', { cause: error })
-        const retry = await capturePersistenceService.beginRetry(failedSource.id, {
-          provider: 'local-rules',
-          modelName: 'local-rules',
-          promptVersion: localRecognition.promptVersion,
-          pipelineVersion: 'source-before-ai-local-fallback-v1',
-        })
-        await capturePersistenceService.recognize(retry, async () => localRecognition)
-        const saved = await loadReviewWorkspace()
-        if (saved) applyWorkspaceView(saved)
-        openDraftReview(retry.draftId, `${reason} 原文已保存，请核对本机识别建议。`)
-      } catch {
-        const saved = await loadReviewWorkspace().catch(() => null)
-        if (saved) applyWorkspaceView(saved)
-        setStorageError(true)
-        setNotice({ text: `${reason}；来源保存状态需要检查，请勿重复关闭页面。` })
-        throw new Error('本机保存状态需要检查。', { cause: error })
-      }
+      const retry = await capturePersistenceService.beginRetry(handle.sourceId, {
+        provider: 'local-rules', modelName: 'local-rules', promptVersion: localRecognition.promptVersion,
+        pipelineVersion: 'source-before-ai-local-fallback-v1',
+      })
+      await capturePersistenceService.recognize(retry, async () => localRecognition)
+      draftId = retry.draftId
+      message = reason + '已用本机规则整理。'
+    }
+    // A save failure after successful recognition must never trigger a second model call or batch.
+    await enqueue(() => finishCapture(draftId, reviewOnly, message))
+  }
+
+  const handleIntakeInput = async (input: IntakeInput, reviewOnly = false) => {
+    if (submitting.current || storageError) throw new Error('CAPTURE_UNAVAILABLE')
+    submitting.current = true
+    setOrganizing(true)
+    setNotice(null)
+    try {
+      await organize({ ...input, now: input.now ?? new Date() }, reviewOnly)
+    } catch (error) {
+      const saved = await loadReviewWorkspace().catch(() => null)
+      if (saved) applyWorkspaceView(saved)
+      else setStorageError(true)
+      throw error
+    } finally {
+      submitting.current = false
+      setOrganizing(false)
     }
   }
 
-  const handleQuickCapture = async (content: string) => {
-    await handleIntakeInput({ sourceType: 'text', content })
+  const handleQuickCapture = async (content: string, reviewOnly = false) => {
+    await handleIntakeInput({ sourceType: 'text', content }, reviewOnly)
   }
 
   const handleProjectChoice = (draftId: string, value: string) => {
@@ -605,6 +670,7 @@ function App() {
         applyWorkspaceView(saved)
         const remaining = saved.drafts.find(candidate => candidate.id === ids[0])
         if (!error && (!itemId || remaining?.status === '已确认')) {
+          setReceipt(current => current && ids.includes(current.draftId) ? null : current)
           setSelectedDraftId(null)
           setCurrentPage(addedTasks ? 'today' : 'calendar')
         }
@@ -648,6 +714,7 @@ function App() {
       () => workspaceRepository.importAndReplace(serialized), loadReviewWorkspace, () => setOpening('replaced-unreadable'),
     ))
     applyWorkspaceView(imported)
+    setReceipt(null)
     setStorageError(false)
     setNotice({ text: '已导入 JSON 备份。' })
   }
@@ -657,6 +724,7 @@ function App() {
   const handleClearWorkspace = async () => {
     const blank = await enqueue(() => clearWorkspace(workspaceRepository))
     applyWorkspaceView(blank)
+    setReceipt(null)
     setStorageError(false)
     setNotice({ text: '已清空本机工作区。' })
   }
@@ -687,7 +755,17 @@ function App() {
             projects={projects}
             pendingReviewCount={pendingReviewCount}
             onQuickCapture={handleQuickCapture}
-            onOpenIntake={() => setIntakeOpen(true)}
+            organizing={organizing}
+            existingSources={sources}
+            onOpenGuide={() => { if (!organizing) setGuideOpen(true) }}
+            results={<ScheduleResults
+              batches={scheduleBatches} receipt={receipt} tasks={tasks} events={events} drafts={drafts}
+              sources={sources} feedback={recognitionFeedback} courses={courseBlocks}
+              onOpenTask={task => setSelectedTaskId(task.id)}
+              onReview={setSelectedDraftId} onUndo={id => void undoBatch(id)} busy={confirming || organizing}
+              onCalendar={day => { setCalendarDay(day); setCurrentPage('calendar') }}
+            />}
+            onOpenIntake={() => { if (!submitting.current) setIntakeOpen(true) }}
             onOpenTask={(task) => setSelectedTaskId(task.id)}
             onCompleteTask={handleComplete}
             onStartTask={handleStart}
@@ -727,6 +805,7 @@ function App() {
       case 'calendar':
         return (
           <CalendarPage
+            initialDay={calendarDay}
             venueChecks={venueChecks}
             eventNotes={eventNotes}
             stageLabels={stageLabels}
@@ -827,8 +906,8 @@ function App() {
       <Sidebar
         currentPage={currentPage}
         pendingReviewCount={pendingReviewCount}
-        onNavigate={setCurrentPage}
-        onOpenIntake={() => setIntakeOpen(true)}
+        onNavigate={page => { setCalendarDay(undefined); setCurrentPage(page) }}
+        onOpenIntake={() => { if (!submitting.current) setIntakeOpen(true) }}
         onOpenGuide={() => setGuideOpen(true)}
       />
       <div id="main-content" className="content-shell" tabIndex={-1}>
@@ -845,7 +924,7 @@ function App() {
       {intakeOpen && (
         <PanelLoadBoundary label="录入面板" onClose={() => setIntakeOpen(false)}>
           <IntakePanel
-            onClose={() => setIntakeOpen(false)}
+            onClose={() => { if (!submitting.current) setIntakeOpen(false) }}
             onSubmitIntake={handleIntakeInput}
             smartExtractionStatus={smartExtractionStatus}
             extractionDetails={extractionDetails}

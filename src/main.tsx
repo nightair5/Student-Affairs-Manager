@@ -5,6 +5,7 @@ import { isPublicSite } from './lib/siteStorage'
 import './styles.css'
 import './mobile.css'
 import './visual.css'
+import './schedule.css'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

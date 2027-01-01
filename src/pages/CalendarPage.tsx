@@ -1,7 +1,7 @@
 import { taskChannels } from '../lib/taskChannels'
 import { useTaskClock } from '../lib/useTaskClock'
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Clock3, Lightbulb, Plus, Trash2 } from 'lucide-react'
-import { useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { buildMonthCells, localDateKey } from '../lib/calendar'
 import { agendaTime, buildCalendarAgenda, summarizeAgendaDay, type AgendaEntry } from '../lib/calendarEvents'
 import { findSuggestedWorkSlots } from '../lib/scheduling'
@@ -9,6 +9,7 @@ import { formatDuration } from '../lib/taskLogic'
 import type { CourseBlock, Event, Task } from '../types'
 
 interface CalendarPageProps {
+  initialDay?: string
   tasks: Task[]
   events?: Event[]
   venueChecks?: ReadonlyMap<string, string>
@@ -69,10 +70,14 @@ function EventAgendaItem({ item, date, stage, note, venueCheck }: { venueCheck?:
   )
 }
 
-export function CalendarPage({ tasks, events, stageLabels, channelsByMaterial, eventNotes, venueChecks, courseBlocks, onOpenTask, onAddCourseBlock, onRemoveCourseBlock }: CalendarPageProps) {
+export function CalendarPage({ initialDay, tasks, events, stageLabels, channelsByMaterial, eventNotes, venueChecks, courseBlocks, onOpenTask, onAddCourseBlock, onRemoveCourseBlock }: CalendarPageProps) {
   const today = useTaskClock()
-  const [viewDate, setViewDate] = useState(() => new Date(today.getFullYear(), today.getMonth(), 1))
-  const [selectedDateKey, setSelectedDateKey] = useState(() => localDateKey(today))
+  const [viewDate, setViewDate] = useState(() => initialDay ? new Date(initialDay.slice(0, 7) + '-01T12:00') : new Date(today.getFullYear(), today.getMonth(), 1))
+  const [selectedDateKey, setSelectedDateKey] = useState(() => initialDay ?? localDateKey(today))
+  const agenda = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (initialDay) agenda.current?.scrollIntoView({ block: 'nearest' })
+  }, [initialDay])
   const [courseTitle, setCourseTitle] = useState('')
   const [courseWeekday, setCourseWeekday] = useState<CourseBlock['weekday']>(1)
   const [courseStart, setCourseStart] = useState('08:00')
@@ -159,7 +164,7 @@ export function CalendarPage({ tasks, events, stageLabels, channelsByMaterial, e
           </div>
         </section>
 
-        <aside className="calendar-agenda">
+        <aside className="calendar-agenda" ref={agenda}>
           <div className="section-heading compact"><div><span className="section-index">DETAIL</span><h2>{agendaTitle}</h2></div><CalendarDays size={20} /></div>
           {agendaItems.length
             ? agendaItems.map(item => {
