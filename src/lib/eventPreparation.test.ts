@@ -8,6 +8,7 @@ import { CanonicalWorkspaceRepository, MemoryWorkspaceRecordStore } from '../dom
 import type { WorkspaceV8 } from '../domain/v2/types'
 import { directSchedulePlan } from '../recognition/directSchedulePlan'
 import { buildLocalRecognition } from '../recognition/pipeline'
+import { tasksOf } from '../recognition/reviewFacts'
 import { reviewDraft } from '../recognition/reviewState'
 import { currentPreparations, preparationLinks } from './eventPreparation'
 import { updatedTimePoints, withReviewDeadlines } from './reviewDeadlines'
@@ -15,7 +16,7 @@ import { updatedTimePoints, withReviewDeadlines } from './reviewDeadlines'
 const now = '2027-01-01T10:00:00+08:00'
 const sample = '请明天下午3点前提交讲座报名表，后天下午2点在学院报告厅参加讲座，请携带学生证。'
 
-async function schedule(content: string, simulatedQuote?: string) {
+async function schedule(content: string, simulatedQuote?: string, missingPrerequisite = false) {
   const repository = new CanonicalWorkspaceRepository(new MemoryWorkspaceRecordStore())
   await repository.save(createGoldenWorkspaceV8())
   const result = buildLocalRecognition({
@@ -32,6 +33,15 @@ async function schedule(content: string, simulatedQuote?: string) {
       ref.textStart = 0
       ref.textEnd = content.length
     }
+  }
+  if (missingPrerequisite) {
+    const task = tasksOf(result).find(row => row.title === '携带学生证')!
+    task.selected = false
+    task.userConfirmationRequired = true
+    result.ambiguities.push({
+      id: 'prerequisite-' + task.tempId, field: '前置任务', message: '前置事项需要核对',
+      options: [], evidenceIds: [...task.evidenceIds],
+    })
   }
   const { handle } = await new CapturePersistenceService(repository).captureAndRecognize({
     operationId: 'prep', sourceType: 'text', title: '通知', rawText: content,
@@ -54,6 +64,34 @@ function eventPreparation(workspace: WorkspaceV8) {
 }
 
 describe('preparation on a saved activity', () => {
+  it('keeps explicit carry text with a missing prerequisite visible but separate from accepted tasks', async () => {
+    const { saved, repository, tasks, events } = await schedule(sample, sample, true)
+    expect(tasks.map(t => t.title)).toEqual(['提交讲座报名表'])
+    const before = structuredClone(saved)
+    const expected = { taskIds: [tasks[0].id], notes: [], pendingInstructions: ['请携带学生证'] }
+    expect(eventPreparation(saved).get(events[0].id)).toEqual(expected)
+    expect(saved).toEqual(before)
+    const hidden = await setEventRemoved(repository, events[0].id, true)
+    expect(eventPreparation(hidden).has(events[0].id)).toBe(false)
+    const restored = await setEventRemoved(repository, events[0].id, false)
+    expect(eventPreparation(restored).get(events[0].id)).toEqual(expected)
+    const draft = saved.extractionDrafts.find(row => row.result?.ambiguities.some(a => a.field === '前置任务'))!
+    const id = tasksOf(draft.result!).find(row => row.title === '携带学生证')!.tempId
+    draft.rejectedEntityTempIds.push(id)
+    expect(eventPreparation(saved).get(events[0].id)).toEqual({ taskIds: [tasks[0].id], notes: [] })
+  })
+
+  it('does not transfer pending supplies to a different activity or invent a note from an unverified citation', async () => {
+    const multiple = sample + '后天晚上七点参加班会。'
+    const { saved, events } = await schedule(multiple, multiple, true)
+    expect(events).toHaveLength(2)
+    for (const event of events) expect(eventPreparation(saved).get(event.id)?.pendingInstructions).toBeUndefined()
+    const one = await schedule(sample, sample, true)
+    const draft = one.saved.extractionDrafts.find(row => row.result?.ambiguities.some(a => a.field === '前置任务'))!
+    tasksOf(draft.result!).find(row => row.title === '携带学生证')!.evidenceIds = ['unknown']
+    expect(eventPreparation(one.saved).get(one.events[0].id)?.pendingInstructions).toBeUndefined()
+  })
+
   it('immediately removes unrelated edits and restores matching tasks without changing their progress', async () => {
     const { saved, events, tasks } = await schedule(sample)
     const id = events[0].id

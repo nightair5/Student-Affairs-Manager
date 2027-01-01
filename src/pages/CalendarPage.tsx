@@ -1,4 +1,4 @@
-import type { Preparations } from '../lib/actionTimeline'
+import { preparationTexts, type Preparations } from '../lib/actionTimeline'
 import { calendarPoint } from '../lib/calendarEvents'
 import { shortDay } from '../lib/scheduleRows'
 import { taskChannels } from '../lib/taskChannels'
@@ -180,10 +180,12 @@ export function CalendarPage({ initialDay, tasks, events, preparations, removedE
                 if (item.kind === 'event') {
                   const { event } = item
                   const prep = preparations?.get(event.id)
-                  const note = eventNotes?.get(event.id)
+                  const { notes, pendingInstructions } = preparationTexts(prep)
+                  const note = eventNotes?.get(event.id)?.trim()
+                  const extraNote = note && !notes.includes(note) && !pendingInstructions.includes(note) ? note : undefined
                   return <div className="agenda-event" key={event.id} data-event-id={event.id}>
                     <EventAgendaItem item={item} date={selected ? selectedDateKey : item.start.dateKey}
-                      venueCheck={venueChecks?.get(event.id)} note={note && !prep?.notes.includes(note) ? note : undefined}
+                      venueCheck={venueChecks?.get(event.id)} note={extraNote}
                       stage={stageLabels?.get(event.id)} />
                     {prep && <div className="agenda-preparation">
                       <strong>需要准备</strong>
@@ -193,7 +195,8 @@ export function CalendarPage({ initialDay, tasks, events, preparations, removedE
                           {task.title} · {task.status}
                         </button>
                       })}
-                      {prep.notes.map(text => <span key={text}>{text}</span>)}
+                      {pendingInstructions.map(text => <span key={text}><strong>待核对</strong> · {text}</span>)}
+                      {notes.map(text => <span key={text}>{text}</span>)}
                     </div>}
                     {onRemoveEvent && <button className="text-button event-remove" type="button"
                       aria-label={'删除活动 ' + event.title} onClick={() => onRemoveEvent(event)} disabled={busy}>

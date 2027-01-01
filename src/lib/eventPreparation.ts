@@ -9,10 +9,12 @@ import { parseBusinessDateTime } from './timeSemantics'
 export interface EventPreparation {
   taskIds: string[]
   notes: string[]
+  pendingInstructions?: string[]
 }
 
 interface PreparationLink {
   originalTitles: ReadonlyMap<string, string>
+  pendingInstructions?: string[]
   start?: Pick<TimePoint, 'normalizedValue' | 'timezone'>
   timezone: string
   notes: string[]
@@ -85,7 +87,10 @@ export function currentPreparations(
       const task = byId.get(taskId)
       if (task && task.title === title && !tooLate(task.deadline, link)) taskIds.push(taskId)
     }
-    if (taskIds.length || link.notes.length) groups.set(id, { taskIds, notes: link.notes })
+    if (taskIds.length || link.notes.length || link.pendingInstructions?.length) {
+      groups.set(id, { taskIds, notes: link.notes, ...(link.pendingInstructions?.length
+        ? { pendingInstructions: link.pendingInstructions } : {}) })
+    }
   }
   return groups
 }
@@ -138,9 +143,24 @@ export function preparationLinks(workspace: WorkspaceV8) {
       const start = points.get(event.startTimePointId ?? '')
       const details = single ? attendanceDetails(clauses, at, allTasks, quotes) : null
       const originalTitles = new Map<string, string>()
+      const pending = new Set<string>()
       for (const suggestion of allTasks) {
         const task = tasks.get('task:' + draft.id + ':' + suggestion.tempId)
         const { actionVerb, actionObject } = suggestion
+        // The cloud result may link a carry instruction to an unresolved
+        // prerequisite. Show only the exact source clause, separate from the
+        // accepted checklist. Never reinstate a rejected or edited task.
+        if (!task && details?.items.size && draft.status === 'partially_confirmed'
+          && suggestion.inferenceLevel === 'explicit' && suggestion.selected === false
+          && actionObject && actionVerb && !accepted.has(suggestion.tempId)
+          && !draft.rejectedEntityTempIds.includes(suggestion.tempId)
+          && result.ambiguities.some(note => note.id === 'prerequisite-' + suggestion.tempId.slice(0, 80)
+            && note.field === '前置任务' && note.evidenceIds.some(id => suggestion.evidenceIds.includes(id)))) {
+          const cited = result.evidence.filter(item => suggestion.evidenceIds.includes(item.id))
+            .map(item => item.quotedText).filter((quote): quote is string => !!quote && source.includes(quote))
+          const pos = anchor(clauses, cited, text => text.includes(actionVerb) && text.includes(actionObject))
+          if (details.items.has(pos) && cited.some(quote => quote.includes(clauses[pos]))) pending.add(clauses[pos])
+        }
         if (!task || task.status === 'cancelled' || !preparation.test(actionVerb)
           || suggestion.inferenceLevel !== 'explicit' || !actionObject || task.legacyData?.sourceId !== version.sourceId) continue
         const citations = evidence(task, suggestion.tempId, suggestion.evidenceIds)
@@ -154,8 +174,11 @@ export function preparationLinks(workspace: WorkspaceV8) {
         if (connected) originalTitles.set(task.id, suggestion.title)
       }
       const notes = details?.notes ?? []
-      if (originalTitles.size || notes.length) {
-        groups.set(event.id, { originalTitles, notes, start, timezone: workspace.settings.defaultTimezone })
+      if (originalTitles.size || notes.length || pending.size) {
+        groups.set(event.id, {
+          originalTitles, notes, start, timezone: workspace.settings.defaultTimezone,
+          ...(pending.size ? { pendingInstructions: [...pending] } : {}),
+        })
       }
     }
   }

@@ -96,8 +96,9 @@ function TaskRow({ item, controls, now, preparation }: RowProps & { item: Timeli
 }
 
 function EventRow({ item, now, controls }: RowProps & { item: TimelineEvent }) {
-  const { event, point, end, tasks, notes, firstPrep, near, ongoing } = item
+  const { event, point, end, tasks, notes, pendingInstructions, firstPrep, near, ongoing } = item
   const pending = tasks.filter(member => member.task.status !== '已完成').length
+  const hasInstructions = notes.length > 0 || pendingInstructions.length > 0
   const location = event.location?.replace(/^到(?=.{2,}(?:厅|楼|室|馆|场|中心|校区))/u, '')
   const until = end && [end.dateKey === point?.dateKey ? '' : shortDay(end.dateKey), end.time].filter(Boolean).join(' ')
   return (
@@ -122,11 +123,12 @@ function EventRow({ item, now, controls }: RowProps & { item: TimelineEvent }) {
         </div>
       </div>
       {location && <p className="tl-location"><MapPin size={15} />{location}</p>}
-      {(tasks.length > 0 || notes.length > 0) && <section className="timeline-prep" aria-label="需要准备" data-pending={pending > 0 || notes.length > 0}>
+      {(tasks.length > 0 || hasInstructions) && <section className="timeline-prep" aria-label="需要准备" data-pending={pending > 0 || hasInstructions}>
         <header><ListChecks size={18} /><strong>需要准备</strong>
           {tasks.length > 0 && <span>已完成 {tasks.length - pending}/{tasks.length}</span>}
         </header>
         {tasks.map(task => <TaskRow key={task.task.id} item={task} now={now} controls={controls} preparation />)}
+        {pendingInstructions.map(text => <p key={text}><strong>待核对</strong> · {text}</p>)}
         {notes.length > 0 && <div className="timeline-notes"><strong>参加须知</strong>
           <ul>{notes.map(note => <li key={note}>{note}</li>)}</ul>
         </div>}

@@ -1,10 +1,18 @@
 import type { Event, Task } from '../types'
 import { localDateKey } from './calendar'
 import { calendarPoint } from './calendarEvents'
+import type { EventPreparation } from './eventPreparation'
 import { calculateTaskPriority, getFocusTasks, type TaskPriorityResult } from './taskLogic'
 import { addDateOnlyDays, DEFAULT_WORKSPACE_TIMEZONE } from './timeSemantics'
 
-export type Preparations = ReadonlyMap<string, { taskIds: string[]; notes: string[] }>
+export type Preparations = ReadonlyMap<string, EventPreparation>
+
+export function preparationTexts(group?: EventPreparation) {
+  const pending = new Set(group?.pendingInstructions?.map(text => text.trim()).filter(Boolean))
+  const notes = new Set(group?.notes.map(text => text.trim()).filter(text => text && !pending.has(text)))
+  return { notes: [...notes], pendingInstructions: [...pending] }
+}
+
 type Point = ReturnType<typeof calendarPoint>
 export interface TimelineTask {
   kind: 'task'
@@ -22,6 +30,7 @@ export interface TimelineEvent {
   end: Point
   tasks: TimelineTask[]
   notes: string[]
+  pendingInstructions: string[]
   near: boolean
   ongoing: boolean
   firstPrep: boolean
@@ -83,7 +92,7 @@ export function buildActionTimeline(
       key: past ? 'past' : sort === '~' ? 'undated' : sort.slice(0, 10),
       sort, item: {
         kind: 'event', event, point, end, tasks: members,
-        notes: [...new Set(group?.notes.map(note => note.trim()).filter(Boolean))],
+        ...preparationTexts(group),
         near: Boolean(point && point.dateKey >= today && point.dateKey <= nearEnd),
         ongoing, firstPrep,
       },

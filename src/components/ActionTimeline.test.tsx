@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { demoTasks } from '../data/demo'
 import { buildActionTimeline, type Preparations } from '../lib/actionTimeline'
+import { CalendarPage } from '../pages/CalendarPage'
 import type { Event, Task } from '../types'
 import { ActionTimeline } from './ActionTimeline'
 
@@ -78,6 +79,27 @@ describe('首页日程时间轴', () => {
     expect(done).toContain('已完成 2/2')
     expect(done).not.toContain('先准备')
     expect(done).not.toContain('class="complete-button"')
+  })
+
+  it('只有待核对原文时两处都显示准备区，原文不重复作为须知或计入任务完成数', () => {
+    const events = [event('讲座', tomorrow + 'T10:00')]
+    const text = '请携带学生证'
+    const prep = new Map([['讲座', { taskIds: [], notes: [], pendingInstructions: [text] }]])
+    const calendar = renderToStaticMarkup(<CalendarPage initialDay={tomorrow} tasks={[]} events={events}
+      courseBlocks={[]} preparations={prep} eventNotes={new Map([['讲座', text]])}
+      onOpenTask={vi.fn()} onAddCourseBlock={vi.fn()} onRemoveCourseBlock={vi.fn()} />)
+    for (const html of [render([], events, prep), calendar]) {
+      expect(html).toContain('需要准备')
+      expect(html.replace(/<[^>]+>/gu, '')).toContain('待核对 · ' + text)
+      expect(html.match(/请携带学生证/gu)).toHaveLength(1)
+      expect(html).not.toMatch(/参加须知|原文提醒|标记完成|已完成 \d+\//u)
+    }
+    const mixed = new Map([['讲座', { taskIds: ['报名'], notes: [text, '提前签到'], pendingInstructions: [text, text] }]])
+    const html = render([task('报名', tomorrow, { status: '已完成' })], events, mixed)
+    expect(html).toContain('已完成 1/1')
+    expect(html).toContain('提前签到')
+    expect(html.match(/请携带学生证/gu)).toHaveLength(1)
+    expect(html).toContain('data-pending="true"')
   })
 
   it('已删、未确认和过去活动的待办均可独立找到，日期不明时也不生成假时间', () => {
