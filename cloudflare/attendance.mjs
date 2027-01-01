@@ -36,24 +36,149 @@ function attendanceClause(task, point, quote, source) {
   return { location: location || null, checkIn }
 }
 
+function matchesClock(point, token) {
+  if (!token || point.needsConfirmation || point.precision !== 'exact' || point.isAllDay
+      || point.timezone !== 'Asia/Shanghai' || typeof point.normalizedValue !== 'string'
+      || (point.rawText !== token && !(point.type === 'submission_deadline' && point.rawText === token + '前'))) return false
+  const raw = /^(?:(\d{4})年)?(\d{1,2})月(\d{1,2})[日号]\s*(\d{1,2})[:：](\d{2})$/u.exec(token)
+  const iso = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):00(?:\.000)?\+08:00$/u.exec(point.normalizedValue)
+  if (!raw || !iso || (raw[1] && raw[1] !== iso[1])) return false
+  const date = new Date(point.normalizedValue.slice(0, 19) + 'Z')
+  return Number.isFinite(date.getTime()) && date.toISOString().startsWith(point.normalizedValue.slice(0, 19))
+    && raw.slice(2).every((part, i) => Number(part) === Number(iso[i + 2]))
+}
+
+// Only a single instruction to the same person can connect the two actions.
+// Match the whole notice so that a short citation cannot hide a different actor.
+function alignDelivery(tasks, event, points, materials, evidence, source, timezone) {
+  // Ignore only a pure attendance duplicate which will be removed by the
+  // event filter. Do not borrow the clock of another independent task.
+  const attendance = tasks.filter(t => ['参加', '出席'].includes(t.actionVerb) && t.actionObject === event.title
+    && t.title === t.actionVerb + event.title && !t.materialTempIds.length && !t.completionCriteria.length
+    && t.timePointTempIds.every(id => id === event.startTimePointTempId))
+  const duties = tasks.filter(t => !attendance.includes(t))
+  if (duties.length !== 1) return
+  const [task] = duties
+  if (!eventName.test(event.title) || event.inferenceLevel !== 'explicit' || event.endTimePointTempId
+      || task.inferenceLevel !== 'explicit' || task.hierarchyType !== 'task' || task.parentTempId
+      || task.dependencyTempIds.length || unsafe.test(task.description) || source.length > 200) return
+  const parts = source.trim().split(event.title)
+  if (parts.length !== 2) return
+  const lead = /^(?:请(?:大家|同学们)?|务必|须)?(?:于|在)?((?:\d{4}年)?\d{1,2}月\d{1,2}[日号]\s*\d{1,2}[:：]\d{2})?(参加|出席)$/u.exec(parts[0])
+  const delivery = /^(?:[，,]?并(?:且)?(?:现场)?|[，,](?:请|须)?(?:于|在)?(.{5,24})前)(提交|上交|递交|报送|上传)([\p{Script=Han}A-Za-z0-9]{2,32})[。！!]?$/u.exec(parts[1])
+  if (!lead || !delivery) return
+  const [, deadline, verb, object] = delivery
+  const action = verb + object
+  const cites = (item, text) => item.evidenceIds.some(id => evidence.get(id)?.quote?.includes(text))
+  const related = materials.filter(m => m.relatedTaskTempIds.includes(task.tempId) || task.materialTempIds.includes(m.tempId))
+  if (!cites(event, event.title) || !cites(task, action) || /并|或|以及|然后|另行|再交|提交|上传|领取|参加|出席/u.test(object)
+      || related.some(m => m.name !== object || !m.required || !cites(m, object))) return
+  if (!deadline) {
+    // Keep the existing task and material IDs. A simultaneous handoff has no
+    // independently stated deadline. Do not manufacture or reschedule one.
+    if (task.actionVerb !== lead[2] || task.actionObject !== event.title + parts[1].replace(/[。！!]$/u, '')
+        || ![task.actionVerb + task.actionObject, task.actionVerb + event.title].includes(task.title)
+        || !cites(task, task.actionObject) || task.timePointTempIds.some(id => id !== event.startTimePointTempId)) return
+    Object.assign(task, { title: action, actionVerb: verb, actionObject: object, inferenceLevel: 'strong_inference' })
+  } else {
+    const start = points.find(p => p.tempId === event.startTimePointTempId)
+    const due = points.find(p => p.type === 'submission_deadline')
+    const owners = start?.relatedTaskTempIds.filter(id => !attendance.some(t => t.tempId === id))
+    if (timezone !== 'Asia/Shanghai' || points.length !== 2 || start?.type !== 'event_start' || !due
+        || task.actionVerb !== verb || task.actionObject !== object || task.title !== action
+        || task.timePointTempIds.length !== 1 || task.timePointTempIds[0] !== start.tempId
+        || owners.length !== 1 || owners[0] !== task.tempId
+        || start.relatedMaterialTempIds.length || due.tempId === start.tempId
+        || due.relatedMaterialTempIds.some(id => !task.materialTempIds.includes(id))
+        || !matchesClock(start, lead[1]) || !matchesClock(due, deadline)
+        || start.normalizedValue.slice(0, 4) !== due.normalizedValue.slice(0, 4)
+        || Date.parse(start.normalizedValue) === Date.parse(due.normalizedValue)
+        || !cites(start, lead[1]) || !cites(due, deadline + '前' + action)) return
+    if (due.relatedTaskTempIds.length) {
+      // A dangling raw link will be filtered later. Preserve the uncertainty
+      // so normalizing again cannot silently reassign an occupied date.
+      due.needsConfirmation = true
+      due.selected = false
+      task.selected = false
+      return
+    }
+    start.relatedTaskTempIds = []
+    task.timePointTempIds = [due.tempId]
+    due.relatedTaskTempIds = [task.tempId]
+    due.selected = false
+  }
+  task.selected = false
+  for (const m of related) m.selected = false
+}
+
+// A joint assembly is a scheduled event. Keep the separate act of signing in
+// when the model quoted the two halves of a single instruction separately.
+function gatheringWithCheckIn(task, point, tasks, evidence, source, timezone) {
+  if (task.actionVerb !== '集合' || timezone !== 'Asia/Shanghai' || !matchesClock(point, point.rawText)
+      || !['task_deadline', 'event_start'].includes(point.type) || point.relatedTaskTempIds.length !== 2
+      || !point.relatedTaskTempIds.includes(task.tempId) || point.relatedMaterialTempIds.length
+      || point.evidenceIds.length !== 1 || point.evidenceIds[0] !== task.evidenceIds[0]) return
+  const place = task.actionObject
+  const at = point.rawText + '在' + place + '集合'
+  const first = evidence.get(task.evidenceIds[0])
+  if (!/^[\p{Script=Han}A-Za-z0-9]{1,18}$/u.test(place) || separateWork.test(place)
+      || ![at, '于' + at, '在' + place + '集合'].includes(task.title) || !first?.quote.endsWith(at)
+      || !/^(?:已录用[\p{Script=Han}]{0,10}志愿者|全体同学|全体成员|同学们)?(?:请|须|应|务必)?(?:于|在)?$/u.test(first.quote.slice(0, -at.length))) return
+  const signer = tasks.find(t => t !== task && point.relatedTaskTempIds.includes(t.tempId))
+  if (!signer || signer.inferenceLevel !== 'explicit' || signer.hierarchyType !== 'task' || signer.parentTempId
+      || signer.title !== '完成签到' || signer.actionVerb !== '完成' || signer.actionObject !== '签到'
+      || signer.timePointTempIds.length !== 1 || signer.timePointTempIds[0] !== point.tempId
+      || signer.evidenceIds.length !== 1 || signer.dependencyTempIds.some(id => id !== task.tempId)
+      || signer.materialTempIds.length || signer.completionCriteria.length) return
+  const second = evidence.get(signer.evidenceIds[0])
+  const before = source.slice(0, source.indexOf(first.quote))
+  if ((before && !/[。；;！!\n]$/u.test(before)) || !second || !/^(?:[，,])?并(?:完成)?签到$/u.test(second.quote)
+      || source.split(first.quote + second.quote).length !== 2 || source.split(point.rawText).length !== 2
+      || source.split('集合').length !== 2 || source.split('签到').length !== 2
+      || !/^(?:[。；;！!，,\n]|$)/u.test(source.split(first.quote + second.quote)[1])) return
+  return { signer, first }
+}
+
 // Called before the normalizer filters pure attendance tasks. Its usual
 // reference cleanup removes those task IDs from the retained event starts.
-export function alignAttendance({ tasks, events, points, materials, evidence, source }) {
+export function alignAttendance({ tasks, events, points, materials, evidence, source, timezone }) {
   if (unsafe.test(source)) return
+  if (tasks.length && events.length === 1) alignDelivery(tasks, events[0], points, materials, evidence, source, timezone)
   const claimed = new Set([...tasks, ...events, ...points, ...materials].map(item => item.tempId))
   let serial = 1
+  function addEvent(task, point, ref, title, location) {
+    while (claimed.has('event-attendance-' + serial) || evidence.has('event-attendance-' + serial)) serial++
+    events.push({ tempId: 'event-attendance-' + serial++, title, description: ref.quote,
+      location, startTimePointTempId: point.tempId, endTimePointTempId: null,
+      evidenceIds: [ref.id], confidence: Math.min(0.7, task.confidence, point.confidence, ref.confidence),
+      inferenceLevel: 'strong_inference', selected: false })
+  }
   for (const task of tasks) {
     if (events.length >= 30 || task.inferenceLevel !== 'explicit' || task.hierarchyType !== 'task'
         || task.parentTempId || task.dependencyTempIds.length || task.materialTempIds.length
         || task.completionCriteria.length || task.timePointTempIds.length !== 1 || task.evidenceIds.length !== 1
-        || tasks.some(t => t !== task && (t.tempId === task.tempId || t.parentTempId === task.tempId
-          || t.dependencyTempIds.includes(task.tempId) || t.evidenceIds.includes(task.evidenceIds[0])
-          || t.timePointTempIds.includes(task.timePointTempIds[0]) || t.actionObject.includes(task.actionObject)
-          || task.actionObject.includes(t.actionObject)))
+        || tasks.some(t => t !== task && (t.tempId === task.tempId || t.parentTempId === task.tempId))
         || materials.some(m => m.relatedTaskTempIds.includes(task.tempId))) continue
     const links = points.filter(p => p.tempId === task.timePointTempIds[0] || p.relatedTaskTempIds.includes(task.tempId))
     if (links.length !== 1) continue
     const [point] = links
+    const arrival = gatheringWithCheckIn(task, point, tasks, evidence, source, timezone)
+    if (arrival && point.tempId === task.timePointTempIds[0]
+        && !events.some(e => e.title.includes('集合') || e.startTimePointTempId === point.tempId || e.endTimePointTempId === point.tempId)
+        && !tasks.some(t => t !== task && t !== arrival.signer && (t.parentTempId === task.tempId
+          || t.dependencyTempIds.includes(task.tempId) || t.timePointTempIds.includes(point.tempId)))) {
+      const { signer, first } = arrival
+      addEvent(task, point, first, '集合', task.actionObject)
+      point.type = 'event_start'
+      point.selected = false
+      signer.evidenceIds.push(first.id)
+      signer.dependencyTempIds = []
+      signer.selected = false
+      continue
+    }
+    if (tasks.some(t => t !== task && (t.dependencyTempIds.includes(task.tempId) || t.evidenceIds.includes(task.evidenceIds[0])
+        || t.timePointTempIds.includes(task.timePointTempIds[0]) || t.actionObject.includes(task.actionObject)
+        || task.actionObject.includes(t.actionObject)))) continue
     if (point.tempId !== task.timePointTempIds[0] || point.type !== 'event_start' || point.needsConfirmation
         || !point.normalizedValue || point.precision !== 'exact' || point.relatedMaterialTempIds.length
         || point.relatedTaskTempIds.length !== 1 || point.relatedTaskTempIds[0] !== task.tempId
@@ -64,11 +189,7 @@ export function alignAttendance({ tasks, events, points, materials, evidence, so
     const ref = evidence.get(task.evidenceIds[0])
     const match = attendanceClause(task, point, ref?.quote, source)
     if (!match || (match.checkIn && tasks.some(t => t !== task && /签到/u.test(t.title + t.actionObject)))) continue
-    while (claimed.has('event-attendance-' + serial) || evidence.has('event-attendance-' + serial)) serial++
-    events.push({ tempId: 'event-attendance-' + serial++, title: task.actionObject, description: ref.quote,
-      location: match.location, startTimePointTempId: point.tempId, endTimePointTempId: null,
-      evidenceIds: [ref.id], confidence: Math.min(0.7, task.confidence, point.confidence, ref.confidence),
-      inferenceLevel: 'strong_inference', selected: false })
+    addEvent(task, point, ref, task.actionObject, match.location)
     if (match.checkIn) {
       task.actionVerb = '完成'
       task.actionObject += '签到'

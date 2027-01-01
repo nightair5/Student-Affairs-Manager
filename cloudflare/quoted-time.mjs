@@ -80,9 +80,17 @@ function cited(point, evidence, line, pattern) {
 }
 
 function askDate(point, refs, ambiguities, message, missingMonth) {
-  const prior = ambiguities.find(a => a.evidenceIds.includes(refs[0])
-    && (!a.message.startsWith('原文只写了“') || a.message.includes(point.rawText))
+  const related = ambiguities.filter(a => a.evidenceIds.includes(refs[0])
     && /日期|月份|截止|时限|时间/u.test(a.field) && (missingMonth ? /月份|未写月|未给出月/u : /当日|同日/u).test(a.message))
+  // A proposed calendar date can be the model's reference date, even when it
+  // correctly reports an unknown month. Never leave it as a shortcut to save.
+  for (const question of related) {
+    if (question.options) question.options = question.options.filter(option =>
+      !/\d{4}[-/.年]\d{1,2}|\d{1,2}月|^\d{1,2}[-/.]\d{1,2}(?:日|号|$)/u.test(option))
+  }
+  // A question covering multiple clocks is not owned by any single one.
+  const prior = related.find(a => a.message === message && a.evidenceIds.every(ref => refs.includes(ref)))
+    || related.find(a => a.evidenceIds.length === 1 && !a.message.startsWith('原文只写了“'))
   const id = 'schedule-' + point.tempId.slice(0, 80)
   if (prior) {
     prior.message = message
@@ -129,7 +137,10 @@ function laterDate(points, evidence, line, ambiguities, timezone) {
   if (!Number.isFinite(Date.parse(day)) || new Date(day).toISOString().slice(0, 10) !== day || !/^20\d\d-/u.test(day)) return
   const dateRef = cited(anchor, evidence, line, date[0])
   for (const point of points) {
-    if (!point.type.endsWith('_deadline') || point.normalizedValue !== null || point.timezone !== timezone) continue
+    // A non-null model guess is not proof of a date. Use the same evidence
+    // checks as for an empty value, without converting other time zones.
+    if (!point.type.endsWith('_deadline') || point.timezone !== timezone
+        || (point.normalizedValue !== null && !String(point.normalizedValue).endsWith('+08:00'))) continue
     const matches = [...point.rawText.matchAll(sameDay)]
     if (matches.length !== 1) continue
     const [phrase, hour, minute] = matches[0]

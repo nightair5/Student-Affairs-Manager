@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { refinePredicate } from './action-predicate.mjs'
+import { normalizeRecognitionResult } from './recognition.mjs'
 
 function task(actionVerb, actionObject, extra) {
   return Object.freeze({
@@ -58,6 +59,109 @@ for (const [note, verb, object, quotes, extra] of [
     assert.equal(refinePredicate(task(verb, object, extra), quotes), null)
   })
 }
+
+function procedure(object, quote, { source = quote, selected = true, conflicts = [] } = {}) {
+  const original = task('办理', object, { tempId: 'work', selected, timePointTempIds: ['due'] })
+  return normalizeRecognitionResult({
+    schemaVersion: '2.0', sourceSummary: { requiresAction: true }, conflicts,
+    projectMatch: { decision: 'standalone_task' },
+    standaloneTasks: [original], evidence: [{ id: 'e1', quotedText: quote }],
+    timePoints: [{ tempId: 'due', rawText: '6月2日15:00', normalizedValue: '2027-06-02T15:00:00+08:00',
+      type: 'task_deadline', precision: 'exact', relatedTaskTempIds: ['work'], evidenceIds: ['e1'] }],
+  }, source, '2027-05-01T08:00:00Z')
+}
+
+test('a cited signature or closing verification window keeps the actor and requires review', () => {
+  for (const [name, quote, selected] of [
+    ['指导老师签字', '指导老师签字须于6月2日15:00前办好', true],
+    ['新生在线身份核验', '新生的在线身份核验入口将于6月2日15:00关闭，逾期视为放弃。', false],
+    ['学员现场身份核验', '学员现场身份核验通道于6月2日15:00关闭，超时自动失效。', true],
+  ]) {
+    const raw = procedure(name, quote, { selected })
+    for (const r of [raw, normalizeRecognitionResult(raw, quote)]) {
+      const [t] = r.standaloneTasks
+      assert.equal(t.title, '完成' + name)
+      assert.equal(t.actionVerb, '完成')
+      assert.equal(t.actionObject, name)
+      assert.equal(t.selected, false)
+      assert.equal(t.inferenceLevel, name.endsWith('签字') ? 'explicit' : 'strong_inference')
+      assert.equal(t.userConfirmationRequired, true)
+      assert.deepEqual(t.timePointTempIds, ['due'])
+      assert.deepEqual(t.evidenceIds, ['e1'])
+      assert.equal(r.evidence[0].quote, quote)
+    }
+  }
+})
+
+test('a named signature keeps the original collection form and deadline across normalization', () => {
+  const first = '领取场地申请表', second = '负责人签字应在6月2日15:00前办妥'
+  const source = first + '，' + second + '。'
+  const ready = normalizeRecognitionResult({
+    schemaVersion: '2.0', sourceSummary: { requiresAction: true }, projectMatch: { decision: 'standalone_task' },
+    standaloneTasks: [task('领取', '场地申请表', { tempId: 'collect' }),
+      task('办理', '负责人签字', { tempId: 'sign', evidenceIds: ['e2'], timePointTempIds: ['due'] })],
+    evidence: [{ id: 'e1', quotedText: first }, { id: 'e2', quotedText: second }],
+    timePoints: [{ tempId: 'due', type: 'task_deadline', rawText: '6月2日15:00', normalizedValue: '2027-06-02T15:00:00+08:00',
+      precision: 'exact', relatedTaskTempIds: ['sign'], evidenceIds: ['e2'] }],
+  }, source, '2027-05-01T08:00:00Z')
+  for (const r of [ready, normalizeRecognitionResult(ready, source)]) {
+    const [collect, sign] = r.standaloneTasks
+    assert.equal(sign.title, '完成负责人签字')
+    assert.equal(sign.selected, false)
+    assert.equal(r.materials.length, 1)
+    assert.equal(r.materials[0].name, '场地申请表')
+    assert.deepEqual(collect.materialTempIds, [r.materials[0].tempId])
+    assert.deepEqual(r.materials[0].relatedTaskTempIds, [collect.tempId])
+    assert.deepEqual(r.timePoints[0].relatedTaskTempIds, [sign.tempId])
+  }
+})
+
+test('do not infer personal action from a location, another actor or a withdrawn notice', () => {
+  const sign = '辅导员签字要在6月2日15:00前办'
+  for (const [object, quote, options] of [
+    ['学生线上身份核验', '学生线上身份核验窗口在服务大厅。'],
+    ['学生线上身份核验', '学生线上身份核验入口于6月2日15:00关闭。'],
+    ['教师线上身份核验', '学生线上身份核验入口于6月2日15:00关闭，逾期视为放弃。'],
+    ['辅导员签字', sign, { source: '由工作人员代办，' + sign }],
+    ['辅导员签字', sign, { source: sign + '。签字要求取消。' }],
+    ['辅导员签字', sign, { conflicts: [{ field: '签字', message: '签字要求冲突' }] }],
+  ]) assert.equal(procedure(object, quote, options).standaloneTasks[0].actionVerb, '办理')
+})
+
+function filing(extra = '', { required = true, linked = true, another = false, raw = '6月2日15:00' } = {}) {
+  const list = '住宿补贴申请所需材料为学生证、在读证明'
+  const close = '申请受理至6月2日15:00'
+  const due = { tempId: 'when', rawText: raw, normalizedValue: '2027-06-02T15:00:00+08:00',
+    type: 'registration_deadline', precision: 'exact', relatedTaskTempIds: ['work'], evidenceIds: ['end'] }
+  const name = '住宿补贴申请'
+  const result = normalizeRecognitionResult({
+    schemaVersion: '2.0', sourceSummary: { requiresAction: true }, projectMatch: { decision: 'standalone_task' },
+    standaloneTasks: [task('完成', name, { tempId: 'work', timePointTempIds: ['when'], materialTempIds: ['a', 'b'],
+      inferenceLevel: 'strong_inference', selected: false, evidenceIds: linked ? ['list', 'end'] : ['list'] })],
+    materials: ['学生证', '在读证明'].map((n, i) => ({ name: n, tempId: i ? 'b' : 'a', required,
+      relatedTaskTempIds: ['work'], evidenceIds: ['list'] })),
+    timePoints: another ? [due, { ...due, tempId: 'other' }] : [due],
+    evidence: [{ id: 'list', quotedText: list }, { id: 'end', quotedText: close }],
+  }, list + '。' + close + '。' + extra, '2027-05-01T08:00:00Z')
+  return result.timePoints[0]
+}
+
+test('a single application intake window with a cited materials list describes a filing', () => {
+  const p = filing()
+  assert.equal(p.type, 'submission_deadline')
+  assert.equal(p.selected, false)
+  assert.equal(p.normalizedValue, '2027-06-02T15:00:00+08:00')
+  assert.deepEqual(p.relatedTaskTempIds, ['work'])
+})
+
+test('registration, separate delivery, review, incomplete evidence or competing times block relabeling', () => {
+  for (const tail of ['另行报名。', '纸质材料请于次日提交。', '学院审核将在周五结束。', '申请要求已取消。']) {
+    assert.equal(filing(tail).type, 'registration_deadline')
+  }
+  for (const opts of [{ required: false }, { linked: false }, { another: true }, { raw: '6月3日' }]) {
+    assert.equal(filing('', opts).type, 'registration_deadline')
+  }
+})
 
 test('malformed inputs do not produce a predicate', () => {
   for (const pair of [[null, []], [task('办好', ''), ['办好']], [task('办好', '登记手续'), [null]], [{}, undefined]]) {

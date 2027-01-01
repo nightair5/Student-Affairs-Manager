@@ -193,3 +193,103 @@ test('unresolved prerequisites are explicit questions, surviving references and 
   broken.standaloneTasks[1].dependencyTempIds.push('missing')
   assert.ok(validateRecognitionQuality(broken, src).issues.some(i => i.code === 'INVALID_REFERENCE' && i.severity === 'error'))
 })
+
+function participantDuty(line, { shared = false, other = null, citation = line } = {}) {
+  const entry = { ...task('提交', '作品清单'), materialTempIds: ['m'], evidenceIds: ['d'] }
+  const general = { ...task('上传', '课堂作业'), tempId: 'u', timePointTempIds: shared ? ['p'] : [],
+    materialTempIds: shared ? ['m'] : [] }
+  return run(line, entry, timePoint('submission_deadline', when, ['t']), {
+    standaloneTasks: [entry, ...(other ? [general] : [])],
+    evidence: [evidence('e', line), evidence('d', citation)],
+    materials: [{ tempId: 'm', name: '作品清单', relatedTaskTempIds: ['t'], evidenceIds: ['d'] }],
+  })
+}
+
+test('participant-only hand-ins stay visible but unselected, with a cited scope on replay', () => {
+  const duty = '参加者须于' + when + '前提交作品清单'
+  const src = '自愿参加摄影讲座，' + duty + '。'
+  const result = participantDuty(src, { citation: '提交作品清单' })
+  for (const review of [result, normalizeRecognitionResult(result, src, ref)]) {
+    assert.equal(review.standaloneTasks.length, 1)
+    assert.equal(review.standaloneTasks[0].selected, false)
+    assert.equal(review.materials[0].selected, false)
+    assert.equal(review.timePoints[0].selected, false)
+    assert.equal(review.timePoints[0].normalizedValue, '2027-03-15T12:00:00+08:00')
+    const prompts = review.ambiguities.filter(a => a.field === '适用对象')
+    assert.equal(prompts.length, 1)
+    assert.ok(review.evidence.some(e => e.quote.includes(duty) && prompts[0].evidenceIds.includes(e.id)))
+    assert.ok(!validateRecognitionQuality(review, src).issues.some(i => i.code === 'INVALID_REFERENCE'))
+  }
+})
+
+test('a universal duty and shared resources survive an adjacent participant restriction', () => {
+  const line = '全体同学需上传课堂作业，参与者另须提交作品清单。'
+  for (const shared of [true, false]) {
+    const result = participantDuty(line, { shared, other: true })
+    assert.deepEqual(result.standaloneTasks.map(t => t.selected), [false, true])
+    assert.equal(result.materials[0].selected, shared)
+    assert.equal(result.timePoints[0].selected, shared)
+  }
+})
+
+test('the name of a required file is not the audience or a recommendation action', () => {
+  for (const name of ['推荐表', '参会名单', '联系表']) {
+    const source = '自愿参加讲座，参加者须提交' + name + '。'
+    const result = run(source, { ...task('提交', name), timePointTempIds: [] }, null)
+    assert.equal(result.standaloneTasks[0].selected, false)
+    assert.ok(result.ambiguities.some(a => a.field === '适用对象'))
+  }
+})
+
+test('do not read the recipient, a quoted name or an unrelated clause as the acting group', () => {
+  for (const src of ['通知参加者到场，全体同学须提交作品清单。', '请提交作品清单给参与者。', '参加者名单已公示，请提交作品清单。', '请提交作品清单。参加者另须上传课堂作业。']) {
+    const result = participantDuty(src)
+    assert.equal(result.standaloneTasks[0].selected, true)
+    assert.ok(!result.ambiguities.some(a => a.field === '适用对象'))
+  }
+})
+
+test('specific prompts to prepare are reviewable materials, not assumed to be files or a second task', () => {
+  for (const name of ['两道访谈问题', '4个讨论问题']) {
+    const line = '请准备' + name + '。'
+    const action = { ...task('准备', name), timePointTempIds: [] }
+    const result = run(line, action, null)
+    for (const view of [result, normalizeRecognitionResult(result, line, ref)]) {
+      assert.equal(view.standaloneTasks.length, 1)
+      assert.deepEqual(view.materials.map(m => [m.name, m.selected, m.submissionChannel]), [[name, false, null]])
+      assert.deepEqual(view.materials[0].relatedTaskTempIds, ['t'])
+      assert.deepEqual(view.standaloneTasks[0].materialTempIds, [view.materials[0].tempId])
+    }
+    for (const prefix of ['无需', '自愿', '不必', '如有兴趣可']) assert.equal(run(prefix + line, action, null).materials.length, 0)
+    for (const prefix of ['不要', '没有要求', '不得', '已', '可以']) assert.equal(run(prefix + line.slice(1), action, null).materials.length, 0)
+    assert.equal(run(line, action, null, { materials: [{ tempId: 'm', name, evidenceIds: ['e'] }] }).materials.length, 1)
+    assert.equal(run('请准备课程讨论。', action, null).materials.length, 0)
+  }
+  assert.equal(run('请准备讨论问题。', task('准备', '讨论问题'), null).materials.length, 0)
+})
+
+test('a revised deadline cites the named subject alongside both dates and stays distinct from other work', () => {
+  const subject = '调研计划书'
+  const first = '原来4月11日'
+  const second = '现在是4月19日'
+  const dates = [first, second].map((day, i) => ({ ...timePoint('submission_deadline', day),
+    tempId: 'p' + i, normalizedValue: '2027-04-' + (i ? '19' : '11'), precision: 'date_only', evidenceIds: ['e' + i] }))
+  const input = {
+    schemaVersion: '2.0', sourceSummary: { requiresAction: true }, projectMatch: { decision: 'standalone_task' },
+    standaloneTasks: [{ ...task('提交', subject), timePointTempIds: ['p1'], evidenceIds: ['e0', 'e1'] }],
+    timePoints: dates, evidence: [evidence('e0', first), evidence('e1', second)],
+    conflicts: [{ id: 'c', type: 'deadline', message: '截止有调整', evidenceIds: ['e0', 'e1'], entityTempIds: ['p0', 'p1'] }],
+  }
+  const notice = subject + '延期，' + first + '，' + second + '。'
+  const result = normalizeRecognitionResult(input, notice, ref)
+  for (const x of [result, normalizeRecognitionResult(result, notice, ref)]) {
+    const cited = x.standaloneTasks[0].evidenceIds.map(id => x.evidence.find(e => e.id === id).quote)
+    assert.deepEqual(cited, [first, second, subject + '延期'])
+    assert.equal(x.timePoints[0].selected, false)
+    assert.deepEqual(x.standaloneTasks[0].timePointTempIds, ['p1'])
+  }
+  for (const src of [notice.replace(subject, '其他材料'), notice.replace('延期，', '延期，结课作品'),
+    notice.replace('，现在是', '，教案现在是'), '未通知' + notice, notice.replace('延期', '是否延期'), notice + subject + '另交。']) {
+    assert.deepEqual(normalizeRecognitionResult(input, src, ref).standaloneTasks[0].evidenceIds, ['e0', 'e1'])
+  }
+})
