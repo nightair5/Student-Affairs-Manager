@@ -92,7 +92,13 @@ function stamp(chain: ReturnType<typeof sourceChain>, rows: DomainCommitPlan['cr
 export function commitDirectSchedule(
   repository: CanonicalWorkspaceRepository, plan: DomainCommitPlan, snapshot: WorkspaceV8,
 ): Promise<WorkspaceV8> {
-  return repository.transaction(current => {
+  return repository.transaction(directScheduleMutation(plan, snapshot))
+}
+
+// Date completion uses this same guarded mutation inside the transaction
+// that records the user's new date, so neither half can be saved alone.
+export function directScheduleMutation(plan: DomainCommitPlan, snapshot: WorkspaceV8) {
+  return (current: WorkspaceV8): WorkspaceV8 => {
     const chain = sourceChain(current, plan.draftId)
     const { draft, source, version } = chain
     if (receipt(draft)?.operationId === plan.operationId) return current
@@ -116,7 +122,7 @@ export function commitDirectSchedule(
       extractionDrafts: next.extractionDrafts.map(row => row.id !== draft.id ? row
         : { ...row, legacyData: { ...row.legacyData, directSchedule } }),
     }
-  })
+  }
 }
 
 export function undoDirectSchedule(repository: CanonicalWorkspaceRepository, draftId: string): Promise<WorkspaceV8> {

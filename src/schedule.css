@@ -78,6 +78,9 @@
 .schedule-what small, .schedule-hint { display: block; color: var(--ink-soft); font-size: 13px; line-height: 1.7; }
 .schedule-result .text-button { min-height: 44px; font-size: 13px; }
 .schedule-unresolved { padding-bottom: 8px; }
+.schedule-unresolved .day-schedule { scroll-margin-block: 80px 96px; }
+.schedule-unresolved .day-schedule input { width: 100%; min-height: 44px; }
+.schedule-unresolved .day-schedule .primary-button { width: 100%; min-height: 46px; }
 .schedule-unresolved p { margin: 0 0 6px; font-size: 14px; }
 .schedule-unresolved p span { color: var(--ink-soft); }
 .schedule-result .schedule-remaining { color: var(--orange); }

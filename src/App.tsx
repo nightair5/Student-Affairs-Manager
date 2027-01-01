@@ -451,6 +451,29 @@ function App() {
   }
   const removeEvent = (event: Event) => void changeEvent(event, true)
 
+  const completeDatedGroup = async (draft: ExtractionDraft, source: string, month: string) => {
+    if (submitting.current || receipt?.draftId !== draft.id || !drafts.includes(draft)) return
+    submitting.current = true
+    setConfirming(true)
+    let committed = false
+    try {
+      const { completeDay } = await import('./recognition/completeDay')
+      await enqueue(persistEdits)
+      await enqueue(() => completeDay(canonicalWorkspaceRepository, draft, source, month))
+      committed = true
+      const saved = await loadReviewWorkspace()
+      if (!saved || !saved.scheduleBatches.some(row => row.draftId === draft.id)) throw new Error('SCHEDULE_READBACK_FAILED')
+      applyWorkspaceView(saved)
+      setNotice(null)
+      setReceipt({ draftId: draft.id, message: '已按你选择的年月补全时间。' })
+    } catch {
+      setNotice({ text: committed ? '日程已提交，刷新后可查看，请勿重复添加。' : '无法一起添加，请打开待核对事项检查日期和关联。' })
+    } finally {
+      submitting.current = false
+      setConfirming(false)
+    }
+  }
+
   const undoBatch = async (draftId: string) => {
     if (submitting.current) return
     submitting.current = true
@@ -837,6 +860,7 @@ function App() {
               sources={sources} feedback={recognitionFeedback} courses={courseBlocks}
               onOpenTask={task => setSelectedTaskId(task.id)}
               onReview={setSelectedDraftId} onUndo={id => void undoBatch(id)} busy={confirming || organizing}
+              onCompleteDay={completeDatedGroup}
               onCalendar={openCalendar}
             />}
             onOpenIntake={() => { if (!submitting.current) setIntakeOpen(true) }}

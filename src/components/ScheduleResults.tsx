@@ -1,5 +1,5 @@
 import { CalendarDays, CheckCircle2, ChevronRight, Copy, Trash2, Undo2 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import type { DirectScheduleBatch } from '../domain/v2/directScheduleUndo'
 import { findSuggestedWorkSlots } from '../lib/scheduling'
 import { scheduleRows, scheduleText, shortDay } from '../lib/scheduleRows'
@@ -27,7 +27,12 @@ interface ResultsProps {
   onCalendar: (day: string) => void
   onUndo: (draftId: string) => void
   onReview: (draftId: string) => void
+  onCompleteDay?: (draft: ExtractionDraft, source: string, month: string) => void
 }
+
+const CompleteDay = lazy(() => import('./CompleteDay').catch(() => ({
+  default: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+})))
 
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 
@@ -90,6 +95,12 @@ export function ScheduleResults(props: ResultsProps) {
     }
   }
 
+  const openReview = () => props.onReview(draft.id)
+  const pendingList = <>
+    <button type="button" className="schedule-remaining text-button" disabled={busy}
+      onClick={openReview}>{rows.length ? '另有 ' : ''}{remaining.length} 项未添加，按需补充<ChevronRight size={15} /></button>
+    {remaining.map(item => <p key={item.id}>{item.raw && <span>{item.raw} · </span>}{item.title}</p>)}
+  </>
   return <section className="schedule-result" aria-label="整理结果" tabIndex={-1} ref={section}>
     <header>
       <div>
@@ -125,9 +136,12 @@ export function ScheduleResults(props: ResultsProps) {
     </ol>
     {removedCount > 0 && rows.length > 0 && <p className="schedule-hint">{removedCount} 场活动已删除，可在日历恢复。</p>}
     {remaining.length > 0 && <div className="schedule-unresolved">
-      <button type="button" className="schedule-remaining text-button" disabled={busy}
-        onClick={() => props.onReview(draft.id)}>{rows.length ? '另有 ' : ''}{remaining.length} 项未添加，按需补充<ChevronRight size={15} /></button>
-      {remaining.map(item => <p key={item.id}>{item.raw && <span>{item.raw} · </span>}{item.title}</p>)}
+      {latest && !batch && draft.items.length > 1 && props.onCompleteDay && source?.rawText
+        ? <Suspense fallback={pendingList}>
+          <CompleteDay key={draft.id + draft.updatedAt} draft={draft} source={source.rawText} busy={busy}
+            add={props.onCompleteDay} review={openReview}>{pendingList}</CompleteDay>
+        </Suspense>
+        : pendingList}
     </div>}
     <footer>
       {rows.length > 0 && <button className="text-button" type="button" onClick={() => void copySchedule()}><Copy size={15} />复制日程</button>}

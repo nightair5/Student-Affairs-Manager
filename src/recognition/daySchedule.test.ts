@@ -52,6 +52,86 @@ function blocked(draft: ExtractionDraft, text: string, value: string) {
   expect(draft).toEqual(original)
 }
 
+describe('reviewing one month on an evidence-linked cloud schedule', () => {
+  const text = '16日安排：9:15领取登记表，14:20前提交回执。'
+
+  function cloud(content = text) {
+    const draft = prepare(content)
+    const result = draft.recognitionResult!
+    result.modelName = 'deepseek-v4-flash'
+    const [first, second] = tasksOf(result)
+    second.dependencyTempIds = [first.tempId]
+    result.ambiguities = result.timePoints.map((point, index) => {
+      point.confidence = 0.9
+      point.evidenceIds = index ? [second.evidenceIds[0], first.evidenceIds[0]] : [first.evidenceIds[0]]
+      const quote = result.evidence.find(ref => ref.id === point.evidenceIds[0])!.quote
+      point.rawText = index ? quote : quote.split('：')[1]
+      return {
+        id: 'date-' + index, field: index ? '日程日期' : '日期', options: [], evidenceIds: [...point.evidenceIds],
+        message: '原文只写了“16日”，请核对“' + point.rawText + '”对应的月份。',
+      }
+    })
+    return draft
+  }
+
+  it('previews source order, edits pending dates only, and leaves final confirmation to the user', () => {
+    const draft = cloud()
+    const channel = '提交渠道未说明。'
+    draft.recognitionResult!.quality.reviewReasons = ['“16日”未写月份，按参考时间归一为2026-02-16，需确认。', channel]
+    draft.recognitionResult!.timePoints.reverse()
+    expect(reviewTimeReasons(draft.recognitionResult!, draft.recognitionResult!.timePoints))
+      .toEqual(['原文只写了“16日”，请核对年月。', channel])
+    const original = structuredClone(draft)
+    const deadlines = ['2026-04-16T09:15', '2026-04-16T14:20']
+    expect(daySchedule(draft, text)?.day).toBe(16)
+    expect(previewDaySchedule(draft, text, month).items.map(row => row.deadline)).toEqual(deadlines)
+    const { draft: next, error, feedback } = applyDaySchedule(draft, text, month, edited)
+    expect(error).toBe('')
+    expect(draft).toEqual(original)
+    expect(next.items.map(item => item.suggestion.deadline)).toEqual(deadlines)
+    expect(next.items.every(item => item.selected && item.status === '待确认' && item.history?.length === 1)).toBe(true)
+    expect(next.recognitionResult!.evidence).toEqual(original.recognitionResult!.evidence)
+    expect(next.recognitionResult!.materials).toEqual(original.recognitionResult!.materials)
+    expect(reviewTimeReasons(next.recognitionResult!, next.recognitionResult!.timePoints)).toEqual([channel])
+    expect(next.recognitionResult!.quality.reviewReasons).toEqual(original.recognitionResult!.quality.reviewReasons)
+    expect(feedback?.correctedKind).toContain(month)
+    expect(reviewPlanInput(next, []).error).toBe('')
+    blocked(next, text, '2026-05')
+  })
+
+  it('rejects competing dates, changed or ambiguous text, swapped clocks and time zones', () => {
+    const base = cloud()
+    for (const altered of [text + '明天有变。', text + '时区为美东时间。', text.replace('安排', '仅限入围者'),
+      text.replace('16日', '6月16日'), text.replace('9:15', '19:15'), text.replace('提交回执', '提交资料')]) {
+      blocked(base, altered, month)
+    }
+    blocked(cloud(text.replace('9:15', '19:15')), text.replace('9:15', '19:15'), month)
+    for (const breakGraph of [
+      (d: ExtractionDraft) => { d.items[0].selected = false },
+      (d: ExtractionDraft) => { d.items[0].status = '已确认' },
+      (d: ExtractionDraft) => { d.items[1].status = '已拒绝' },
+      (d: ExtractionDraft) => { tasksOf(d.recognitionResult!)[0].selected = false },
+      (d: ExtractionDraft) => { tasksOf(d.recognitionResult!)[1].inferenceLevel = 'strong_inference' },
+      (d: ExtractionDraft) => { tasksOf(d.recognitionResult!)[1].dependencyTempIds = ['unknown'] },
+      (d: ExtractionDraft) => { tasksOf(d.recognitionResult!)[0].dependencyTempIds = [d.items[1].suggestion.id] },
+      (d: ExtractionDraft) => { d.recognitionResult!.ambiguities[1].field = '适用条件' },
+      (d: ExtractionDraft) => { d.recognitionResult!.ambiguities[1].message = '请核对办理日期' },
+      (d: ExtractionDraft) => { d.recognitionResult!.conflicts.push({ id: 'other', type: 'deadline', message: '冲突',
+        requiresDecision: true, evidenceIds: [], entityTempIds: [] }) },
+      (d: ExtractionDraft) => { d.recognitionResult!.timePoints[1].evidenceIds.pop() },
+      (d: ExtractionDraft) => { d.recognitionResult!.timePoints[0].rawText = '9:05' },
+      (d: ExtractionDraft) => { d.recognitionResult!.timePoints[0].timezone = 'Asia/Tokyo' },
+      (d: ExtractionDraft) => { d.recognitionResult!.timePoints[0].type = 'event_start' },
+      (d: ExtractionDraft) => { d.recognitionResult!.timePoints[0].relatedTaskTempIds = [d.items[1].suggestion.id] },
+      (d: ExtractionDraft) => { d.recognitionResult!.materials[0].relatedTaskTempIds.push(d.items[1].suggestion.id) },
+    ]) {
+      const draft = structuredClone(base)
+      breakGraph(draft)
+      blocked(draft, text, month)
+    }
+  })
+})
+
 describe('apply one reviewed year and month to a local schedule', () => {
   it.each(['Asia/Shanghai', 'America/New_York'])('previews all three clocks and retains evidence in %s', timezone => {
     const draft = prepare(notice, timezone)

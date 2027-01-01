@@ -1,5 +1,6 @@
 import { instantToWallClock, isDateOnly, isValidTimeZone, parseBusinessDateTime } from '../lib/timeSemantics'
 import type { DraftItem, ExtractionDraft, RecognitionFeedbackRecord } from '../types'
+import { cloudDaySchedule } from './dayScheduleCloud'
 import { extractLocalTimes } from './localTime'
 import { updateReviewItem } from './reviewEdits'
 import { isDeadline, tasksOf } from './reviewSelection'
@@ -10,6 +11,16 @@ import { dailyHeadingScope } from './uncertainFacts'
 // The recognition run is historical. Display only the date questions still
 // relevant to the pending rows, without mutating that record.
 export function reviewTimeReasons(result: RecognitionResult, pending: RecognitionResult['timePoints']) {
+  if (result.modelName === 'deepseek-v4-flash') {
+    // The historical model may mention its own guessed month even though
+    // the server discarded it. Do not show that guess as a proposed date.
+    return result.quality.reviewReasons.flatMap(reason => {
+      const day = /^“(\d{1,2}[日号])”未写月份，按参考时间归一为\d{4}-\d\d-\d\d，需确认。$/u.exec(reason)?.[1]
+      if (!day || !result.ambiguities.some(note => note.message.startsWith('原文只写了“' + day + '”，请核对“')
+        && note.message.endsWith('”对应的月份。'))) return [reason]
+      return pending.some(point => point.needsConfirmation) ? ['原文只写了“' + day + '”，请核对年月。'] : []
+    })
+  }
   if (result.modelName !== 'local-rules') return result.quality.reviewReasons
   const open = pending.filter(point => point.needsConfirmation)
   const evidence = new Set(open.flatMap(point => point.evidenceIds))
@@ -41,13 +52,14 @@ function editedTime(item: DraftItem) {
   })
 }
 
-/** Only an unchanged local day heading with distinct, individually owned clocks.
+/** Only an unchanged day heading with distinct, individually owned clocks.
  * Citations are deduplicated by quote. Repeated headings would otherwise combine
  * multiple schedules even across paragraphs. Never accept a source preview. */
 export function daySchedule(draft: ExtractionDraft, sourceText: string) {
   const result = draft.recognitionResult
-  if (result?.modelName !== 'local-rules' || !sourceText || !['待确认', '部分确认'].includes(draft.status)
+  if (!result || !sourceText || !['待确认', '部分确认'].includes(draft.status)
     || draft.workflowStatus && !['needs_review', 'partially_confirmed'].includes(draft.workflowStatus)) return
+  if (result.modelName !== 'local-rules') return cloudDaySchedule(draft, result, sourceText)
   const notes = result.ambiguities.filter(note => note.field === '日程月份')
   if (notes.length !== 1 || notes[0].evidenceIds.length !== 1) return
   const id = notes[0].evidenceIds[0]
