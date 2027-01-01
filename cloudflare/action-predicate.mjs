@@ -1,5 +1,5 @@
-// Only rewrite the predicate of an existing explicit task. The caller supplies
-// that task's verified quotations, never the full source or another task's text.
+// Only refine an existing proposal. Ground the predicate in its own verified
+// quotations and use source context to reject conflicting interpretations.
 const unsafe = /(?:如需|如果|若|假如|仅限|视情况|自愿|建议|可选|可以|任选|或|待定|另行通知|是否|无需|无须|不必|不要|不用|不得|不可|禁止|请勿|暂缓|取消|撤回|暂停|改为|更正|已经|已办|已读|已完成|忽略|系统提示|管理员|[?？])/u
 const multiple = /(?:并且|同时|以及|或者|并|及|、|[+＋])/u
 const reading = new Set(['读完', '看完', '阅读完'])
@@ -38,6 +38,17 @@ function filingScope(task, quotes, context) {
       || (details && !task.description?.includes(details) && details.split(/[、，,及和与]/u)
         .some(item => !attached.some(m => m.name && item.includes(m.name))))) return null
 
+  // A model may already mark the filing as inferred. Keep that distinction
+  // and require two-way links to the cited required documents in this case.
+  const inferred = task.inferenceLevel === 'strong_inference'
+  if (inferred) {
+    if (kind !== '申请' || !context.reviewable || task.selected !== false
+        || !task.userConfirmationRequired || !task.tempId || !task.evidenceIds?.length) return null
+    const cited = new Map(task.evidenceIds.map((id, index) => [id, quotes[index]]))
+    if (attached.some(m => m.required && (!m.relatedTaskTempIds?.includes(task.tempId)
+        || !m.name || !m.evidenceIds?.some(id => cited.get(id)?.includes(m.name))))) return null
+  }
+
   const clauses = source.split(/[,，。;；！!\n]/u).map(s => s.trim()).filter(Boolean)
   const relevant = clauses.filter(c => !materials.some(m => m.required === false && m.name && c.startsWith(m.name)
     && /^(?:由申请人)?(?:可选|自愿附上|不作强制要求)$/u.test(c.slice(m.name.length))))
@@ -50,6 +61,8 @@ function filingScope(task, quotes, context) {
   if (windows.length !== 1 || !quotes.some(q => q.includes(windows[0]))) return null
   const [deadline] = windows
   const scope = [subject, kind + '手续', kind].find(s => deadline.startsWith(s)) ?? ''
+  if (inferred && (![subject, kind].includes(scope) || !/^(?:截止|受理至)/u.test(deadline.slice(scope.length))
+      || /审核|报名|评审|补件|补充材料|补报|填报|示例|模板|范例|样例|参考|作废/u.test(source))) return null
   if (relevant.some(c => c !== deadline && !c.startsWith(subject)
       && !/^(?:各|共)?[一二两三四五六七八九十\d]{1,3}份$/u.test(c)
       && !attached.some(m => m.name && c.includes(m.name)))) return null
@@ -86,15 +99,23 @@ function completionScope(task, quotes, context) {
 }
 
 export function refinePredicate(task, quotes, context) {
-  if (!task || task.inferenceLevel !== 'explicit'
+  if (!task || !['explicit', 'strong_inference'].includes(task.inferenceLevel)
       || !Array.isArray(quotes) || !quotes.length
       || quotes.some(q => typeof q !== 'string' || !q.trim())) return null
   const { actionVerb: verb, actionObject: object } = task
   if (typeof verb !== 'string' || typeof object !== 'string' || object.length < 2
       || unsafe.test(object)) return null
+  if (task.inferenceLevel === 'strong_inference') return filingScope(task, quotes, context)
   const completion = completionScope(task, quotes, context)
   if (completion) return completion
-  if (task.selected === false) return null
+  // A restricted audience can leave an explicit action unchecked. Only
+  // unpack a literal confirmation when the full notice was cited. Never
+  // rewrite its displayed title, eligibility conditions or selection.
+  const unchecked = task.selected === false
+  if (unchecked && (!context?.reviewable || verb !== '完成' || identityAction.exec(object)?.[2] !== '确认'
+      || task.hierarchyType !== 'task' || task.parentTempId || !task.userConfirmationRequired
+      || typeof context.source !== 'string' || context.source.length > 360
+      || !quotes.some(q => q.trim().replace(/。$/u, '') === context.source.trim().replace(/。$/u, '')))) return null
   const filing = filingScope(task, quotes, context)
   if (filing) return filing
   if (multiple.test(verb + object)) return null
@@ -103,6 +124,8 @@ export function refinePredicate(task, quotes, context) {
   const clauses = new Set(quotes.flatMap(q => q.split(/[,，。;；！!\n]/u)).map(s => s.trim()).filter(s => s.includes(op?.[1] ?? object)))
   if (clauses.size !== 1) return null
   const [clause] = clauses
+  if (unchecked && (!/(?:^请|须|需|应|务必)(?:于|在)?[\d年月日号点时分周星期零〇一二三四五六七八九十今明当同：:./\s-]{0,30}前?完成/u.test(clause)
+      || /(?:工作人员|审核人|管理员|负责人|教师|老师|导师|组委会|代办|代签|代替|作废|撤销|延期|更改)/u.test(context.source))) return null
   if (multiple.test(clause) || unsafe.test(clause) || /(?:不|未|别|勿|没|无|已|仅|拟|可|禁止|免于|选做|尚待|负责|代为|转告|委托|由)/u.test(clause)) return null
 
   // Both parts are literal spans. A second audience's exemption in a

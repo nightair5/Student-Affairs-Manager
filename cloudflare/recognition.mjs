@@ -210,7 +210,7 @@ function reviewDependencies(tasks, ambiguities) {
 
 // If the model only quoted the two dates, restore the immediately preceding
 // subject of a change notice. Neither its deadline nor its selection changes.
-function citeRescheduledWork(tasks, pair, citations, evidence, source, entries) {
+function citeRescheduledWork(tasks, pair, citations, evidence, source, entries, materials) {
   if (entries.length >= 120 || PROMPT_INJECTION_SIGNAL.test(source)) return
   const [old, revised] = [...pair].sort((a, b) => source.indexOf(a.rawText) - source.indexOf(b.rawText))
   const matched = tasks.filter(t => pair.every(p => p.relatedTaskTempIds.includes(t.tempId)))
@@ -220,7 +220,14 @@ function citeRescheduledWork(tasks, pair, citations, evidence, source, entries) 
   if (!subject || subject.length < 2 || subject.length > 48 || source.split(subject).length !== 2
       || task.evidenceIds.length >= 20 || task.evidenceIds.some(id => evidence.get(id)?.quote.includes(subject))
       || !citations.every(c => task.evidenceIds.includes(c.id))
-      || !task.timePointTempIds.includes(revised.tempId) || task.timePointTempIds.includes(old.tempId)) return
+      || !task.timePointTempIds.includes(revised.tempId)) return
+  const named = materials.filter(m => m.name === subject && m.relatedTaskTempIds.length === 1
+    && m.relatedTaskTempIds[0] === task.tempId && task.materialTempIds.includes(m.tempId)
+    && pair.every(p => p.relatedTaskTempIds.length === 1 && p.relatedMaterialTempIds.includes(m.tempId))
+    && m.evidenceIds.some(id => citations.some(c => c.id === id)))
+  // Some responses preserve both deadline links. Keep both for review and
+  // only share a heading if both dates also point back to the same hand-in.
+  if (task.timePointTempIds.includes(old.tempId) && (named.length !== 1 || task.timePointTempIds.length !== 2)) return
   const line = source.split(/[。；;！？\n]/u).find(s => s.startsWith(subject))
   const heading = line?.split(/[，,：:]/u)[0]
   if (!heading || source.split(old.rawText).length !== 2 || source.split(revised.rawText).length !== 2
@@ -238,11 +245,13 @@ function citeRescheduledWork(tasks, pair, citations, evidence, source, entries) 
     entries.push(ref)
   }
   task.evidenceIds.push(id)
+  if (named.length === 1 && named[0].evidenceIds.length < 20
+      && !named[0].evidenceIds.some(key => evidence.get(key)?.quote.includes(subject))) named[0].evidenceIds.push(id)
 }
 
 // Use both the linked pair and its quoted change statement. Chronological order
 // alone is unsafe: a deadline can move forward as well as back.
-function guardChangedDates(conflicts, points, entries, ambiguities, source, tasks) {
+function guardChangedDates(conflicts, points, entries, ambiguities, source, tasks, materials) {
   const evidence = new Map(entries.map(e => [e.id, e]))
   for (const conflict of conflicts) {
     const pair = points.filter(p => p.type.endsWith('_deadline') && conflict.entityTempIds.includes(p.tempId))
@@ -258,7 +267,7 @@ function guardChangedDates(conflicts, points, entries, ambiguities, source, task
     const old = pair.filter(p => statement.indexOf(p.rawText) >= 0 && beforeChange(p)
       && statement.indexOf(p.rawText) === statement.lastIndexOf(p.rawText))
     const resolved = old.length === 1 && pair.some(p => p !== old[0] && statement.indexOf(p.rawText) + p.rawText.length > marker)
-    if (resolved) citeRescheduledWork(tasks, pair, citations, evidence, source, entries)
+    if (resolved) citeRescheduledWork(tasks, pair, citations, evidence, source, entries, materials)
     const uncertain = resolved ? old : pair
     for (const point of uncertain) {
       point.needsConfirmation = true
@@ -309,12 +318,54 @@ function creationWithAttachment(task, attached, point, source, cited) {
   return { first, left, second, right, quantity }
 }
 
+// One umbrella task may carry two materials with different mandatory verbs.
+// Require the two verb-object pairs in source order, their individual material
+// citations and the containing task's evidence. Neither item is auto-selected.
+function pairedMaterialActions(task, attached, point, source, cited, evidence) {
+  if (source.length > 450 || task.completionCriteria.length || attached.length !== 2 || task.materialTempIds.length !== 2
+      || attached.some(m => !m.required || !task.materialTempIds.includes(m.tempId)
+        || m.relatedTaskTempIds.length !== 1 || m.relatedTaskTempIds[0] !== task.tempId)
+      || /示例|举例|代办|代为|自愿|可选|无须办理|无需申请|暂缓|取消|另行|更正|[？?]/u.test(source)) return
+  const trimmed = source.trim()
+  const handling = /^(申请|办理|登记|申领)([\p{Script=Han}A-Za-z0-9]{2,24})时[，,](?:应|须|需|必须|务必)(出示|展示|携带)([\p{Script=Han}A-Za-z0-9]{2,24})[，,]?并(?:同时)?(提交|上交|递交)([\p{Script=Han}A-Za-z0-9]{2,24})(?=[。；;]|$)/u.exec(trimmed)
+  const production = /^(?:学生|同学们?)?(?:请|应|须|需|必须|务必)?(制作|绘制|撰写|编写)([\p{Script=Han}A-Za-z0-9]{2,24})[，,]?并(?:同时)?(提交|递交|上交|附上)([\p{Script=Han}A-Za-z0-9]{2,24})(?=[。；;]|$)/u.exec(trimmed)
+  if (!handling && !production) return
+  const [first, left, second, right] = handling ? handling.slice(3) : production.slice(1)
+  if (left.includes(right) || right.includes(left) || /及|以及|与|或|和|并|另|无须|不|无需|若|免|改为|由|老师|代替|示范|提前|以后|之后/u.test(left + right)) return
+  const rest = trimmed.slice((handling || production)[0].length)
+  if (handling) {
+    if (point || task.inferenceLevel !== 'strong_inference' || task.selected || !task.description?.includes(handling[1] + handling[2] + '时')
+        || task.actionVerb !== handling[1] || task.actionObject !== handling[2]
+        || !cited.some(e => e.quote.includes(handling[0]))
+        || (rest && !/^[。；;](?:(?:随附|所附|附件)[^。！？；;]{1,40}(?:仅供参考|系参考资料|为参考资料)(?:[，,](?:无需|无须)提交)?。?)?$/u.test(rest))) return
+  } else {
+    if (task.actionVerb !== first + '并' + second || !task.actionObject.includes(left) || !task.actionObject.includes(right)
+        || task.title !== first + left + '并' + second + right) return
+    if (point) {
+      if (point.type !== 'submission_deadline' || point.relatedTaskTempIds.length !== 1 || !point.rawText
+          || !/^[。；;](?:提交)?截止(?:时刻|日期|时间)?(?:见备注)?[：:]/u.test(rest)
+          || rest.replace(/^[。；;][^：:]+[：:]/u, '').replace(/。$/u, '') !== point.rawText
+          || !point.evidenceIds.some(id => evidence.get(id)?.quote.includes(point.rawText))
+          || /如果|若|或|未|待|暂|之前另|更改/u.test(rest)) return
+    } else if (rest && rest !== '。') return
+  }
+  for (const [verb, name] of [[first, left], [second, right]]) {
+    const phrase = verb + name
+    if (source.split(phrase).length !== 2 || !cited.some(e => e.quote.includes(phrase))
+        || !attached.some(m => m.name === name && m.evidenceIds.some(id => {
+          const quote = evidence.get(id)?.quote
+          return quote && source.includes(quote) && quote.includes(phrase)
+        }))) return
+  }
+  return { first, left, second, right }
+}
+
 // Split only explicit, independent verb-object pairs in a single quoted
 // requirement. Two documents submitted together remain one action.
 function splitObligations(list, materials, tasks, evidence, source, points, events) {
   for (const task of [...list]) {
     if (task.hierarchyType !== 'task' || task.parentTempId || task.dependencyTempIds.length
-        || task.inferenceLevel !== 'explicit' || task.selected === false || task.timePointTempIds.length > 1 || tasks.length >= 20 || list.length >= 20
+        || task.timePointTempIds.length > 1 || tasks.length >= 20 || list.length >= 20
         || tasks.some(t => t.parentTempId === task.tempId || t.dependencyTempIds.includes(task.tempId))
         || PROMPT_INJECTION_SIGNAL.test(source)) continue
     const linked = points.filter(p => p.relatedTaskTempIds.includes(task.tempId))
@@ -322,7 +373,10 @@ function splitObligations(list, materials, tasks, evidence, source, points, even
     if (linked.length !== task.timePointTempIds.length || (shared && shared.tempId !== task.timePointTempIds[0])) continue
     const cited = task.evidenceIds.map(id => evidence.get(id)).filter(e => e && source.includes(e.quote))
     const attached = materials.filter(m => task.materialTempIds.includes(m.tempId) || m.relatedTaskTempIds.includes(task.tempId))
-    const creation = creationWithAttachment(task, attached, shared, source, cited)
+    const paired = !events.length && tasks.length === 1 && points.length === linked.length
+      && pairedMaterialActions(task, attached, shared, source, cited, evidence)
+    if (!paired && (task.inferenceLevel !== 'explicit' || task.selected === false)) continue
+    const creation = paired || creationWithAttachment(task, attached, shared, source, cited)
     if (shared && !creation && (shared.type !== 'event_start' || shared.relatedTaskTempIds.length >= 20
         || !shared.rawText || source.split(shared.rawText).length !== 2
         || !shared.evidenceIds.some(id => evidence.get(id)?.quote.includes(shared.rawText))
@@ -560,6 +614,49 @@ function channelOrNull(value) {
   return /^(?:上传|上交|提交|交付|发送|报送|递交|交|提供|填写|未说明|未指定|未提及|不详|未知|待定)$/u.test(name) ? null : name || null
 }
 
+// A contradictory "information only" flag can erase an explicit preparation
+// instruction. Require an independently quoted final sentence, the same words
+// in the action reason and a concrete document. Do not infer a deadline from
+// a reviewer's schedule or convert preparation into submission.
+function citedPreparation(raw, source, evidence, summary) {
+  if (summary.notificationType !== 'information_only' || summary.requiresAction !== true
+      || typeof summary.actionReason !== 'string' || raw.projectMatch?.decision !== 'standalone_task'
+      || source.length > 380 || raw.conflicts?.length || raw.milestones?.length || raw.projectSuggestion
+      || raw.projectMatch?.matchedProjectId || PROMPT_INJECTION_SIGNAL.test(source)
+      || /不用|不要|不必|无须|无需|不得|取消|并非|可以|如果|如需|条件|示例|样例|举例|例如|暂缓|可选|自愿|已经|仅限|[“”‘’「」?？]/u.test(source)
+      || /不需|无需|不必|没有要求|并非|不是|无须|不用/u.test(summary.actionReason)) return
+  const last = source.trim().replace(/[。！!]$/u, '').split(/[。；;！!\n]/u).at(-1).trim()
+  const match = /^(?:请(?:同学们|大家)?|现在|目前|务必)(?:先)?(?:把([\p{Script=Han}A-Za-z0-9]{2,30})准备好|准备好?([\p{Script=Han}A-Za-z0-9]{2,30}))$/u.exec(last)
+  const object = match?.[1] || match?.[2]
+  if (!object || !/(?:说明|报告|表格|计划书|申请表|证明|清单|提纲|初稿|记录|材料|文件)$/u.test(object)
+      || /或者|以及|同时|并|再|与|和|提交|上交|交给|上传|领取|转告|老师|导师|由|代为|[年月日号点时]前/u.test(object)
+      || !summary.actionReason.includes(last) || source.split(last).length !== 2) return
+  const refs = evidence.filter(e => e.quote.replace(/[。！!]$/u, '') === last)
+  if (refs.length !== 1 || (new Set(evidence.map(e => e.id))).size !== evidence.length) return
+  const action = refs[0].id
+  const tasks = raw.standaloneTasks || raw.tasks || []
+  const materials = raw.materials || []
+  if (!Array.isArray(tasks) || !Array.isArray(materials) || tasks.length > 1 || materials.length > 1) return
+  const [task] = tasks
+  const [material] = materials
+  if (task && (task.actionVerb !== '准备' || task.actionObject !== object || !strings(task.evidenceIds).includes(action))) return
+  if (material && (material.name !== object || !strings(material.evidenceIds).includes(action))) return
+  if (task) {
+    if (task.title !== '准备' + object || task.parentTempId || task.timePointTempIds?.length
+        || raw.events?.length || raw.timePoints?.length || (raw.tasks && raw.standaloneTasks)) return
+    return { sourceSummary: { ...summary, notificationType: 'uncertain' },
+      standaloneTasks: [{ ...task, selected: false }], materials: materials.map(m => ({ ...m, selected: false })) }
+  }
+  if (material || raw.events?.length || raw.timePoints?.length || evidence.some(e => ['prep-action', 'prep-document'].includes(e.id))) return
+  const link = { evidenceIds: [action], selected: false, confidence: 0.7 }
+  return {
+    sourceSummary: { ...summary, notificationType: 'uncertain' },
+    standaloneTasks: [{ ...link, tempId: 'prep-action', title: '准备' + object, actionVerb: '准备', actionObject: object,
+      description: last, inferenceLevel: 'strong_inference', materialTempIds: ['prep-document'] }],
+    materials: [{ ...link, tempId: 'prep-document', name: object, required: true, relatedTaskTempIds: ['prep-action'] }],
+  }
+}
+
 export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone = 'Asia/Shanghai') {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.schemaVersion !== '2.0') return null
   const rawEvidence = Array.isArray(raw.evidence) ? raw.evidence : []
@@ -569,6 +666,8 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone 
     if (!quote || !sourceContent.includes(quote)) return []
     return [{ id: text(item.id, 100, `evidence-${index + 1}`), sourceId: 'pending-source', quote, quotedText: quote, field: ['title', 'deadline', 'materials', 'description', 'project', 'milestone', 'event', 'requirement'].includes(item.field) ? item.field : 'description', extractionMethod: 'ai', confidence: number01(item.confidence, 0.8) }]
   })
+  const prep = raw.sourceSummary && citedPreparation(raw, sourceContent, evidence, raw.sourceSummary)
+  if (prep) raw = { ...raw, ...prep, quality: { ...raw.quality, needsHumanReview: true } }
   const evidenceIds = new Set(evidence.map((item) => item.id))
   const normalizeTasks = (items, limit = 20) => Array.isArray(items) ? items.slice(0, limit).map((item, index) => normalizeTask(item, index, evidenceIds)).filter(Boolean) : []
   const milestones = (Array.isArray(raw.milestones) ? raw.milestones : []).slice(0, 10).flatMap((item, index) => {
@@ -836,9 +935,9 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone 
   }
   guardAudience(allTasks(), events, ambiguities, evidence, trustedActionContent, materials, timePoints)
   if (!informationOnly && !PROMPT_INJECTION_SIGNAL.test(sourceContent)) {
-    guardQuotedTime({ points: timePoints, conflicts, ambiguities, evidence: evidenceById, source: trustedActionContent, timezone })
+    guardQuotedTime({ points: timePoints, conflicts, ambiguities, evidence: evidenceById, source: trustedActionContent, timezone, tasks: allTasks(), events })
   }
-  guardChangedDates(conflicts, timePoints, evidence, ambiguities, trustedActionContent, allTasks())
+  guardChangedDates(conflicts, timePoints, evidence, ambiguities, trustedActionContent, allTasks(), materials)
   const missingDependency = reviewDependencies(allTasks(), ambiguities)
   const taskCount = allTasks().filter((task) => task.hierarchyType === 'task').length
   const subtaskCount = allTasks().filter((task) => task.hierarchyType === 'subtask').length

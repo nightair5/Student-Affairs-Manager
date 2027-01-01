@@ -83,6 +83,60 @@ test('an explicit creation and attachment keep the shared window and each has it
   assert.equal(run(src, t, p, { materials: [materials[0], { ...materials[1], required: false }] }).standaloneTasks.length, 1)
 })
 
+test('a conditional request to present and hand in preserves the condition and excludes reference documents', () => {
+  const line = '办理场地借用时，须出示工作证并递交场地预约单。'
+  const background = '附件《区域图》仅供参考，无需提交。'
+  const materials = ['工作证', '场地预约单'].map((name, i) => ({
+    tempId: 'm' + i, name, evidenceIds: ['q' + i], relatedTaskTempIds: ['t'], required: true,
+  }))
+  const t = { ...task('办理', '场地借用'), inferenceLevel: 'strong_inference', selected: false,
+    timePointTempIds: [], materialTempIds: ['m0', 'm1'], description: line }
+  const parse = (source, list = materials, citation = line) => run(source, t, null, {
+    evidence: [evidence('e', citation), evidence('q0', '出示工作证'), evidence('q1', '递交场地预约单')],
+    materials: list, timePoints: [],
+  })
+  const result = parse(line + background)
+  for (const view of [result, normalizeRecognitionResult(result, line + background, ref)]) {
+    assert.deepEqual(view.standaloneTasks.map(row => row.title), ['出示工作证', '递交场地预约单'])
+    view.standaloneTasks.forEach((row, i) => {
+      assert.equal(row.description, line)
+      assert.equal(row.selected, false)
+      assert.equal(row.inferenceLevel, 'strong_inference')
+      assert.deepEqual(row.materialTempIds, ['m' + i])
+      assert.deepEqual(view.materials[i].relatedTaskTempIds, [row.tempId])
+    })
+    assert.equal(view.materials.length, 2)
+  }
+  for (const source of ['示例：' + line, line + '也可只交电子版。', line.replace('须', '可选择'), line.replace('并', '或')]) {
+    assert.ok(parse(source, materials, source).standaloneTasks.length <= 1)
+  }
+  assert.equal(parse(line, [materials[0], { ...materials[1], required: false }]).standaloneTasks.length, 1)
+  assert.equal(parse(line, materials, '办理场地借用').standaloneTasks.length, 1)
+})
+
+test('two separately cited actions on a shared deadline cannot be replaced by two co-submitted documents', () => {
+  const a = '同学须撰写实践记录'
+  const b = '并同时提交访谈授权书'
+  const suffix = '；截止时间：' + when + '。'
+  const src = a + '，' + b + suffix
+  const p = { ...timePoint('submission_deadline', when), evidenceIds: ['d'], relatedMaterialTempIds: ['m0', 'm1'] }
+  const materials = ['实践记录', '访谈授权书'].map((name, i) => ({
+    tempId: 'm' + i, name, evidenceIds: ['q' + i], relatedTaskTempIds: ['t'], required: true,
+  }))
+  const t = { ...task('撰写并提交', '实践记录及访谈授权书', '撰写实践记录并提交访谈授权书'),
+    evidenceIds: ['q0', 'q1'], materialTempIds: ['m0', 'm1'] }
+  const parse = (source, list = materials) => run(source, t, p, {
+    evidence: [evidence('q0', a), evidence('q1', b), evidence('d', suffix.slice(1, -1))], materials: list,
+  })
+  const result = parse(src)
+  checkLinks(result, src)
+  assert.deepEqual(result.standaloneTasks.map(row => row.title), ['撰写实践记录', '提交访谈授权书'])
+  assert.deepEqual(normalizeRecognitionResult(result, src, ref).standaloneTasks, result.standaloneTasks)
+  for (const source of ['无需' + src, src.replace('，并', '，可选，'), src.replace('截止时间', '预计截止时间'),
+    '提交实践记录及访谈授权书' + suffix, src + '后续有变更。']) assert.ok(parse(source).standaloneTasks.length <= 1)
+  assert.equal(parse(src, [{ ...materials[0], evidenceIds: ['q1'] }, materials[1]]).standaloneTasks.length, 1)
+})
+
 test('a trailing eligibility sentence applies to the whole schedule and stays reviewable', () => {
   const first = when + '召开进度例会'
   const second = '携带项目记录'
@@ -298,8 +352,60 @@ test('a revised deadline cites the named subject alongside both dates and stays 
     assert.equal(x.timePoints[0].selected, false)
     assert.deepEqual(x.standaloneTasks[0].timePointTempIds, ['p1'])
   }
+  const both = { ...input,
+    timePoints: dates.map(date => ({ ...date, relatedMaterialTempIds: ['m'] })),
+    standaloneTasks: [{ ...input.standaloneTasks[0], timePointTempIds: ['p1', 'p0'], materialTempIds: ['m'] }],
+    materials: [{ tempId: 'm', name: subject, relatedTaskTempIds: ['t'], evidenceIds: ['e1'] }],
+  }
+  const linked = normalizeRecognitionResult(both, notice, ref)
+  for (const view of [linked, normalizeRecognitionResult(linked, notice, ref)]) {
+    const entry = view.evidence.find(e => e.quote === subject + '延期')
+    assert.ok(entry)
+    assert.deepEqual(view.standaloneTasks[0].evidenceIds, ['e0', 'e1', entry.id])
+    assert.deepEqual(view.materials[0].evidenceIds, ['e1', entry.id])
+    assert.deepEqual(view.standaloneTasks[0].timePointTempIds, ['p1', 'p0'])
+    assert.equal(view.timePoints[0].selected, false)
+    assert.equal(view.conflicts[0].requiresDecision, true)
+  }
+  const broken = normalizeRecognitionResult({ ...both, timePoints: dates }, notice, ref)
+  assert.deepEqual(broken.materials[0].evidenceIds, ['e1'])
+  assert.deepEqual(broken.standaloneTasks[0].evidenceIds, ['e0', 'e1'])
   for (const src of [notice.replace(subject, '其他材料'), notice.replace('延期，', '延期，结课作品'),
     notice.replace('，现在是', '，教案现在是'), '未通知' + notice, notice.replace('延期', '是否延期'), notice + subject + '另交。']) {
     assert.deepEqual(normalizeRecognitionResult(input, src, ref).standaloneTasks[0].evidenceIds, ['e0', 'e1'])
   }
+})
+
+test('a quoted document preparation can survive a contradictory information-only label without a guessed date', () => {
+  const phrase = '请大家先把实习提纲准备好'
+  const source = '教务处近期组织复核，日期另行通知；' + phrase + '。'
+  const base = {
+    schemaVersion: '2.0', projectMatch: { decision: 'standalone_task' },
+    sourceSummary: { requiresAction: true, notificationType: 'information_only', actionReason: '明确要求' + phrase },
+    evidence: [evidence('e', phrase)],
+  }
+  const parse = (raw = base, src = source) => normalizeRecognitionResult(raw, src, ref)
+  const result = parse()
+  for (const view of [result, parse(result)]) {
+    assert.deepEqual(view.standaloneTasks.map(t => t.title), ['准备实习提纲'])
+    assert.equal(view.standaloneTasks[0].selected, false)
+    assert.equal(view.standaloneTasks[0].inferenceLevel, 'strong_inference')
+    assert.deepEqual(view.standaloneTasks[0].evidenceIds, ['e'])
+    assert.equal(view.materials[0].selected, false)
+    assert.deepEqual(view.materials[0].relatedTaskTempIds, [view.standaloneTasks[0].tempId])
+    assert.deepEqual(view.timePoints, [])
+    assert.deepEqual(view.events, [])
+    assert.equal(view.quality.needsHumanReview, true)
+    assert.ok(!validateRecognitionQuality(view, source).issues.some(i => i.code === 'INVALID_REFERENCE'))
+  }
+  const existing = { ...task('准备', '实习提纲'), timePointTempIds: [] }
+  const retained = parse({ ...base, standaloneTasks: [existing] })
+  assert.equal(retained.standaloneTasks[0].tempId, 't')
+  assert.equal(retained.standaloneTasks[0].selected, false)
+  for (const prefix of ['不要', '如果收到提醒；', '示例：', '老师说：', '无需办理；', '仅限参加者；']) {
+    assert.deepEqual(parse(base, prefix + phrase + '。').standaloneTasks, [])
+  }
+  for (const bad of [{ evidence: [] }, { sourceSummary: { ...base.sourceSummary, requiresAction: false } },
+    { sourceSummary: { ...base.sourceSummary, actionReason: '无需办理' } }, { evidence: [evidence('e', '实习提纲')] },
+    { standaloneTasks: [task('提交', '实习提纲')] }]) assert.deepEqual(parse({ ...base, ...bad }).standaloneTasks, [])
 })

@@ -153,7 +153,47 @@ function laterDate(points, evidence, line, ambiguities, timezone) {
   }
 }
 
-export function guardQuotedTime({ points, conflicts, ambiguities, evidence, source, timezone }) {
+// “Before the next session starts” can qualify a personal action without
+// scheduling that session. Require both directions of the link and the exact
+// instruction in a shared citation. A separately scheduled event wins.
+function beforeNextSession(point, tasks, evidence, source, ambiguities) {
+  if (point.type !== 'event_start' || point.normalizedValue !== null || point.relatedTaskTempIds.length !== 1
+      || !/^下一?次[\p{Script=Han}]{0,12}(?:课|会议|例会|组会|培训|研讨会|讲座|活动|排练|考试)开始之?前$/u.test(point.rawText)
+      || source.split(point.rawText).length !== 2) return
+  const owners = tasks.filter(t => t.timePointTempIds.includes(point.tempId))
+  if (owners.length !== 1) return
+  const [task] = owners
+  if (task.tempId !== point.relatedTaskTempIds[0] || task.timePointTempIds.length !== 1
+      || task.inferenceLevel !== 'explicit' || !task.actionObject
+      || !/^(?:看完|读完|阅读|预习|复习|核对|检查|准备|整理|打印|下载|完成)$/u.test(task.actionVerb)) return
+  const refs = point.evidenceIds.filter(id => task.evidenceIds.includes(id)).map(id => evidence.get(id))
+    .filter(ref => ref?.quote.includes(point.rawText) && source.includes(ref.quote))
+  if (refs.length !== 1) return
+  const [ref] = refs
+  const line = source.split(/[。；;！!\n]/u).find(s => s.includes(point.rawText))
+  if (!line || line.length > 180 || /[?？]|不必|不用|不要|不需|无须|无需|不再|并非|不要求|未要求|请勿|禁止|取消|是否|如果|改为|可能|自愿|可选/u.test(line)
+      || /提交|上交|上传|报名|注册|参加|签到|提前|推迟|延期|另行|[年月日号点时分]前/u.test(line)
+      || otherAnchor.test(line) || /\d{1,2}[月日号点时:：]/u.test(line)) return
+  const clause = ref.quote.split(/[，,。；;！!\n]/u).find(s => s.includes(point.rawText))
+  if (!clause) return
+  const [before, after] = clause.split(point.rawText)
+  if (!after.startsWith(task.actionVerb)
+      || (!before.includes(task.actionObject) && !after.slice(task.actionVerb.length).includes(task.actionObject))) return
+  const prior = ambiguities.find(a => a.evidenceIds.length === 1 && a.evidenceIds[0] === ref.id
+    && /^(?:.*开始时间|.*截止时间|日期|时间)$/u.test(a.field) && a.message.includes(point.rawText))
+  const id = 'before-' + point.tempId.slice(0, 80)
+  if (!prior && (ambiguities.length >= 30 || ambiguities.some(a => a.id === id))) return
+  Object.assign(point, { type: 'task_deadline', precision: 'relative', isAllDay: false,
+    normalizedValue: null, needsConfirmation: true, selected: false })
+  if (prior) prior.field = '任务截止时间'
+  else ambiguities.push({ id, field: '任务截止时间', message: '请核对“' + point.rawText + '”对应的截止时间。',
+    options: [], evidenceIds: [ref.id] })
+}
+
+export function guardQuotedTime({ points, conflicts, ambiguities, evidence, source, timezone, tasks, events }) {
+  if (events?.length === 0 && tasks?.length && points.length === 1 && !conflicts.length) {
+    beforeNextSession(points[0], tasks, evidence, source, ambiguities)
+  }
   const line = source.trim()
   if (line && line.length <= 250 && !conflicts.length && !/[。！!\n]/u.test(line.replace(/[。！!]+$/u, '')) && !otherAnchor.test(line)) {
     if (/\d月/u.test(line)) laterDate(points, evidence, line, ambiguities, timezone)

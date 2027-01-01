@@ -38,6 +38,26 @@ function registrationOnly(result, source, refs) {
       && names.includes(compact(m.name)) && quoted(m, compact(m.name)))
 }
 
+// A quoted schedule can support a topic even if its proposed tasks remain
+// unselected. In that case every clause must independently state the action.
+const shortVerbs = new Map([['确定', '定'], ['提交', '交'], ['上传', '传'], ['领取', '拿']])
+
+function quotedStep(task, point, refs, clauses) {
+  const when = compact(point.rawText)
+  const object = compact(task.actionObject)
+  if (!task.actionVerb || !object || task.parentTempId || task.hierarchyType !== 'task') return false
+  const explicit = task.inferenceLevel === 'explicit' && task.selected
+  const inferred = task.inferenceLevel === 'strong_inference' && !task.selected
+  if (!explicit && !inferred) return false
+  return task.evidenceIds.some(id => {
+    const quote = refs.get(id)
+    if (!point.evidenceIds.includes(id) || !quote?.includes(when) || !quote.includes(object)) return false
+    if (!clauses) return true
+    if (!clauses.includes(quote)) return false
+    return [task.actionVerb, shortVerbs.get(task.actionVerb)].some(verb => verb && quote === when + verb + object)
+  })
+}
+
 function scheduleTitle(result, source, refs) {
   const title = result.projectSuggestion.title
   const heading = /^([\p{Script=Han}A-Za-z0-9]{2,24}?)([二两三四五六七八九2-9])(?:件事|项安排|项任务)[：:]/u.exec(source)
@@ -46,6 +66,10 @@ function scheduleTitle(result, source, refs) {
       || /通知|提醒|注意|以下|今天|明天|本周|本月|大家|各位|同学|取消|项目名|题为|[有做的这]$|计划$/u.test(heading[1])) return
   const count = Number(heading[2]) || '零一二三四五六七八九'.indexOf(heading[2].replace('两', '二'))
   if (count !== result.milestones.length || count !== result.timePoints.length) return
+  if (/若|如需|如果|仅限|入选|入围|自愿|可选|取消|无需|不必|更正|修正|延期|改为|调整为|变更|原定|项目名称|命名为/u.test(compact(source))) return
+  const inferred = result.milestones.some(stage => stage.tasks.some(t => t.inferenceLevel === 'strong_inference'))
+  const clauses = inferred ? source.slice(heading[0].length).split(/[，,。；;\n]/u).map(compact).filter(Boolean) : null
+  if (clauses && clauses.length !== count) return
   const days = new Set()
   for (const stage of result.milestones) {
     if (stage.tasks.length !== 1 || stage.workPackages.length) return
@@ -53,12 +77,12 @@ function scheduleTitle(result, source, refs) {
     const point = result.timePoints.find(p => p.tempId === task.timePointTempIds[0])
     if (!point?.rawText || typeof point.normalizedValue !== 'string' || !point.type.endsWith('_deadline')
         || task.timePointTempIds.length !== 1 || point.relatedTaskTempIds.length !== 1
-        || point.relatedTaskTempIds[0] !== task.tempId || task.inferenceLevel !== 'explicit'
-        || !task.selected || !task.evidenceIds.some(id => point.evidenceIds.includes(id)
-          && refs.get(id)?.includes(compact(point.rawText)) && refs.get(id).includes(compact(task.actionObject)))) return
-    const date = /^(?:\d{4}年)?(\d{1,2})月(\d{1,2})[日号]/u.exec(compact(point.rawText))
-    if (!date || point.normalizedValue.slice(5, 10) !== date[1].padStart(2, '0') + '-' + date[2].padStart(2, '0')) return
-    days.add(point.normalizedValue.slice(0, 10))
+        || point.relatedTaskTempIds[0] !== task.tempId || !quotedStep(task, point, refs, clauses)) return
+    const date = /^(?:(\d{4})年)?(\d{1,2})月(\d{1,2})[日号]/u.exec(compact(point.rawText))
+    if (!date || (date[1] && point.normalizedValue.slice(0, 4) !== date[1])) return
+    const day = date[2].padStart(2, '0') + '-' + date[3].padStart(2, '0')
+    if (point.normalizedValue.slice(5, 10) !== day) return
+    days.add(day)
   }
   if (days.size === count) return heading[1] + (heading[1].endsWith('工作') ? '计划' : '工作计划')
 }

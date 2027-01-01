@@ -220,3 +220,80 @@ test('never inherit a different timezone, uncertain day, competing date or cross
     assert.deepEqual(input, snapshot)
   }
 })
+
+function sessionInput(phrase = '下次组会开始前', verb = '核对', object = '设备清单', quote = phrase + verb + object) {
+  return {
+    schemaVersion: '2.0', sourceSummary: { requiresAction: true }, projectMatch: { decision: 'standalone_task' },
+    standaloneTasks: [{ tempId: 'report', title: verb + object, actionVerb: verb, actionObject: object,
+      hierarchyType: 'task', inferenceLevel: 'explicit', evidenceIds: ['line'], timePointTempIds: ['next'] }],
+    timePoints: [{ ...point('next', phrase, null), type: 'event_start', precision: 'vague',
+      needsConfirmation: true, selected: false }],
+    evidence: [{ id: 'line', quotedText: quote }], events: [], ambiguities: [],
+  }
+}
+
+test('before a future session is a deadline only for the cited personal action', () => {
+  for (const raw of [sessionInput(), sessionInput('下一次培训开始之前', '阅读', '操作手册'),
+    sessionInput('下次讨论课开始前', '读完', '资料汇编', '资料汇编要在下次讨论课开始前读完')]) {
+    const source = raw.evidence[0].quotedText
+    const normalize = r => normalizeRecognitionResult(r, source, '2027-05-06T09:00:00+08:00')
+    const result = normalize(raw)
+    const [t] = result.timePoints
+    assert.equal(t.type, 'task_deadline')
+    assert.equal(t.precision, 'relative')
+    assert.equal(t.normalizedValue, null)
+    assert.equal(t.rawText, raw.timePoints[0].rawText)
+    assert.ok(t.needsConfirmation && !t.selected && !t.isAllDay)
+    assert.deepEqual(t.relatedTaskTempIds, ['report'])
+    assert.deepEqual(result.standaloneTasks[0].timePointTempIds, ['next'])
+    assert.deepEqual(result.events, [])
+    assert.deepEqual(result.ambiguities.map(a => a.field), ['任务截止时间'])
+    assert.deepEqual(normalize(result).timePoints, result.timePoints)
+    assert.deepEqual(normalize(result).ambiguities, result.ambiguities)
+  }
+})
+
+test('reuse the single cited question while leaving other requirements and their questions intact', () => {
+  const raw = sessionInput()
+  raw.standaloneTasks.push({ ...raw.standaloneTasks[0], tempId: 'second', title: '携带证件', actionVerb: '携带',
+    actionObject: '证件', evidenceIds: ['second'], timePointTempIds: [] })
+  raw.evidence.push({ id: 'second', quotedText: '携带证件' })
+  raw.ambiguities = [
+    { id: 'a', field: '组会开始时间', message: '请核对下次组会开始前的具体日期。', evidenceIds: ['line'], options: ['向老师询问'] },
+    { id: 'b', field: '地点', message: '下次组会开始前在何处核对？', evidenceIds: ['line'], options: [] },
+  ]
+  const source = raw.evidence.map(e => e.quotedText).join('；')
+  const result = normalizeRecognitionResult(raw, source, '2027-05-06T09:00:00+08:00')
+  assert.equal(result.timePoints[0].type, 'task_deadline')
+  assert.deepEqual(result.ambiguities, [{ ...raw.ambiguities[0], field: '任务截止时间' }, raw.ambiguities[1]])
+  assert.deepEqual(result.standaloneTasks[1].timePointTempIds, [])
+})
+
+test('do not repurpose a scheduled event, unrelated time or ungrounded task', () => {
+  for (const edit of [
+    i => { i.events.push({ tempId: 'meeting', startTimePointTempId: 'next' }) },
+    i => { i.points[0].normalizedValue = '2027-05-10T16:00:00+08:00' },
+    i => { i.points[0].type = 'event_end' },
+    i => { i.tasks[0].timePointTempIds = [] },
+    i => { i.tasks[0].evidenceIds = [] },
+    i => { i.tasks[0].actionObject = '问卷' },
+    i => { i.tasks[0].actionObject = '组会' },
+    i => { i.source = '未要求在' + i.source },
+    i => { i.tasks[0].inferenceLevel = 'optional_suggestion' },
+    i => { i.tasks.push({ ...i.tasks[0], tempId: 'also' }) },
+    i => { i.source = '不必在' + i.source },
+    i => { i.source = '下次组会开始前20分钟核对设备清单' },
+    i => { i.source = '下周一9点，' + i.source },
+    i => { i.source += '，' + i.source },
+    i => { i.evidence.get('line').quote = '下次组会开始前' },
+  ]) {
+    const raw = sessionInput()
+    const source = raw.evidence[0].quotedText
+    const input = { source, points: raw.timePoints, conflicts: [], tasks: raw.standaloneTasks,
+      events: [], ambiguities: [], evidence: new Map([['line', { id: 'line', quote: source }]]) }
+    edit(input)
+    const untouched = structuredClone(input)
+    guardQuotedTime(input)
+    assert.deepEqual(input, untouched)
+  }
+})

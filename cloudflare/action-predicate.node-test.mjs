@@ -163,6 +163,104 @@ test('registration, separate delivery, review, incomplete evidence or competing 
   }
 })
 
+function inferredIntake({ source, close = '申请受理至6月2日15:00', list, citation = 'docs',
+  backLink = true, conflicts = [], inferenceLevel = 'strong_inference' } = {}) {
+  const name = '助研岗位申请'
+  const docs = list || name + '材料包括简历和成绩单'
+  const text = source || docs + '。' + close + '。'
+  const proposal = task('提交', name + '材料（简历和成绩单）', { title: '提交' + name + '材料',
+    tempId: 'apply', selected: false, inferenceLevel, description: '材料包括简历和成绩单。',
+    materialTempIds: ['a', 'b'], timePointTempIds: ['when'], evidenceIds: ['docs', 'close'] })
+  return normalizeRecognitionResult({
+    schemaVersion: '2.0', sourceSummary: { requiresAction: true }, conflicts,
+    projectMatch: { decision: 'standalone_task' }, standaloneTasks: [proposal],
+    materials: ['简历', '成绩单'].map((n, i) => ({ name: n, tempId: i ? 'b' : 'a', required: true,
+      relatedTaskTempIds: backLink ? ['apply'] : [], evidenceIds: [citation] })),
+    timePoints: [{ tempId: 'when', type: 'submission_deadline', rawText: '6月2日15:00',
+      normalizedValue: '2027-06-02T15:00:00+08:00', precision: 'exact', relatedTaskTempIds: ['apply'], evidenceIds: ['close'] }],
+    evidence: [{ id: 'docs', quotedText: docs }, { id: 'close', quotedText: close }],
+  }, text, '2027-05-01T08:00:00Z')
+}
+
+test('an inferred application stays unchecked and keeps its documents and intake deadline', () => {
+  for (const options of [{}, { list: '简历和成绩单均须提供', close: '助研岗位申请截止6月2日15:00' }]) {
+    const r = inferredIntake(options)
+    assert.equal(r.standaloneTasks.length, 1)
+    const [item] = r.standaloneTasks
+    assert.equal(item.title, '完成助研岗位申请')
+    assert.equal(item.actionObject, '助研岗位申请')
+    assert.equal(item.actionVerb, '完成')
+    assert.equal(item.inferenceLevel, 'strong_inference')
+    assert.equal(item.selected, false)
+    assert.equal(item.userConfirmationRequired, true)
+    assert.equal(item.description, '材料包括简历和成绩单。')
+    assert.deepEqual(item.materialTempIds, ['a', 'b'])
+    assert.deepEqual(item.timePointTempIds, ['when'])
+    assert.deepEqual(item.evidenceIds, ['docs', 'close'])
+    assert.equal(r.timePoints[0].type, 'submission_deadline')
+    assert.deepEqual(r.timePoints[0].relatedTaskTempIds, ['apply'])
+    for (const m of r.materials) assert.deepEqual(m.relatedTaskTempIds, ['apply'])
+  }
+})
+
+test('a hand-in instruction, incomplete links or non-application timing retain the original action', () => {
+  const body = '助研岗位申请材料包括简历和成绩单。申请受理至6月2日15:00。'
+  for (const options of [
+    { source: body + '请另行报送材料。' }, { source: body + '请提交纸质材料。' },
+    { list: '助研岗位申请材料包括简历和成绩单并须上传' },
+    { list: '助研岗位申请材料包括简历和成绩单并须报送' },
+    { list: '助研岗位申请材料包括简历和成绩单，非毕业生无需申请' },
+    { citation: 'close' }, { backLink: false }, { inferenceLevel: 'optional_suggestion' },
+    { close: '材料截止6月2日15:00' }, { close: '报名截止6月2日15:00' },
+    { close: '培训申请截止6月2日15:00' }, { close: '办理期限6月2日15:00' },
+    { conflicts: [{ field: '截止', message: '申请截止存在冲突' }] },
+  ]) {
+    const [item] = inferredIntake(options).standaloneTasks
+    assert.equal(item.actionVerb, '提交', JSON.stringify(options))
+    assert.equal(item.selected, false)
+  }
+})
+
+function uncheckedConfirmation(quote, source = quote, conflicts = []) {
+  const original = task('完成', '入场资格确认', { tempId: 't', title: '入围选手完成入场资格确认',
+    selected: false, description: quote })
+  return normalizeRecognitionResult({
+    schemaVersion: '2.0', sourceSummary: { requiresAction: true }, conflicts,
+    projectMatch: { decision: 'standalone_task' }, standaloneTasks: [original],
+    evidence: [{ id: 'e1', quotedText: quote }],
+    ambiguities: [{ id: 'question', field: '适用对象', message: '请核对入围资格', evidenceIds: ['e1'] }],
+  }, source, '2027-05-01T08:00:00Z')
+}
+
+test('an explicit unchecked confirmation keeps eligibility, exemption and original wording', () => {
+  const quote = '入围选手须完成入场资格确认，未入围同学无需操作。'
+  const result = uncheckedConfirmation(quote)
+  for (const r of [result, normalizeRecognitionResult(result, quote)]) {
+    const [item] = r.standaloneTasks
+    assert.equal(item.title, '入围选手完成入场资格确认')
+    assert.equal(item.actionVerb, '确认')
+    assert.equal(item.actionObject, '入场资格')
+    assert.equal(item.description, quote)
+    assert.equal(item.inferenceLevel, 'explicit')
+    assert.equal(item.selected, false)
+    assert.equal(r.evidence[0].quote, quote)
+    assert.equal(r.ambiguities[0].field, '适用对象')
+  }
+})
+
+test('a quoted fragment cannot lift a confirmation from a denial, correction or another actor', () => {
+  const q = '入围选手须完成入场资格确认'
+  for (const args of [
+    ['无需完成入场资格确认'], ['工作人员须完成入场资格确认'], ['申请人完成入场资格确认'],
+    ['请完成身份确认'], ['入场资格确认窗口在大厅'], ['代为完成入场资格确认'],
+    [q, q + '，此要求取消。'], [q, q, [{ field: '资格', message: '条件冲突' }]],
+  ]) {
+    const [item] = uncheckedConfirmation(...args).standaloneTasks
+    assert.equal(item.actionVerb, '完成', JSON.stringify(args))
+    assert.equal(item.selected, false)
+  }
+})
+
 test('malformed inputs do not produce a predicate', () => {
   for (const pair of [[null, []], [task('办好', ''), ['办好']], [task('办好', '登记手续'), [null]], [{}, undefined]]) {
     assert.equal(refinePredicate(...pair), null)
