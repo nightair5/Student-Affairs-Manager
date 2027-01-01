@@ -40,6 +40,26 @@ async function capture(content: string, result: RecognitionResult = parse(conten
 }
 
 describe('direct scheduling of a newly submitted notice', () => {
+  it.each(['适用条件', '暂定时间'])('checks secondary evidence for %s without blocking a shared heading', async field => {
+    const content = '通知。1月18日提交申请。1月19日参加答辩。'
+    const result = parse(content)
+    const [task] = tasksOf(result)
+    const [event] = result.events
+    const heading = 'notice-heading'
+    result.evidence.push({ id: heading, sourceId: 'pending-source', field: 'title', quote: '通知', quotedText: '通知' })
+    task.evidenceIds.unshift(heading)
+    event.evidenceIds.unshift(heading)
+    const target = field === '适用条件' ? task : event
+    result.ambiguities.push({ id: 'uncertain', field, message: '请核对', options: [], evidenceIds: [heading, target.evidenceIds[1]] })
+    const { run } = await capture(content, result)
+    const { plan, remaining } = run()
+    expect(remaining).toBe(1)
+    expect(plan?.create.tasks).toHaveLength(target === task ? 0 : 1)
+    expect(plan?.create.events).toHaveLength(target === task ? 1 : 0)
+    result.ambiguities[0].evidenceIds = [heading]
+    expect((await capture(content, result)).run().plan).toBeNull()
+  })
+
   it('keeps an explicit preparation linked to a verified event without making its start a deadline', async () => {
     const content = '请明天下午3点前提交讲座报名表，后天下午2点在学院报告厅参加讲座，请携带学生证。'
     const result = parse(content)

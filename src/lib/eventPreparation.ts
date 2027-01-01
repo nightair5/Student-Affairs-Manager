@@ -3,10 +3,18 @@ import type { Event, Task, TimePoint, WorkspaceV8 } from '../domain/v2/types'
 import { isBackground } from '../recognition/localActions'
 import { tasksOf } from '../recognition/reviewFacts'
 import type { TaskSuggestionV2 } from '../recognition/types'
+import type { Task as DisplayTask } from '../types'
 import { parseBusinessDateTime } from './timeSemantics'
 
 export interface EventPreparation {
   taskIds: string[]
+  notes: string[]
+}
+
+interface PreparationLink {
+  originalTitles: ReadonlyMap<string, string>
+  start?: Pick<TimePoint, 'normalizedValue' | 'timezone'>
+  timezone: string
   notes: string[]
 }
 
@@ -57,18 +65,36 @@ function attendanceDetails(clauses: string[], at: number, allTasks: TaskSuggesti
   return { items, notes: [...notes] }
 }
 
-function tooLate(due: TimePoint, start: TimePoint) {
-  if (!due.normalizedValue || !start.normalizedValue) return false
-  const a = parseBusinessDateTime(due.normalizedValue, due.timezone ?? undefined)
+function tooLate(due: string, { start, timezone }: PreparationLink) {
+  if (!due || !start?.normalizedValue) return false
+  const a = parseBusinessDateTime(due, timezone)
   const b = parseBusinessDateTime(start.normalizedValue, start.timezone ?? undefined)
-  return a && b ? a > b : due.normalizedValue.slice(0, 10) > start.normalizedValue.slice(0, 10)
+  return a && b ? a > b : due.slice(0, 10) > start.normalizedValue.slice(0, 10)
+}
+
+// Use the same effective deadline as the task editor, including a manual
+// override on a shared time point. An edit changes membership, never ownership.
+export function currentPreparations(
+  links: ReadonlyMap<string, PreparationLink>, tasks: readonly Pick<DisplayTask, 'id' | 'title' | 'deadline'>[],
+) {
+  const byId = new Map(tasks.map(task => [task.id, task]))
+  const groups = new Map<string, EventPreparation>()
+  for (const [id, link] of links) {
+    const taskIds: string[] = []
+    for (const [taskId, title] of link.originalTitles) {
+      const task = byId.get(taskId)
+      if (task && task.title === title && !tooLate(task.deadline, link)) taskIds.push(taskId)
+    }
+    if (taskIds.length || link.notes.length) groups.set(id, { taskIds, notes: link.notes })
+  }
+  return groups
 }
 
 // Projection only. Pair existing facts through accepted citations from the same
 // draft and source version. Never transfer a preparation to another activity
 // just because the original one was removed or left in a draft.
-export function eventPreparation(workspace: WorkspaceV8): Map<string, EventPreparation> {
-  const groups = new Map<string, EventPreparation>()
+export function preparationLinks(workspace: WorkspaceV8) {
+  const groups = new Map<string, PreparationLink>()
   const removed = removedEventIds(workspace)
   const tasks = new Map(workspace.tasks.map(item => [item.id, item]))
   const events = new Map(workspace.events.map(item => [item.id, item]))
@@ -77,11 +103,6 @@ export function eventPreparation(workspace: WorkspaceV8): Map<string, EventPrepa
   const versions = new Map(workspace.sourceVersions.map(item => [item.id, item]))
   const current = new Map(workspace.sources.map(item => [item.id, item.currentVersionId]))
   const points = new Map(workspace.timePoints.map(item => [item.id, item]))
-  const deadlines = new Map<string, TimePoint[]>()
-  for (const point of workspace.timePoints) {
-    if (!point.type.endsWith('_deadline')) continue
-    for (const id of point.relatedTaskIds) deadlines.set(id, [...(deadlines.get(id) ?? []), point])
-  }
   for (const draft of workspace.extractionDrafts) {
     const result = draft.result
     if (!result?.events.length || !['confirmed', 'partially_confirmed'].includes(draft.status)) continue
@@ -116,11 +137,11 @@ export function eventPreparation(workspace: WorkspaceV8): Map<string, EventPrepa
       if (at < 0) continue
       const start = points.get(event.startTimePointId ?? '')
       const details = single ? attendanceDetails(clauses, at, allTasks, quotes) : null
-      const taskIds: string[] = []
+      const originalTitles = new Map<string, string>()
       for (const suggestion of allTasks) {
         const task = tasks.get('task:' + draft.id + ':' + suggestion.tempId)
         const { actionVerb, actionObject } = suggestion
-        if (!task || task.status === 'cancelled' || task.title !== suggestion.title || !preparation.test(actionVerb)
+        if (!task || task.status === 'cancelled' || !preparation.test(actionVerb)
           || suggestion.inferenceLevel !== 'explicit' || !actionObject || task.legacyData?.sourceId !== version.sourceId) continue
         const citations = evidence(task, suggestion.tempId, suggestion.evidenceIds)
         const pos = anchor(clauses, citations, text => text.includes(actionVerb) && text.includes(actionObject))
@@ -130,11 +151,12 @@ export function eventPreparation(workspace: WorkspaceV8): Map<string, EventPrepa
         const adjacent = single && Math.abs(pos - at) === 2 && /^[，,]$/u.test(clauses[(pos + at) / 2])
           && registration.test(text.slice(text.indexOf(actionVerb)))
         const connected = linked.length ? linked.length === 1 && linked[0] === name : adjacent || details?.items.has(pos)
-        if (!connected || (start && deadlines.get(task.id)?.some(point => tooLate(point, start)))) continue
-        taskIds.push(task.id)
+        if (connected) originalTitles.set(task.id, suggestion.title)
       }
       const notes = details?.notes ?? []
-      if (taskIds.length || notes.length) groups.set(event.id, { taskIds, notes })
+      if (originalTitles.size || notes.length) {
+        groups.set(event.id, { originalTitles, notes, start, timezone: workspace.settings.defaultTimezone })
+      }
     }
   }
   return groups

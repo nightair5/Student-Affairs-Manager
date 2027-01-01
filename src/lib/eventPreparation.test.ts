@@ -5,10 +5,12 @@ import { applyDomainCommitPlan } from '../domain/v2/domainCommit'
 import { createGoldenWorkspaceV8 } from '../domain/v2/fixtures'
 import { workspaceV8ToLegacyView } from '../domain/v2/legacyView'
 import { CanonicalWorkspaceRepository, MemoryWorkspaceRecordStore } from '../domain/v2/repository'
+import type { WorkspaceV8 } from '../domain/v2/types'
 import { directSchedulePlan } from '../recognition/directSchedulePlan'
 import { buildLocalRecognition } from '../recognition/pipeline'
 import { reviewDraft } from '../recognition/reviewState'
-import { eventPreparation } from './eventPreparation'
+import { currentPreparations, preparationLinks } from './eventPreparation'
+import { updatedTimePoints, withReviewDeadlines } from './reviewDeadlines'
 
 const now = '2027-01-01T10:00:00+08:00'
 const sample = '请明天下午3点前提交讲座报名表，后天下午2点在学院报告厅参加讲座，请携带学生证。'
@@ -46,7 +48,36 @@ async function schedule(content: string, simulatedQuote?: string) {
   return { saved, repository, canonical, ...plan!.create }
 }
 
+function eventPreparation(workspace: WorkspaceV8) {
+  const view = workspaceV8ToLegacyView(workspace)
+  return currentPreparations(preparationLinks(workspace), withReviewDeadlines(view.tasks, workspace.timePoints))
+}
+
 describe('preparation on a saved activity', () => {
+  it('immediately removes unrelated edits and restores matching tasks without changing their progress', async () => {
+    const { saved, events, tasks } = await schedule(sample)
+    const id = events[0].id
+    const [registration, carry] = tasks
+    const links = preparationLinks(saved)
+    const view = workspaceV8ToLegacyView(saved)
+    const rows = withReviewDeadlines(view.tasks, saved.timePoints)
+    const original = structuredClone(saved)
+    const edit = (title: string, deadline: string) => rows.map(row => row.id === registration.id
+      ? { ...row, title, deadline, status: '已完成' as const } : row)
+    const renamed = edit('提交运动会报名表', '2027-01-02T10:00')
+    const late = edit(registration.title, '2027-01-03T14:01')
+    const early = edit(registration.title, '2027-01-03T13:59')
+    expect(currentPreparations(links, renamed).get(id)?.taskIds).toEqual([carry.id])
+    expect(currentPreparations(links, late).get(id)?.taskIds).toEqual([carry.id])
+    expect(currentPreparations(links, early).get(id)?.taskIds).toEqual([registration.id, carry.id])
+    const rescheduled = { ...saved, timePoints: updatedTimePoints(saved, rows, late) }
+    expect(eventPreparation(rescheduled)).toEqual(currentPreparations(links, late))
+    const reverted = { ...rescheduled, timePoints: updatedTimePoints(rescheduled, late, early) }
+    expect(eventPreparation(reverted)).toEqual(currentPreparations(links, early))
+    expect(early.find(row => row.id === registration.id)?.status).toBe('已完成')
+    expect(saved).toEqual(original)
+  })
+
   it('groups the registration and carry instructions with their original task IDs after a one-click save', async () => {
     const { canonical, saved, repository, events, tasks } = await schedule(sample)
     expect(eventPreparation(canonical).size).toBe(0)

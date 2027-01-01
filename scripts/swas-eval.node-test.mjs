@@ -261,10 +261,64 @@ test('the SWAS client only accepts preflight below both approved limits', async 
   const status = calls => checkPreview(config, revision, async () =>
     Response.json({ ...preview, budget: { ...budget, calls, settledCalls: calls } }))
   assert.equal((await status(1299)).calls, 1299)
-  for (const calls of [1300, 1301, 1599]) assert.equal((await status(calls)).calls, calls)
-  await assert.rejects(status(1600))
-  await assert.rejects(status(1601))
+  for (const calls of [1300, 1301, 1599, 1600, 1601, 1799]) assert.equal((await status(calls)).calls, calls)
+  await assert.rejects(status(1800))
+  await assert.rejects(status(1801))
   await assert.rejects(checkPreview(config, revision, async () => Response.json({
     ...preview, budget: { ...budget, inputTokens: 15_000_000, outputTokens: 0, settledMicroCny: 30_000_000 },
   })))
+})
+
+test('paired measurements use all rows, reject a skipped set and cannot satisfy formal prerequisites', async t => {
+  const root = await tempRoot(t)
+  const pair = (dataset, limit) => parsePreviewArgs([
+    ...args.filter(x => !/^--(?:dataset|limit)=/u.test(x)),
+    '--dataset=' + dataset, '--limit=' + limit, '--scope=paired-regression', '--resume=true',
+  ], {})
+  assert.throws(() => pair('generalization', 108))
+  assert.throws(() => pair('holdout', 39))
+  const start = (dataset, limit, paired = true) => openBatch({ ...pair(dataset, limit), paired }, { revision },
+    { version: 'test', count: limit }, Array.from({ length: limit }, (_, i) => ({ ...fixture, id: String(i) })), root)
+  await assert.rejects(start('holdout', 40), /Missing matching/)
+  const batch = await start('golden', 110)
+  assert.ok(batch.directory.includes(path.sep + 'paired-regression' + path.sep))
+  await assert.rejects(start('golden', 110, false), /Missing matching/)
+  const { item, requests } = await invalidCase({ options: pair('golden', 110), sample: { ...fixture, id: '0' } })
+  assert.equal(requests.length, 2)
+  assert.equal(item.status, 'invalid_output')
+  assert.ok(stopReason('golden', [item], revision))
+  assert.equal(stopReason('golden', [item], revision, true), null)
+  assert.ok(stopReason('holdout', [item, item], revision, true))
+  assert.ok(stopReason('golden', [{ ...item, invalidResponse: null }], revision, true))
+  assert.ok(stopReason('holdout', [{ status: 'request_failure' }], revision, true))
+  await batch.claim(0, async () => budget)
+  await batch.save(item)
+  const resumed = await start('golden', 110)
+  assert.equal(resumed.results.length, 1)
+  await assert.rejects(resumed.claim(0, async () => budget), /Blocked/)
+  await assert.rejects(start('holdout', 40), /Missing matching/)
+})
+
+test('a complete paired measurement preserves a miss and never opens formal holdout', async t => {
+  const root = await tempRoot(t)
+  const open = (dataset, limit, paired = true) => openBatch({ ...config, paired, dataset, limit, resume: true },
+    { revision }, { version: 'test', count: limit }, Array.from({ length: limit }, (_, i) => ({ id: String(i) })), root)
+  const golden = await open('golden', 110)
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2027-01-01T00:00:00Z') })
+  for (let i = 0; i < 110; i++) {
+    await golden.claim(i, async () => budget)
+    await golden.save({ caseId: String(i), status: 'ok', provider: config.provider })
+    t.mock.timers.tick(8000)
+  }
+  const file = path.join(golden.directory, 'checkpoint.json')
+  const { resultsSha256 } = JSON.parse(await readFile(file, 'utf8'))
+  await writeFile(path.join(golden.directory, 'summary.json'), JSON.stringify({
+    run: { identityHash: golden.identityHash, manifestHash: golden.manifestHash, resultsSha256 },
+    decision: { passed: false, eligible: false, regressionPassed: false, complete: true, scope: 'PAIRED_REGRESSION' },
+    metrics: { sampleCount: 110 },
+  }))
+  assert.equal((await open('holdout', 40)).identityHash, golden.identityHash)
+  await assert.rejects(open('holdout', 40, false), /Missing matching/)
+  await writeFile(file, '{}')
+  await assert.rejects(open('holdout', 40), /Incomplete paired/)
 })

@@ -1,4 +1,4 @@
-import { extendEvaluationLimit, extendEvaluationLimitTo1600 } from './extend-evaluation.mjs'
+import { extendEvaluationLimit, extendEvaluationLimitTo1600, extendEvaluationLimitTo1800 } from './extend-evaluation.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -90,6 +90,42 @@ test('the authorized one-time extension preserves the old account and rejects ex
   assert.equal((await budget.fetch(url, init)).status, 403)
   assert.equal(budget.summary().calls, 1300)
   assert.equal(budget.summary().settledMicroCny, snapshot.settledMicroCny + 160)
+})
+
+test('1800 attempts preserve the exact 1589-call checkpoint, price ceiling and pending protection', async t => {
+  const { options, adapter } = setup(t, { maxCalls: 1600 })
+  const previous = { ...JSON.parse(readFileSync(options.file)), calls: 1589, settledCalls: 1589,
+    inputTokens: 5891710, outputTokens: 1454510, settledMicroCny: 23419500 }
+  const save = state => writeFileSync(options.file, JSON.stringify(state))
+  const extend = () => extendEvaluationLimitTo1800(options.file)
+  for (const delta of [{ paused: true }, { maxCalls: 1300 }, { limitMicroCny: 31_000_000 },
+    { calls: 1590, settledCalls: 1590 }, { calls: 1590, pending: { outstanding: 2_145_152 } },
+    { inputTokens: 5891714, outputTokens: 1454509 }]) {
+    save({ ...previous, ...delta })
+    assert.throws(extend)
+    assert.deepEqual(JSON.parse(readFileSync(options.file)), { ...previous, ...delta })
+  }
+  save(previous)
+  const before = adapter.summary()
+  const backup = options.file + '.before-1800'
+  for (const file of [backup, options.file + '.lock']) {
+    writeFileSync(file, 'existing')
+    assert.throws(extend, { code: 'EEXIST' })
+    assert.equal(readFileSync(file, 'utf8'), 'existing')
+    rmSync(file)
+  }
+  assert.deepEqual(extend(), before)
+  const extended = { ...previous, maxCalls: 1800 }
+  assert.deepEqual(JSON.parse(readFileSync(options.file)), extended)
+  assert.deepEqual(JSON.parse(readFileSync(backup)), previous)
+  assert.throws(extend)
+  const budget = createBoundedFlashFetch({ ...options, maxCalls: 1800 })
+  save({ ...extended, inputTokens: 14_000_000, outputTokens: 0, settledMicroCny: 28_000_000 })
+  assert.equal((await budget.fetch(url, init)).status, 403)
+  save({ ...extended, calls: 1799, settledCalls: 1799 })
+  assert.equal((await budget.fetch(url, init)).status, 200)
+  assert.equal((await budget.fetch(url, init)).status, 403)
+  assert.equal(budget.summary().calls, 1800)
 })
 
 test('1600 attempts require the exact 1270-call checkpoint, one lock and a fresh backup', async t => {

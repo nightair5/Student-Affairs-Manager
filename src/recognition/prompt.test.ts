@@ -11,7 +11,7 @@ describe('Recognition 2.8 modular prompt contract', () => {
   it('keeps schema and model fixed while advancing only the prompt version', () => {
     expect(RECOGNITION_SCHEMA_VERSION).toBe('2.0')
     expect(RECOGNITION_MODEL_NAME).toBe('deepseek-v4-flash')
-    expect(RECOGNITION_PROMPT_VERSION).toBe('recognition-2.8.0')
+    expect(RECOGNITION_PROMPT_VERSION).toBe('recognition-2.8.1')
   })
 
   it('composes eight unique, auditable prompt modules', () => {
@@ -21,6 +21,9 @@ describe('Recognition 2.8 modular prompt contract', () => {
     expect(recognitionSystemPrompt).toContain('每个有业务含义的时间表达都必须成为顶层 timePoints')
     expect(recognitionSystemPrompt).toContain('材料不是任务')
     expect(recognitionSystemPrompt).toContain('先在内部完成事实清单，再做结构规划')
+    expect(recognitionSystemPrompt).toContain('活动开始和结束不能当成个人任务的截止')
+    expect(recognitionSystemPrompt).toContain('检查剩下的文字里是否仍有明确义务')
+    expect(recognitionSystemPrompt).toContain('表内勾选、填报或确认要保留所操作的表单')
     expect(recognitionSystemPrompt).toContain('被动表达的义务/动作及对象')
     expect(recognitionSystemPrompt).toMatch(/Subtask.*最多一层/u)
     expect(recognitionSystemPrompt).toContain('不得使用 1970-01-01')

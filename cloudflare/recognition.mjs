@@ -642,7 +642,8 @@ function pendingDocumentReview(raw, source, evidence, last, object) {
       needsConfirmation: true, precision: 'vague', relatedTaskTempIds: [], relatedMaterialTempIds: [] }],
     events: [{ ...event, tempId: 'host-review', title: review[1] + review[3] + object,
       inferenceLevel: 'strong_inference', description: statement, startTimePointTempId: 'review-start' }],
-    ambiguities: [{ id: 'review-date', field: '复核或评审日期', message: '具体日期还没确定，请等通知后核对。',
+    ambiguities: [{ id: 'review-date', field: review[3] + '时间',
+      message: review[1] + '将在“' + review[2] + '”' + review[3] + object + '，具体日期待通知。原文没有给出个人准备截止时间。',
       evidenceIds: [reviewId], options: [] }],
   } }
 }

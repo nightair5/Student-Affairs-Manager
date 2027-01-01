@@ -25,6 +25,133 @@ function fixture(separate = false) {
 
 const normalize = ({ raw, source, timezone }) => normalizeRecognitionResult(raw, source, '2027-01-15T00:00:00Z', timezone)
 
+function onsite(verb = '携带', name = '学生证', until = '') {
+  const data = fixture()
+  const actionObject = '摄影讲座并' + verb + name
+  data.source = '请于3月4日14:30' + (until && '至' + until) + '参加' + actionObject + '。'
+  data.raw.evidence[0].quotedText = data.source
+  Object.assign(data.task, { actionObject, title: '参加' + actionObject })
+  data.raw.materials[0].name = name
+  if (until) {
+    data.raw.events[0].endTimePointTempId = 'end'
+    data.raw.timePoints.push({ ...data.start, type: 'event_end', tempId: 'end', rawText: until,
+      normalizedValue: '2027-03-04T16:00:00+08:00', relatedTaskTempIds: [] })
+  }
+  return data
+}
+
+test('preserves an on-site material duty embedded in an attendance task, including exact time ranges', () => {
+  for (const [verb, name, until] of [
+    ['携带', '学生证'], ['出示', '校园卡'], ['领取', '讲义'], ['领取', '活动手册', '16:00'],
+    ['提交', '作品清单', '16:00'], ['提交', '作品清单', '3月4日16:00'],
+  ]) {
+    const data = onsite(verb, name, until)
+    const result = normalize(data)
+    const [task] = result.standaloneTasks
+    assert.equal(result.standaloneTasks.length, 1, data.source)
+    assert.deepEqual([task.tempId, task.title, task.actionVerb, task.actionObject], ['work', verb + name, verb, name])
+    assert.deepEqual([task.inferenceLevel, task.selected, task.userConfirmationRequired], ['strong_inference', false, true])
+    // A handout to be collected at the event is not a prerequisite.
+    const collect = verb === '领取'
+    assert.deepEqual(task.materialTempIds, collect ? [] : ['list'])
+    assert.deepEqual(result.materials.map(m => [m.name, m.relatedTaskTempIds, m.selected]), collect ? [] : [[name, ['work'], false]])
+    assert.deepEqual(task.timePointTempIds, ['start'])
+    assert.deepEqual(result.timePoints.map(p => p.type), until ? ['event_start', 'event_end'] : ['event_start'])
+    assert.deepEqual(result.events.map(e => [e.tempId, e.startTimePointTempId, e.endTimePointTempId]),
+      [['talk', 'start', until ? 'end' : null]])
+    assert.equal(result.evidence[0].quote, data.source)
+    assert.equal(validateRecognitionQuality(result, data.source).issues.some(i => i.severity === 'error'), false)
+    assert.deepEqual(normalize({ ...data, raw: result }), result)
+  }
+})
+
+test('rejects guessed attendance duties, changed time ranges, conflicting owners and weaker evidence', () => {
+  for (const change of [
+    d => { d.raw.evidence[0].quotedText = '参加摄影讲座并携带学生证' },
+    d => { d.raw.conflicts = [{ message: '已更改' }] },
+    d => { d.raw.materials[0].name = '校园卡' },
+    d => { d.raw.materials[0].required = false },
+    d => { d.raw.materials[0].relatedTaskTempIds = [] },
+    d => { d.raw.materials = [] },
+    d => { d.raw.events.push({ ...d.raw.events[0], tempId: 'other' }) },
+    d => { d.task.inferenceLevel = 'optional_suggestion' },
+    d => { d.start.relatedTaskTempIds = ['someone-else'] },
+    d => { d.start.normalizedValue = '2027-03-04T16:30:00+08:00' },
+    d => { d.raw.timePoints[1].needsConfirmation = true },
+    d => { d.raw.timePoints[1].normalizedValue = '2027-03-05T16:00:00+08:00' },
+    d => { d.raw.timePoints[1].relatedTaskTempIds = ['work'] },
+    d => { d.raw.timePoints[1].evidenceIds = [] },
+    d => { d.raw.events[0].endTimePointTempId = null },
+    d => { d.timezone = 'Asia/Tokyo' },
+    ...['无需', '自愿', '若有空', '请老师代为', '取消原定'].map(prefix => d => {
+      d.source = prefix + d.source
+      d.raw.evidence[0].quotedText = d.source
+    }),
+  ]) {
+    const data = onsite('携带', '学生证', '16:00')
+    change(data)
+    assert.equal(normalize(data).standaloneTasks.some(t => t.actionVerb === '携带'), false, String(change))
+  }
+  const backwards = onsite('携带', '学生证', '14:00')
+  backwards.raw.timePoints[1].normalizedValue = '2027-03-04T14:00:00+08:00'
+  for (const data of [backwards, onsite('携带', '学生证并出示校园卡'), onsite('携带', '学生证或校园卡'),
+    onsite('携带', '学生证和笔记本'), onsite('领取', '活动讲义', '15:00')]) {
+    assert.equal(normalize(data).standaloneTasks.length, 0)
+  }
+  const distinct = fixture(true)
+  distinct.source = distinct.source.replace('提交', '携带')
+  distinct.raw.evidence[0].quotedText = distinct.source
+  Object.assign(distinct.task, { title: '携带作品清单', actionVerb: '携带' })
+  assert.deepEqual(normalize(distinct).standaloneTasks[0].timePointTempIds, ['start'])
+})
+
+function arrival(name) {
+  const data = fixture()
+  data.source = '3月4日14:30到会堂参加' + name + '。'
+  data.raw.evidence[0].quotedText = data.source.slice(0, -1)
+  Object.assign(data.task, { title: '参加' + name, actionObject: name, materialTempIds: [] })
+  data.raw.events = []
+  data.raw.materials = []
+  return data
+}
+
+test('a short event noun supported by both an arrival task and its clock yields just one reviewable event', () => {
+  for (const name of ['讲座', '说明会', '培训', '会议', '答辩', '班会', '例会', '开幕式', '座谈会', '摄影讲座']) {
+    const data = arrival(name)
+    const result = normalize(data)
+    assert.deepEqual(result.standaloneTasks, [])
+    assert.deepEqual(result.events.map(e => [e.title, e.location, e.startTimePointTempId, e.inferenceLevel, e.selected]),
+      [[name, '会堂', 'start', 'strong_inference', false]])
+    assert.deepEqual(result.timePoints[0].relatedTaskTempIds, [])
+    assert.deepEqual(normalize({ ...data, raw: result }), result)
+  }
+})
+
+test('a short noun alone cannot create an event or reassign a material', () => {
+  for (const change of [
+    d => { d.source = '不必' + d.source },
+    d => { d.source += d.source },
+    d => { d.source = d.source.replace('。', '并领取材料。') },
+    d => { d.start.normalizedValue = '2027-03-04T09:30:00+08:00' },
+    d => { d.start.needsConfirmation = true },
+    d => { d.start.type = 'task_deadline' },
+    d => { d.start.relatedTaskTempIds = [] },
+    d => { d.task.timePointTempIds = [] },
+    d => { d.task.evidenceIds = [] },
+  ]) {
+    const data = arrival('讲座')
+    change(data)
+    assert.equal(normalize(data).events.length, 0)
+  }
+  assert.equal(normalize(arrival('活动')).events.length, 0)
+  const data = onsite()
+  data.source = data.source.replace('摄影讲座', '讲座')
+  data.raw.evidence[0].quotedText = data.source
+  data.raw.events[0].title = '讲座'
+  Object.assign(data.task, { title: '参加讲座并携带学生证', actionObject: '讲座并携带学生证' })
+  assert.deepEqual(normalize(data).standaloneTasks, [])
+})
+
 test('keeps a cited delivery embedded in an attendance task with the same identity and no invented deadline', () => {
   for (const project of [false, true]) {
     const data = fixture()

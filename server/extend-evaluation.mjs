@@ -3,7 +3,7 @@ import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { createBoundedFlashFetch } from './flash-ledger.mjs'
 
-// Only the two reconciled checkpoints are authorized. The CLI takes no
+// Only the reconciled checkpoints are authorized. The CLI takes no
 // caller-provided totals or limits and there is no network route.
 export function extendEvaluationLimit(file) {
   return applyExtension(file, 1200, 1300, {
@@ -14,6 +14,12 @@ export function extendEvaluationLimit(file) {
 export function extendEvaluationLimitTo1600(file) {
   return applyExtension(file, 1300, 1600, {
     calls: 1270, inputTokens: 4596663, outputTokens: 1170344, settledMicroCny: 18556078,
+  })
+}
+
+export function extendEvaluationLimitTo1800(file) {
+  return applyExtension(file, 1600, 1800, {
+    calls: 1589, inputTokens: 5891710, outputTokens: 1454510, settledMicroCny: 23419500,
   })
 }
 

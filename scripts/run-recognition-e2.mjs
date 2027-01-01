@@ -154,7 +154,7 @@ async function main() {
     const results = batch?.results ?? []
     const startedAt = batch?.startedAt ?? new Date().toISOString()
     await mkdir(cacheDir, { recursive: true })
-    let reason = paid ? stopReason(datasetName, results, candidate.revision) : null
+    let reason = paid ? stopReason(datasetName, results, candidate.revision, config.paired) : null
     for (let index = results.length; !reason && index < dataset.length; index++) {
       const fixture = dataset[index]
       let scored
@@ -162,7 +162,7 @@ async function main() {
         const audit = await batch.claim(index, () => checkPreview(config, candidate.revision))
         scored = await runPreviewCase(config, fixture, { ...scoring, ...schema }, undefined, audit)
         await batch.save(scored)
-        reason = stopReason(datasetName, results, candidate.revision)
+        reason = stopReason(datasetName, results, candidate.revision, config.paired)
         const progress = aggregate(results, provider, scoring.aggregateRecognitionMetrics)
         await writeJson(path.join(batch.directory, 'progress.json'), {
           manifestHash: batch.manifestHash, plannedCount: dataset.length, processedCount: results.length,
@@ -184,6 +184,12 @@ async function main() {
     }
     const { metrics, groupMetrics } = aggregate(results, provider, scoring.aggregateRecognitionMetrics)
     const decision = qualityDecision(metrics, gates.evaluateE2QualityGate, datasetName, full, Boolean(reason))
+    if (config.paired) {
+      decision.formalStopReason = stopReason(datasetName, results, candidate.revision)
+      decision.regressionPassed = decision.passed && !decision.formalStopReason
+      decision.eligible = decision.passed = false
+      decision.scope = 'PAIRED_REGRESSION'
+    }
     const completedAt = new Date().toISOString()
     const run = {
       runId: `${provider}-${datasetName}-${label}`, provider, label, datasetName, datasetVersion: freeze.version,
@@ -198,6 +204,11 @@ async function main() {
       tokenAndCostObservation: metrics.tokenUsage ? 'Reported execution metadata only. Cost NOT OBSERVABLE.' : 'NOT OBSERVABLE',
     }
     const summary = { run, metrics, groupMetrics, decision, stopReason: reason }
+    if (config.paired) {
+      run.resultsSha256 = createHash('sha256').update(JSON.stringify(results)).digest('hex')
+      const attempts = results.map(row => row.execution?.attempts ?? row.invalidResponse?.delta?.calls)
+      run.recordedAttempts = attempts.every(Number.isSafeInteger) ? attempts.reduce((sum, n) => sum + n, 0) : null
+    }
     const target = batch?.directory ?? option('write-dir')
     if (target) {
       await mkdir(target, { recursive: true })
@@ -213,7 +224,7 @@ async function main() {
       await writeJson(path.join(target, stem + 'summary.json'), summary)
     }
     console.log(JSON.stringify(summary, null, 2))
-    if (paid && (reason || (full ? !decision.passed : results.some(item => item.status !== 'ok')))) process.exitCode = 2
+    if (paid && (reason || (full ? !(decision.regressionPassed ?? decision.passed) : results.some(item => item.status !== 'ok')))) process.exitCode = 2
   } finally {
     await vite.close()
   }
