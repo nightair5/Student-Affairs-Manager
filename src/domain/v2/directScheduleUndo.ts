@@ -9,6 +9,7 @@ export interface DirectScheduleBatch {
   sourceId: string
   taskIds: string[]
   eventIds: string[]
+  eventAdjusted?: boolean
   createdAt: string
 }
 
@@ -41,7 +42,13 @@ function receipt(draft: ExtractionDraft) {
 }
 
 export function directScheduleBatches(workspace: WorkspaceV8): DirectScheduleBatch[] {
-  return workspace.extractionDrafts.flatMap(draft => receipt(draft)?.batch ?? [])
+  const adjusted = new Set(workspace.historyRecords.filter(row =>
+    row.entityType === 'event' && row.actor === 'user' && row.action !== 'created').map(row => row.entityId))
+  return workspace.extractionDrafts.flatMap(draft => {
+    const batch = receipt(draft)?.batch
+    if (!batch) return []
+    return batch.eventIds.some(id => adjusted.has(id)) ? [{ ...batch, eventAdjusted: true }] : [batch]
+  })
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
 }
 

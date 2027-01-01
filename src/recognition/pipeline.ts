@@ -1,5 +1,6 @@
 import { displayedTaskMinutes } from '../lib/taskDuration'
 import type { ParsedSuggestion, Project, SourceType, Task, TaskCategory } from '../types'
+import { isDeadline } from './reviewFacts'
 import { flagExistingTasks, reviewRepeats } from './repeatedActions'
 import { createLocalStages } from './localStages'
 import { deliveryReason, venueReasons } from './reviewWarnings'
@@ -245,7 +246,8 @@ export function postProcessRecognition(result: RecognitionResult, sourceText: st
 export function recognitionToLegacySuggestions(result: RecognitionResult): ParsedSuggestion[] {
   const points = new Map(result.timePoints.map((point) => [point.tempId, point]))
   return allTasks(result).map((task) => {
-    const point = points.get(task.timePointTempIds[0])
+    // A preparation may share the lecture start with its event. This is not a due date.
+    const point = task.timePointTempIds.map(id => points.get(id)).find(item => item && isDeadline(item))
     const materialNames = result.materials.filter((material) => material.selected !== false && material.relatedTaskTempIds.includes(task.tempId)).map((material) => material.name)
     return {
       id: task.tempId,

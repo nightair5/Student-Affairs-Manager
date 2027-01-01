@@ -1,14 +1,20 @@
 import { useTaskClock } from '../lib/useTaskClock'
 import { ArrowRight, ClipboardPaste, CalendarPlus, Inbox, Upload } from 'lucide-react'
 import { useState, type FormEvent, type ReactNode } from 'react'
-import { TaskCard } from '../components/TaskCard'
+import { ActionTimeline } from '../components/ActionTimeline'
+import type { Preparations } from '../lib/actionTimeline'
 import { getFocusTasks } from '../lib/taskLogic'
 import { extractionNotice, type ExtractionDetails, type ExtractionState } from '../lib/extractionNotice'
 import { isPublicSite } from '../lib/siteStorage'
-import type { Project, Source, Task } from '../types'
+import type { Event, Project, Source, Task } from '../types'
 
 interface DashboardPageProps {
   tasks: Task[]
+  events?: Event[]
+  preparations?: Preparations
+  busy?: boolean
+  onCalendar?: (day: string) => void
+  onRemoveEvent?: (event: Event) => void
   projects: Project[]
   stageLabels?: ReadonlyMap<string, string>
   channelsByMaterial?: ReadonlyMap<string, string>
@@ -38,6 +44,11 @@ function todayLabel(now: Date): string {
 
 export function DashboardPage({
   tasks,
+  events = [],
+  preparations = new Map(),
+  busy = false,
+  onCalendar,
+  onRemoveEvent,
   projects,
   stageLabels,
   channelsByMaterial,
@@ -68,7 +79,6 @@ export function DashboardPage({
   const repeated = !reviewOnly && original && existingSources?.some(source =>
     (source.rawText ?? source.content)?.trim() === original)
   const focusTasks = getFocusTasks(tasks, now)
-  const activeCount = tasks.filter((task) => task.status !== '已完成').length
 
   const submitQuickCapture = async (event: FormEvent) => {
     event.preventDefault()
@@ -131,13 +141,13 @@ export function DashboardPage({
         <ArrowRight size={17} />
       </button>}
 
-      {focusTasks.length > 0 && <section className="focus-section" aria-labelledby="focus-title">
-        <div className="section-heading">
-          <div><span className="section-index">TODAY</span><h2 id="focus-title">现在先做这些</h2></div>
-          <button className="text-button" type="button" onClick={onShowTasks}>全部 {activeCount} 项<ArrowRight size={16} /></button>
-        </div>
-        <div className="focus-grid">{focusTasks.map((task, index) => { const project = projects.find((candidate) => candidate.id === task.projectId); return <TaskCard key={task.id} channelsByMaterial={channelsByMaterial} now={now} task={task} allTasks={tasks} projectTitle={project?.title} stageTitle={stageLabels?.get(task.id) ?? project?.milestones.find((milestone) => milestone.id === task.milestoneId)?.title} featured={index === 0} onOpen={onOpenTask} onComplete={onCompleteTask} onStart={onStartTask} onSnooze={onSnoozeTask} onTogglePin={onTogglePinTask} /> })}</div>
-      </section>}
+      <ActionTimeline now={now}
+        tasks={tasks} events={events} preparations={preparations} projects={projects}
+        stageLabels={stageLabels} channelsByMaterial={channelsByMaterial} busy={busy}
+        onOpenTask={onOpenTask} onCompleteTask={onCompleteTask} onStartTask={onStartTask}
+        onSnoozeTask={onSnoozeTask} onTogglePinTask={onTogglePinTask} onShowTasks={onShowTasks}
+        onCalendar={day => onCalendar?.(day)} onRemoveEvent={event => onRemoveEvent?.(event)}
+      />
     </main>
   )
 }

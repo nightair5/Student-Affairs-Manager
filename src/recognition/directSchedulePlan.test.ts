@@ -40,6 +40,28 @@ async function capture(content: string, result: RecognitionResult = parse(conten
 }
 
 describe('direct scheduling of a newly submitted notice', () => {
+  it('keeps an explicit preparation linked to a verified event without making its start a deadline', async () => {
+    const content = '请明天下午3点前提交讲座报名表，后天下午2点在学院报告厅参加讲座，请携带学生证。'
+    const result = parse(content)
+    const task = tasksOf(result).find(item => item.actionVerb === '携带')!
+    const start = result.timePoints.find(item => item.type === 'event_start')!
+    result.modelName = 'simulated'
+    task.timePointTempIds = [start.tempId]
+    start.relatedTaskTempIds = [task.tempId]
+    start.relatedMaterialTempIds = task.materialTempIds
+    const { run, draft } = await capture(content, result)
+    expect(draft.items.find(item => item.suggestion.id === task.tempId)?.suggestion.deadline).toBe('')
+    const { plan, remaining } = run()
+    expect(remaining).toBe(0)
+    expect(plan?.create.tasks).toHaveLength(2)
+    expect(plan?.create.events).toHaveLength(1)
+    expect(plan?.create.timePoints.filter(item => item.type.endsWith('_deadline'))).toHaveLength(1)
+    expect(plan?.create.materials.find(item => item.name === '学生证')?.deadlineTimePointId).toBeNull()
+    start.needsConfirmation = true
+    const uncertain = await capture(content, result)
+    expect(uncertain.run().plan?.create.tasks).toMatchObject([{ title: '提交讲座报名表' }])
+  })
+
   it('creates a due task and a separate event, keeps the original data intact and does not reapply a batch', async () => {
     const { canonical, draft, view, run } = await capture('请明天下午3点前提交报名表，并在后天14:00到学院报告厅参加说明会。')
     const before = structuredClone(canonical)

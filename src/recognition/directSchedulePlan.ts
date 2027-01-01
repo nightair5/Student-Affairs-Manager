@@ -42,12 +42,15 @@ function eligibleEntries(result: RecognitionResult, text: string) {
   }
 
   return {
-    task(task: TaskSuggestionV2) {
+    task(task: TaskSuggestionV2, validEndpoints: ReadonlySet<string>) {
       if (!explicit(task) || !task.actionVerb.trim() || !task.actionObject.trim()) return false
       const dates = reviewTaskTimePoints(result, task.tempId)
       if (!dates.every(clearTime) || dates.filter(isDeadline).length > 1) return false
       if (task.timePointTempIds.some(id => {
         const point = points.get(id)
+        if (point?.type === 'event_start' || point?.type === 'event_end') {
+          return !validEndpoints.has(id) || !point.relatedTaskTempIds.includes(task.tempId)
+        }
         return !point || (isDeadline(point) && !dates.includes(point))
       })) return false
       return result.materials.every(material => material.selected === false
@@ -96,7 +99,9 @@ export function directSchedulePlan(
   }, events, undefined, feedback)
   // Resolve parents and prerequisites first. Missing links, cycles and
   // unresolved material choices stay in the draft without blocking siblings.
-  const candidates = tasksOf(result).filter(task => eligible.task(task)
+  const validEndpoints = new Set(selectedEvents.flatMap(event =>
+    [event.startTimePointTempId, event.endTimePointTempId].filter((id): id is string => !!id)))
+  const candidates = tasksOf(result).filter(task => eligible.task(task, validEndpoints)
     && pending.some(item => item.selected !== false && item.suggestion.id === task.tempId))
   let changed
   do {

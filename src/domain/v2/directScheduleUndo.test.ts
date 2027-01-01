@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { directSchedulePlan } from '../../recognition/directSchedulePlan'
+import { pendingEvents } from '../../recognition/eventDisposition'
 import { buildLocalRecognition } from '../../recognition/pipeline'
 import { buildReviewPlan } from '../../recognition/reviewCommit'
 import { tasksOf } from '../../recognition/reviewFacts'
 import { reviewDraft } from '../../recognition/reviewState'
 import { CapturePersistenceService } from './capture'
+import { removedEventIds, setEventRemoved } from './directEventRemoval'
 import { commitDirectSchedule, directScheduleBatches, undoDirectSchedule } from './directScheduleUndo'
 import { commitDomainPlan } from './domainCommit'
 import { createGoldenWorkspaceV8 } from './fixtures'
@@ -41,6 +43,36 @@ async function capture(repository: CanonicalWorkspaceRepository, operationId: st
 }
 
 describe('direct schedule batches', () => {
+  it('removes only one event without reopening its suggestion or allowing a batch undo to erase the edit', async () => {
+    const repository = await createRepository()
+    const { plan, snapshot, draftId } = await capture(repository, 'activities',
+      '请于8月10日18点前提交报名表。8月11日15点参加讲座。8月12日9点参加答辩。')
+    const saved = await commitDirectSchedule(repository, plan, snapshot)
+    const [batch] = directScheduleBatches(saved)
+    expect(batch.eventIds).toHaveLength(2)
+    expect(batch.taskIds).toHaveLength(1)
+    const [first, second] = batch.eventIds
+    await setEventRemoved(repository, first, true)
+    const hidden = (await repository.load())!
+    const view = workspaceV8ToLegacyView(hidden)
+    const draft = view.drafts.find(row => row.id === draftId)!
+    expect(pendingEvents(draft, view.events, view.recognitionFeedback)).toEqual([])
+    expect(removedEventIds(hidden)).toEqual(new Set([first]))
+    expect(hidden.historyRecords.at(-1)?.sourceVersionId).toEqual(plan.sourceVersionId)
+    expect(hidden.events.find(row => row.id === second)).toEqual(saved.events.find(row => row.id === second))
+    expect(hidden.tasks).toEqual(saved.tasks)
+    expect(hidden.timePoints).toEqual(saved.timePoints)
+    expect(hidden.evidenceRefs).toEqual(saved.evidenceRefs)
+    await expect(undoDirectSchedule(repository, draftId)).rejects.toThrow('DIRECT_SCHEDULE_CHANGED')
+    expect(await repository.load()).toEqual(hidden)
+    const restored = await setEventRemoved(repository, first, false)
+    expect(removedEventIds(restored).size).toBe(0)
+    expect(directScheduleBatches(hidden)[0].eventAdjusted).toBe(true)
+    expect(directScheduleBatches(restored)[0].eventAdjusted).toBe(true)
+    await expect(undoDirectSchedule(repository, draftId)).rejects.toThrow('DIRECT_SCHEDULE_CHANGED')
+    expect(await repository.load()).toEqual(restored)
+  })
+
   it('stores one receipt per capture and undoes only the chosen batch after export and reload', async () => {
     const repository = await createRepository()
     const { plan, snapshot, draftId, sourceId } = await capture(repository, 'first')

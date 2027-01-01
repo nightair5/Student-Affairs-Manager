@@ -1,3 +1,6 @@
+import type { Preparations } from '../lib/actionTimeline'
+import { calendarPoint } from '../lib/calendarEvents'
+import { shortDay } from '../lib/scheduleRows'
 import { taskChannels } from '../lib/taskChannels'
 import { useTaskClock } from '../lib/useTaskClock'
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Clock3, Lightbulb, Plus, Trash2 } from 'lucide-react'
@@ -12,6 +15,11 @@ interface CalendarPageProps {
   initialDay?: string
   tasks: Task[]
   events?: Event[]
+  preparations?: Preparations
+  removedEvents?: Event[]
+  onRemoveEvent?: (event: Event) => void
+  onRestoreEvent?: (event: Event) => void
+  busy?: boolean
   venueChecks?: ReadonlyMap<string, string>
   eventNotes?: ReadonlyMap<string, string>
   stageLabels?: ReadonlyMap<string, string>
@@ -70,8 +78,9 @@ function EventAgendaItem({ item, date, stage, note, venueCheck }: { venueCheck?:
   )
 }
 
-export function CalendarPage({ initialDay, tasks, events, stageLabels, channelsByMaterial, eventNotes, venueChecks, courseBlocks, onOpenTask, onAddCourseBlock, onRemoveCourseBlock }: CalendarPageProps) {
+export function CalendarPage({ initialDay, tasks, events, preparations, removedEvents, onRemoveEvent, onRestoreEvent, busy, stageLabels, channelsByMaterial, eventNotes, venueChecks, courseBlocks, onOpenTask, onAddCourseBlock, onRemoveCourseBlock }: CalendarPageProps) {
   const today = useTaskClock()
+  const taskById = useMemo(() => new Map(tasks.map(task => [task.id, task])), [tasks])
   const [viewDate, setViewDate] = useState(() => initialDay ? new Date(initialDay.slice(0, 7) + '-01T12:00') : new Date(today.getFullYear(), today.getMonth(), 1))
   const [selectedDateKey, setSelectedDateKey] = useState(() => initialDay ?? localDateKey(today))
   const agenda = useRef<HTMLElement>(null)
@@ -168,10 +177,30 @@ export function CalendarPage({ initialDay, tasks, events, stageLabels, channelsB
           <div className="section-heading compact"><div><span className="section-index">DETAIL</span><h2>{agendaTitle}</h2></div><CalendarDays size={20} /></div>
           {agendaItems.length
             ? agendaItems.map(item => {
-                if (item.kind === 'event') return <EventAgendaItem
-                  key={item.event.id} item={item} date={selected ? selectedDateKey : item.start.dateKey}
-                  venueCheck={venueChecks?.get(item.event.id)} note={eventNotes?.get(item.event.id)}
-                  stage={stageLabels?.get(item.event.id)} />
+                if (item.kind === 'event') {
+                  const { event } = item
+                  const prep = preparations?.get(event.id)
+                  const note = eventNotes?.get(event.id)
+                  return <div className="agenda-event" key={event.id} data-event-id={event.id}>
+                    <EventAgendaItem item={item} date={selected ? selectedDateKey : item.start.dateKey}
+                      venueCheck={venueChecks?.get(event.id)} note={note && !prep?.notes.includes(note) ? note : undefined}
+                      stage={stageLabels?.get(event.id)} />
+                    {prep && <div className="agenda-preparation">
+                      <strong>需要准备</strong>
+                      {prep.taskIds.map(id => {
+                        const task = taskById.get(id)
+                        return task && <button key={id} type="button" onClick={() => onOpenTask(task)}>
+                          {task.title} · {task.status}
+                        </button>
+                      })}
+                      {prep.notes.map(text => <span key={text}>{text}</span>)}
+                    </div>}
+                    {onRemoveEvent && <button className="text-button event-remove" type="button"
+                      aria-label={'删除活动 ' + event.title} onClick={() => onRemoveEvent(event)} disabled={busy}>
+                      <Trash2 size={15} />删除活动
+                    </button>}
+                  </div>
+                }
                 const { task } = item
                 const destination = taskChannels(task, channelsByMaterial)
                 return <button className="agenda-item" key={task.id} type="button" onClick={() => onOpenTask(task)}>
@@ -184,6 +213,17 @@ export function CalendarPage({ initialDay, tasks, events, stageLabels, channelsB
                 </button>
               })
             : <div className="calendar-empty-agenda"><strong>近期没有安排</strong><p>已确认的任务和活动会出现在对应日期。</p></div>}
+          {!!removedEvents?.length && onRestoreEvent && <details className="removed-events">
+            <summary>已删除的活动（{removedEvents.length}）</summary>
+            {removedEvents.map(event => {
+              const start = calendarPoint(event.startAt, Intl.DateTimeFormat().resolvedOptions().timeZone)
+              return <div key={event.id}>
+                <span>{event.title}{start && <small>{shortDay(start.dateKey)} {start.time}</small>}</span>
+                <button type="button" className="text-button" aria-label={'恢复活动 ' + event.title}
+                  onClick={() => onRestoreEvent(event)} disabled={busy}>恢复</button>
+              </div>
+            })}
+          </details>}
           <div className="agenda-tip"><Lightbulb size={18} /><p>点击任务可查看详情，展开活动可查看说明。</p></div>
         </aside>
       </div>

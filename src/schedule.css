@@ -128,3 +128,35 @@
   .dashboard-page .quick-capture textarea { min-height: 74px; padding: 7px; }
   .dashboard-page .quick-capture .one-click-actions { margin-top: 2px; }
 }
+
+.schedule-entry { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.schedule-what { flex: 1; min-width: 0; }
+.schedule-entry .event-remove { flex: none; width: 44px; height: 44px; }
+.event-remove { color: var(--ink-soft); }
+.event-remove:hover, .event-remove:focus-visible { color: #963728; background: #fff2ec; }
+.agenda-event, .removed-events { min-width: 0; overflow-wrap: anywhere; }
+.agenda-event .event-remove { margin-left: auto; min-height: 42px; font-size: 13px; display: flex; }
+.agenda-preparation {
+  display: grid;
+  padding: 10px 14px;
+  color: #604f26;
+  background: #fbf7e9;
+  border-left: 3px solid #dbbf72;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.agenda-preparation button {
+  text-align: left;
+  padding: 6px 0;
+  min-height: 40px;
+  color: var(--green);
+  background: transparent;
+  font-size: inherit;
+  line-height: inherit;
+}
+.agenda-preparation button:hover { text-decoration: underline; }
+.removed-events { color: var(--ink-soft); font-size: 14px; }
+.removed-events summary { cursor: pointer; padding: 12px 0; }
+.removed-events > div { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; }
+.removed-events button { flex: none; min-height: 44px; }
+.removed-events small { display: block; margin-top: 4px; }

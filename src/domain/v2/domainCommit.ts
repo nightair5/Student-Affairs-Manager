@@ -199,13 +199,19 @@ export function buildDomainCommitPlan(
       },
     }
   })
+  const deadlineByMaterial = new Map<string, string>()
+  for (const point of timeSuggestions) {
+    if (!['task_deadline', 'registration_deadline', 'submission_deadline'].includes(point.type)) continue
+    for (const id of point.relatedMaterialTempIds) {
+      if (!deadlineByMaterial.has(id)) deadlineByMaterial.set(id, timeIdMap.get(point.tempId)!)
+    }
+  }
   const materials: Material[] = materialSuggestions.map((item) => ({
     id: materialIdMap.get(item.tempId)!, projectId, name: item.name, required: item.required, status: 'missing',
     requirements: [], formatRequirements: item.formatRequirements, namingRequirements: item.namingRequirements,
     quantity: item.quantity, submissionChannel: item.submissionChannel,
     relatedTaskIds: item.relatedTaskTempIds.map((id) => taskIdMap.get(id)).filter((id): id is string => Boolean(id)),
-    deadlineTimePointId: timeSuggestions.find((point) => point.relatedMaterialTempIds.includes(item.tempId))
-      ? timeIdMap.get(timeSuggestions.find((point) => point.relatedMaterialTempIds.includes(item.tempId))!.tempId) ?? null : null,
+    deadlineTimePointId: deadlineByMaterial.get(item.tempId) ?? null,
     createdAt: now, updatedAt: now, version: 1,
     legacyData: { recognitionTempId: item.tempId, evidenceIds: item.evidenceIds },
   }))

@@ -32,6 +32,8 @@ import { buildLocalRecognition } from './recognition/pipeline'
 import { planIntakeRecognition } from './lib/intakeRecognition'
 import { markOnboardingComplete } from './lib/onboarding'
 import { commitDirectSchedule, directScheduleBatches, undoDirectSchedule, type DirectScheduleBatch } from './domain/v2/directScheduleUndo'
+import { removedEventIds, setEventRemoved } from './domain/v2/directEventRemoval'
+import { eventPreparation, type EventPreparation } from './lib/eventPreparation'
 import { ScheduleResults } from './components/ScheduleResults'
 import { CapturePersistenceService } from './domain/v2/capture'
 import { CanonicalWorkspaceRepository } from './domain/v2/repository'
@@ -61,7 +63,7 @@ const deepSeekExtractionService = new ProxyDeepSeekExtractionService()
 
 async function loadReviewWorkspace() {
   const view = await workspaceRepository.load()
-  if (!view || (!view.drafts.length && !view.tasks.length)) return view
+  if (!view) return view
   const persisted = await canonicalWorkspaceRepository.load()
   const records = new Map(persisted?.extractionDrafts.map(item => [item.id, item]))
   const taskRecords = new Map(persisted?.tasks.map(item => [item.id, item]))
@@ -71,6 +73,8 @@ async function loadReviewWorkspace() {
   return {
     ...view,
     ...confirmedContext(persisted),
+    removedIds: persisted ? removedEventIds(persisted) : new Set<string>(),
+    preparations: persisted ? eventPreparation(persisted) : new Map<string, EventPreparation>(),
     scheduleBatches: persisted ? directScheduleBatches(persisted) : [],
     requirementsByMaterial: confirmedMaterialRequirements(persisted),
     channelsByMaterial: new Map(persisted?.materials.flatMap(material =>
@@ -131,6 +135,10 @@ function App() {
   const [knowledgeSettings, setKnowledgeSettings] = useState<KnowledgeSettings>({})
   const [workPackages, setWorkPackages] = useState<WorkPackage[]>([])
   const [events, setEvents] = useState<Event[]>([])
+  const [removedIds, setRemovedIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [preparations, setPreparations] = useState<ReadonlyMap<string, EventPreparation>>(() => new Map())
+  // Keep every accepted event for provenance and draft disposition, even after removal.
+  const activeEvents = useMemo(() => events.filter(event => !removedIds.has(event.id)), [events, removedIds])
   const [migrationLog, setMigrationLog] = useState<MigrationRecord[]>([])
   const [recognitionFeedback, setRecognitionFeedback] = useState<RecognitionFeedbackRecord[]>([])
   const [legacyData, setLegacyData] = useState<Record<string, unknown>>({})
@@ -141,7 +149,7 @@ function App() {
   const [guideOpen, setGuideOpen] = useState(false)
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null)
   const [selectedDraftId, setSelectedDraftId] = useState<string | null>(null)
-  const [notice, setNotice] = useState<{ text: string; undo?: () => void; restore?: string[]; selectionError?: boolean } | null>(null)
+  const [notice, setNotice] = useState<{ text: string; undo?: () => void; removedEvent?: Event; restore?: string[]; selectionError?: boolean } | null>(null)
   const [extractionDetails, setExtractionDetails] = useState<ExtractionDetails | null>(null)
   const smartExtractionStatus: ExtractionState = !extractionDetails ? 'checking' : extractionDetails.configured ? 'connected' : 'unavailable'
   const [notificationPermission, setNotificationPermission] =
@@ -170,8 +178,10 @@ function App() {
   const persistEdits = useCallback(() => persistence.save(workspace, { tasks, sources, drafts, projects }),
     [drafts, persistence, projects, sources, tasks, workspace])
 
-  const applyWorkspaceView = useCallback((saved: WorkspaceData & { scheduleBatches?: DirectScheduleBatch[]; venueChecks?: ReadonlyMap<string, string>; eventNotes?: ReadonlyMap<string, string>; stageLabels?: ReadonlyMap<string, string>; channelsByMaterial?: ReadonlyMap<string, string>; requirementsByMaterial?: ReadonlyMap<string, MaterialRequirements> }) => {
+  const applyWorkspaceView = useCallback((saved: WorkspaceData & { removedIds?: ReadonlySet<string>; preparations?: ReadonlyMap<string, EventPreparation>; scheduleBatches?: DirectScheduleBatch[]; venueChecks?: ReadonlyMap<string, string>; eventNotes?: ReadonlyMap<string, string>; stageLabels?: ReadonlyMap<string, string>; channelsByMaterial?: ReadonlyMap<string, string>; requirementsByMaterial?: ReadonlyMap<string, MaterialRequirements> }) => {
     persistence.loaded(saved)
+    setRemovedIds(saved.removedIds ?? new Set())
+    setPreparations(saved.preparations ?? new Map())
     setScheduleBatches(saved.scheduleBatches ?? [])
     setVenueChecks(saved.venueChecks ?? new Map())
     setEventNotes(saved.eventNotes ?? new Map())
@@ -362,7 +372,7 @@ function App() {
       if (plan) {
         await commitDirectSchedule(canonicalWorkspaceRepository, plan, snapshot)
         const previous = new Set(captured.tasks.filter(t => t.status !== '已完成').map(t => t.title))
-        const previousEvents = new Set(captured.events.map(event => event.title))
+        const previousEvents = new Set(captured.events.filter(event => !captured.removedIds.has(event.id)).map(event => event.title))
         if (plan.create.tasks.some(t => previous.has(t.title)) || plan.create.events.some(e => previousEvents.has(e.title))) {
           note += '发现同名安排，这次已单独添加，原安排不变。'
         }
@@ -379,6 +389,42 @@ function App() {
     setReceipt({ draftId, message: note })
     setCurrentPage('today')
   }
+
+  const changeEvent = async (event: Event, removed: boolean) => {
+    if (submitting.current || storageError) return
+    submitting.current = true
+    setConfirming(true)
+    try {
+      const saved = await enqueue(async () => {
+        await persistEdits()
+        return setEventRemoved(canonicalWorkspaceRepository, event.id, removed, event.updatedAt)
+      })
+      const target = saved.events.find(item => item.id === event.id)
+      const removedNow = removedEventIds(saved)
+      if (!target || removedNow.has(event.id) !== removed) throw new Error('EVENT_CHANGED')
+      const updated = { ...event, updatedAt: target.updatedAt }
+      setEvents(current => current.map(item => item.id === event.id ? updated : item))
+      setRemovedIds(removedNow)
+      setPreparations(eventPreparation(saved))
+      setScheduleBatches(directScheduleBatches(saved))
+      setNotice(removed
+        ? { text: '已删除这场活动，其他安排和准备事项已保留。', removedEvent: updated }
+        : { text: '活动已恢复到原来的日期。' })
+    } catch (error) {
+      setNotice({ text: error instanceof Error && error.message === 'EVENT_CHANGED'
+        ? '这场活动已发生变化，请刷新后查看。'
+        : '无法核实活动状态，请刷新后查看。' })
+    } finally {
+      submitting.current = false
+      setConfirming(false)
+    }
+  }
+
+  const openCalendar = (day: string) => {
+    setCalendarDay(day)
+    setCurrentPage('calendar')
+  }
+  const removeEvent = (event: Event) => void changeEvent(event, true)
 
   const undoBatch = async (draftId: string) => {
     if (submitting.current) return
@@ -749,6 +795,8 @@ function App() {
       case 'today':
         return (
           <DashboardPage
+            events={activeEvents} preparations={preparations} busy={confirming || organizing}
+            onCalendar={openCalendar} onRemoveEvent={removeEvent}
             stageLabels={stageLabels}
             channelsByMaterial={channelsByMaterial}
             tasks={tasks}
@@ -760,10 +808,11 @@ function App() {
             onOpenGuide={() => { if (!organizing) setGuideOpen(true) }}
             results={<ScheduleResults
               batches={scheduleBatches} receipt={receipt} tasks={tasks} events={events} drafts={drafts}
+              activeEvents={activeEvents} preparations={preparations} onRemoveEvent={removeEvent}
               sources={sources} feedback={recognitionFeedback} courses={courseBlocks}
               onOpenTask={task => setSelectedTaskId(task.id)}
               onReview={setSelectedDraftId} onUndo={id => void undoBatch(id)} busy={confirming || organizing}
-              onCalendar={day => { setCalendarDay(day); setCurrentPage('calendar') }}
+              onCalendar={openCalendar}
             />}
             onOpenIntake={() => { if (!submitting.current) setIntakeOpen(true) }}
             onOpenTask={(task) => setSelectedTaskId(task.id)}
@@ -811,7 +860,10 @@ function App() {
             stageLabels={stageLabels}
             channelsByMaterial={channelsByMaterial}
             tasks={tasks}
-            events={events}
+            events={activeEvents}
+            preparations={preparations} busy={confirming || organizing}
+            removedEvents={events.filter(event => removedIds.has(event.id))}
+            onRemoveEvent={removeEvent} onRestoreEvent={event => void changeEvent(event, false)}
             courseBlocks={courseBlocks}
             onOpenTask={(task) => setSelectedTaskId(task.id)}
             onAddCourseBlock={(block) => setCourseBlocks((current) => [...current, block])}
@@ -830,7 +882,7 @@ function App() {
           tasks={tasks}
           projects={projects}
           workPackages={workPackages}
-          events={events}
+          events={activeEvents}
           onExport={handleExportWorkspace}
           onImport={handleImportWorkspace}
           onClear={handleClearWorkspace}
@@ -919,7 +971,7 @@ function App() {
       </div>
 
       {storageError && <div className="workspace-status error" role="alert">本机数据库暂不可用；本次更改可能无法在刷新后保留。</div>}
-      {notice && !selectedDraft && <div className="app-toast" role="status"><span>{notice.text}</span>{notice.restore && <button type="button" onClick={() => void handleArchiveDrafts(notice.restore ?? [], false)}>撤销</button>}{notice.undo && <button type="button" onClick={() => { notice.undo?.(); setNotice(null) }}>撤销</button>}<button type="button" onClick={() => setNotice(null)} aria-label="关闭提示">×</button></div>}
+      {notice && !selectedDraft && <div className="app-toast" role="status"><span>{notice.text}</span>{notice.restore && <button type="button" onClick={() => void handleArchiveDrafts(notice.restore ?? [], false)}>撤销</button>}{notice.removedEvent && <button type="button" disabled={confirming || organizing} onClick={() => { if (notice.removedEvent) void changeEvent(notice.removedEvent, false) }}>撤销</button>}{notice.undo && <button type="button" onClick={() => { notice.undo?.(); setNotice(null) }}>撤销</button>}<button type="button" onClick={() => setNotice(null)} aria-label="关闭提示">×</button></div>}
 
       {intakeOpen && (
         <PanelLoadBoundary label="录入面板" onClose={() => setIntakeOpen(false)}>
