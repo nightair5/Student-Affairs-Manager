@@ -88,7 +88,7 @@ export async function frozenSet(name) {
 export async function candidateInfo(gateVersion) {
   const files = [
     'cloudflare/worker.mjs', 'cloudflare/action-predicate.mjs', 'cloudflare/attendance.mjs', 'cloudflare/quoted-time.mjs', 'cloudflare/model-gateway.mjs', 'cloudflare/recognition.mjs',
-    'cloudflare/recognition-prompt.mjs', 'cloudflare/recognition-quality.mjs',
+    'cloudflare/recognition-prompt.mjs', 'cloudflare/recognition-quality.mjs', 'cloudflare/project-scope.mjs',
     'cloudflare/recognition-repair.mjs', 'cloudflare/complexity-router.mjs',
     'src/recognition/e2/gates.ts', 'src/recognition/e2/scoring.ts',
     'src/recognition/prompt.ts', 'src/recognition/schema.ts', 'package-lock.json',
@@ -129,7 +129,7 @@ export async function checkPreview(config, revision, fetcher) {
 function settled(state) {
   return state?.paused === false && state.canDispatch === true && state.reservedMicroCny === 0
     && [state.calls, state.settledCalls, state.inputTokens, state.outputTokens, state.settledMicroCny].every(n => Number.isSafeInteger(n) && n >= 0)
-    && state.settledCalls === state.calls && state.calls < 1300 && state.settledMicroCny < 30_000_000
+    && state.settledCalls === state.calls && state.calls < 1600 && state.settledMicroCny < 30_000_000
     && state.settledMicroCny === state.inputTokens * 2 + state.outputTokens * 8
 }
 

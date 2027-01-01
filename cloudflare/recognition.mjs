@@ -1,3 +1,4 @@
+import { reviewProjectScope } from './project-scope.mjs'
 import { alignAttendance, guardMeetingDetails } from './attendance.mjs'
 import { guardQuotedTime } from './quoted-time.mjs'
 import { refinePredicate, isFormFiling, isApplicationFiling, retainWorkingForm, suggestUnlinkedDelivery } from './action-predicate.mjs'
@@ -289,11 +290,19 @@ function creationWithAttachment(task, attached, point, source, cited) {
       || attached.some(m => !m.required || !m.relatedTaskTempIds.includes(task.tempId))
       || !cited.some(e => e.quote.includes(point.rawText) && point.evidenceIds.includes(e.id))
       || source.length > 200 || /未|不|无|别|禁止|请勿|暂缓|取消|更正|如果|如需|可选|自愿|选择|或|仅限|另行|分别|[？?]/u.test(source)) return
-  const match = /^(?:请|须|需|务必)?(制作|撰写|绘制|编写)((?:一[张份幅篇])?)([\p{Script=Han}A-Za-z0-9]{2,28})并(附上|附)([\p{Script=Han}A-Za-z0-9]{2,28})[（(](?:提交窗口|提交时间|提交截止|截止时间)[：:]([^（）()]{2,30})[）)]。?$/u.exec(source.trim())
+  // Accept a leading time only if the entire source starts with this exact
+  // quoted deadline and both actions are under that one deadline.
+  const trimmed = source.trim()
+  const raw = point.rawText.replace(/前$/u, '')
+  const prefix = trimmed.replace(/^(?:请|须|需|务必)?[于在]?/u, '')
+  const timed = raw && prefix.startsWith(raw + '前') && source.split(raw).length === 2
+    && /^(?:\d{4}年)?\d{1,2}月\d{1,2}[日号](?:上午|下午|中午|晚上)?(?:\d{1,2}[:：]\d{2}|\d{1,2}点(?:半)?)?$/u.test(raw)
+  const body = timed ? prefix.slice(raw.length + 1) : trimmed
+  const match = /^(?:请|须|需|务必)?(制作|撰写|绘制|编写)((?:一[张份幅篇])?)([\p{Script=Han}A-Za-z0-9]{2,28})并(附上|附)([\p{Script=Han}A-Za-z0-9]{2,28})(?:[（(](?:提交窗口|提交时间|提交截止|截止时间)[：:]([^（）()]{2,30})[）)])?。?$/u.exec(body)
   if (!match) return
   const [, first, quantity, left, second, right, due] = match
   const phrase = first + quantity + left + '并' + second + right
-  if (task.title !== phrase || first !== task.actionVerb || !due.includes(point.rawText)
+  if (task.title !== phrase || first !== task.actionVerb || (timed ? Boolean(due) : !due?.includes(point.rawText))
       || !cited.some(e => e.quote.includes(phrase)) || left.includes(right) || right.includes(left)
       || ![left, right].every(name => attached.some(m => m.name === name))
       || /并|和|与|以及|提交|上传|补交|填写|打印|不得|老师|代为/u.test(left + right)) return
@@ -836,7 +845,7 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone 
   const overFragmented = taskCount > 20 || subtaskCount > 40
   const qualityRaw = raw.quality && typeof raw.quality === 'object' ? raw.quality : {}
   if (overFragmented) allTasks().forEach((task) => { task.selected = false })
-  return {
+  const result = {
     schemaVersion: '2.0', promptVersion: RECOGNITION_PROMPT_VERSION, modelName: RECOGNITION_MODEL_NAME, createdAt: text(raw.createdAt, 80, nowIso),
     sourceSummary: { title: text(sourceSummaryRaw.title, 160, '未命名来源'), sourceType: text(sourceSummaryRaw.sourceType, 30, 'text'), notificationType: NOTIFICATION_TYPES.has(sourceSummaryRaw.notificationType) ? sourceSummaryRaw.notificationType : 'uncertain', summary: text(sourceSummaryRaw.summary, 800), requiresAction: Boolean(sourceSummaryRaw.requiresAction), actionReason: text(sourceSummaryRaw.actionReason, 300) },
     projectMatch: { decision, matchedProjectId: text(rawMatch.matchedProjectId, 100) || null, suggestedProjectTitle: text(rawMatch.suggestedProjectTitle, 160) || null, confidence: number01(rawMatch.confidence), reasons: strings(rawMatch.reasons, 12) },
@@ -845,4 +854,6 @@ export function normalizeRecognitionResult(raw, sourceContent, nowIso, timezone 
     conflicts, ambiguities, ignoredContent: normalizeIgnoredContent(raw.ignoredContent),
     quality: { overallConfidence: number01(qualityRaw.overallConfidence), hierarchyConfidence: number01(qualityRaw.hierarchyConfidence), dateConfidence: number01(qualityRaw.dateConfidence), evidenceCoverage: number01(qualityRaw.evidenceCoverage), duplicateRisk: Math.max(number01(qualityRaw.duplicateRisk, 0), duplicates.size / Math.max(1, taskCount)), overFragmentationRisk: overFragmented ? 1 : number01(qualityRaw.overFragmentationRisk, 0), missingActionRisk: number01(qualityRaw.missingActionRisk, 0), needsHumanReview: Boolean(qualityRaw.needsHumanReview) || missingDependency || overFragmented || decision === 'uncertain', reviewReasons: [...new Set([...(missingDependency ? ['前置事项未能对应，请人工核对'] : []), ...strings(qualityRaw.reviewReasons, 20), ...(duplicates.size ? ['存在重复任务，已从默认结果中合并'] : []), ...(overFragmented ? ['任务数量超过安全阈值，可能拆分过细'] : []), ...(decision === 'uncertain' ? ['项目归属不确定'] : [])])] },
   }
+  return !informationOnly && !raw.conflicts?.length && !PROMPT_INJECTION_SIGNAL.test(sourceContent)
+    ? reviewProjectScope(result, trustedActionContent) : result
 }

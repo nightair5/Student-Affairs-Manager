@@ -32,6 +32,7 @@ test('private preview requires loopback and origin, rejects workspace context an
   assert.equal((await request({ ...sample, projectCandidates: [{}] })).status, 400)
   assert.equal((await request({ ...sample, content: 'x'.repeat(101000) })).status, 413)
   assert.equal((await fetch(url, { method: 'POST', headers })).status, 404)
+  assert.equal((await fetch(url + '/extend-1600', { method: 'POST', headers })).status, 404)
   assert.equal(calls, 0)
   assert.equal((await request(sample)).status, 502)
   assert.equal(calls, 1)

@@ -1,4 +1,4 @@
-import { extendEvaluationLimit } from './extend-evaluation.mjs'
+import { extendEvaluationLimit, extendEvaluationLimitTo1600 } from './extend-evaluation.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -89,5 +89,50 @@ test('the authorized one-time extension preserves the old account and rejects ex
   assert.equal((await budget.fetch(url, init)).status, 200)
   assert.equal((await budget.fetch(url, init)).status, 403)
   assert.equal(budget.summary().calls, 1300)
+  assert.equal(budget.summary().settledMicroCny, snapshot.settledMicroCny + 160)
+})
+
+test('1600 attempts require the exact 1270-call checkpoint, one lock and a fresh backup', async t => {
+  const { options, adapter } = setup(t, { maxCalls: 1300 })
+  const snapshot = { ...JSON.parse(readFileSync(options.file)), calls: 1270, settledCalls: 1270,
+    inputTokens: 4596663, outputTokens: 1170344, settledMicroCny: 18556078 }
+  const save = value => writeFileSync(options.file, JSON.stringify(value))
+  const extend = () => extendEvaluationLimitTo1600(options.file)
+  for (const delta of [{ maxCalls: 1200 }, { limitMicroCny: 31_000_000 }, { calls: 1269, settledCalls: 1269 },
+    { calls: 1271, pending: { outstanding: 2_145_152 } }, { paused: true }, { settledMicroCny: 18556076 },
+    { inputTokens: 4596667, outputTokens: 1170343 }]) {
+    const prior = { ...snapshot, ...delta }
+    save(prior)
+    assert.throws(extend)
+    assert.deepEqual(JSON.parse(readFileSync(options.file)), prior)
+  }
+  save(snapshot)
+  const before = adapter.summary()
+  const backup = options.file + '.before-1600'
+  writeFileSync(options.file + '.before-1300', 'earlier checkpoint')
+  for (const file of [options.file + '.lock', backup]) {
+    writeFileSync(file, 'existing')
+    assert.throws(extend, { code: 'EEXIST' })
+    assert.equal(readFileSync(file, 'utf8'), 'existing')
+    assert.deepEqual(JSON.parse(readFileSync(options.file)), snapshot)
+    rmSync(file)
+  }
+  assert.deepEqual(extend(), before)
+  const extended = { ...snapshot, maxCalls: 1600 }
+  assert.deepEqual(JSON.parse(readFileSync(options.file)), extended)
+  assert.deepEqual(JSON.parse(readFileSync(backup)), snapshot)
+  assert.equal(readFileSync(options.file + '.before-1300', 'utf8'), 'earlier checkpoint')
+  assert.throws(extend)
+  assert.throws(() => adapter.summary())
+  assert.deepEqual(JSON.parse(readFileSync(options.file)), extended)
+
+  const budget = createBoundedFlashFetch({ ...options, maxCalls: 1600 })
+  save({ ...extended, inputTokens: 14_000_000, outputTokens: 0, settledMicroCny: 28_000_000 })
+  assert.equal((await budget.fetch(url, init)).status, 403)
+  assert.equal(budget.summary().calls, 1270)
+  save({ ...extended, calls: 1599, settledCalls: 1599 })
+  assert.equal((await budget.fetch(url, init)).status, 200)
+  assert.equal((await budget.fetch(url, init)).status, 403)
+  assert.equal(budget.summary().calls, 1600)
   assert.equal(budget.summary().settledMicroCny, snapshot.settledMicroCny + 160)
 })

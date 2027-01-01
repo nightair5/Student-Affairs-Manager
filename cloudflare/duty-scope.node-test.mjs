@@ -67,6 +67,16 @@ test('an explicit creation and attachment keep the shared window and each has it
     assert.deepEqual(t.materialTempIds, [materials[i].tempId])
     assert.deepEqual(result.materials[i].relatedTaskTempIds, [t.tempId])
   })
+  const leading = '请于' + when + '前' + title + '。'
+  for (const raw of [when, when + '前']) {
+    const split = run(leading, t, timePoint('submission_deadline', raw), { materials })
+    checkLinks(split, leading)
+    assert.deepEqual(split.standaloneTasks.map(row => row.title), ['绘制一幅海报', '附版权声明'])
+    assert.deepEqual(normalizeRecognitionResult(split, leading, ref).standaloneTasks, split.standaloneTasks)
+  }
+  for (const other of ['如入选，' + leading, leading + when + '提醒', leading.replace('并附', '和'), leading.replace('前', '后'), '示例：' + leading]) {
+    assert.equal(run(other, t, p, { materials }).standaloneTasks.length, 1)
+  }
   for (const changed of ['提交海报和版权声明', '绘制一幅海报并可选附版权声明', '无需' + title, '绘制一幅海报并附版权声明或来源说明']) {
     assert.equal(run(src.replace(title, changed), { ...t, title: changed }, p, { materials }).standaloneTasks.length, 1)
   }
